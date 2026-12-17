@@ -120,7 +120,12 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
 
 // ---------------------------------------------------------------------------
 bool skyOn() { return (fu.flags & FLAG_SKY) != 0u; }
-bool sunUp() { return fu.sunDir.y > -0.02 && maxComp(fu.sunRadiance.rgb) > 0.0; }
+bool sunInSky() { return fu.sunDir.y > -0.02 && maxComp(fu.sunRadiance.rgb) > 0.0; }
+// El sol procedural como luz (NEE). Con HDRI solo si se pidió sumarlo.
+bool sunUp() {
+  bool hdri = (fu.flags & FLAG_ENV_HDRI) != 0u && (fu.flags & FLAG_SKY) != 0u;
+  return sunInSky() && (!hdri || (fu.flags & FLAG_ENV_SUN) != 0u);
+}
 
 // ---------------------------------------------------------------------------
 // HDRI: mapeo equirectangular con rotación alrededor de Y y muestreo por importancia
@@ -168,12 +173,11 @@ vec3 sampleEnv(vec2 r, out float pdf) {
   return envDir(uv);
 }
 
-vec3 skyRadiance(vec3 d, bool withSunDisk) {
+// Cielo procedural tal cual (también es el fondo que ve la cámara cuando el HDRI solo ilumina)
+vec3 proceduralSky(vec3 d, bool withSunDisk) {
   vec3 col = vec3(0.0);
   float c = dot(d, fu.sunDir.xyz);
-  if (envOn()) {
-    col = envRadiance(d);
-  } else if (skyOn()) {
+  if (skyOn()) {
     float y = d.y;
     if (y >= 0.0) {
       col = mix(fu.skyHorizon.rgb, fu.skyZenith.rgb, pow(clamp(y, 0.0, 1.0), 0.45));
@@ -183,8 +187,18 @@ vec3 skyRadiance(vec3 d, bool withSunDisk) {
     // halo alrededor del sol (aureola)
     col += fu.sunRadiance.rgb * (0.015 * pow(max(c, 0.0), 48.0) + 0.002 * pow(max(c, 0.0), 6.0));
   }
-  if (withSunDisk && c >= fu.sunDir.w && sunUp()) col += fu.sunRadiance.rgb / max(fu.sunRadiance.w, 1e-7);
+  if (withSunDisk && c >= fu.sunDir.w && sunInSky()) col += fu.sunRadiance.rgb / max(fu.sunRadiance.w, 1e-7);
   return col;
+}
+
+vec3 sunDisk(vec3 d) {
+  return (dot(d, fu.sunDir.xyz) >= fu.sunDir.w && sunUp()) ? fu.sunRadiance.rgb / max(fu.sunRadiance.w, 1e-7) : vec3(0.0);
+}
+
+// Radiancia del entorno que ilumina: HDRI (+ disco solar si se suma el sol) o cielo procedural
+vec3 skyRadiance(vec3 d, bool withSunDisk) {
+  if (envOn()) return envRadiance(d) + (withSunDisk ? sunDisk(d) : vec3(0.0));
+  return proceduralSky(d, withSunDisk);
 }
 
 struct Guides { vec3 albedo; vec3 normal; float rough; float depth; vec3 pos; vec3 specAlbedo; bool written; };
@@ -235,12 +249,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g) {
 
     if (!hit) {
       if (envOn() && primary && (fu.flags & FLAG_ENV_VISIBLE) == 0u) {
-        // Fondo para la cámara sin el HDRI: gradiente neutro (el HDRI sigue iluminando)
-        L += beta * mix(vec3(0.30, 0.31, 0.33), vec3(0.55, 0.62, 0.72), clamp(rd.y * 0.5 + 0.5, 0.0, 1.0)) * fu.envParams.y;
+        // El HDRI solo ilumina: la cámara (y sus reflejos especulares) ven el cielo procedural
+        L += beta * proceduralSky(rd, true);
       } else if (envOn()) {
         float wEnv = (neeDone && !specular) ? powerHeuristic(lastPdf, envPdf(rd)) : 1.0;
         L += beta * envRadiance(rd) * wEnv;
-        if (specular && sunUp()) L += beta * skyRadiance(rd, true) - beta * envRadiance(rd);  // disco solar extra
+        if (specular) L += beta * sunDisk(rd);
       } else {
         L += beta * skyRadiance(rd, specular);
       }

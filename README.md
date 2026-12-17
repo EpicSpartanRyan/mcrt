@@ -109,7 +109,7 @@ cmake -S . -B build && cmake --build build -j
 **Panel** (every change applies live):
 - **Sun and sky:** time of day, sun azimuth, intensity, color and size, automatic tint by time of day, sky colors.
 - **Image:** exposure, contrast, saturation, vibrance, gamma, and the tonemapper (ACES, adjustable HDR curve, Reinhard). These don't restart accumulation.
-- **HDRI:** light the scene with an `.hdr` environment map (importance sampled, with rotation, intensity, background on/off, optional procedural sun on top). Three CC0 maps from Poly Haven are included in `hdri/`; load your own with the panel's *Cargar...* button or by dropping a `.hdr` on the window.
+- **HDRI:** light the scene with an `.hdr` environment map (importance sampled, with rotation and intensity). By default it only lights the scene and the camera keeps seeing the procedural sky; *Ver HDRI de fondo* shows the map itself, and *Sumar sol procedural* adds the procedural sun as an extra light. Three CC0 maps from Poly Haven are included in `hdri/`; load your own with the panel's *Cargar...* button or by dropping a `.hdr` on the window.
 - **Fog:** volumetric, with light shafts.
 - **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives, reflective water.
 - **Denoisers:** DLSS-RR and OptiX.
@@ -118,7 +118,7 @@ cmake -S . -B build && cmake --build build -j
 
 Accumulation restarts when the camera or any tracing setting changes.
 
-![Procedural sky and the three bundled HDRIs](docs/hdri_preview.jpg)
+![Procedural lighting vs. lighting from the three bundled HDRIs](docs/hdri_preview.jpg)
 
 Scenes are converted in the background by `mcschemora.exe render in.schem out.glb --force`, the native mcschemora CLI that ships next to `mcrt.exe`. The GLB is cached in `%TEMP%\mcrt_cache`. Quick screenshots go to `Pictures\mcrt`.
 

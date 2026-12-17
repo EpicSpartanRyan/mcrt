@@ -28,7 +28,7 @@ struct RenderSettings {
   std::string hdri;                // nombre de un HDRI incluido (carpeta hdri/) o ruta a un .hdr
   float       hdriRotation = 0.0f; // grados
   float       hdriIntensity = 1.0f;
-  bool        hdriVisible = true;  // se ve de fondo
+  bool        hdriVisible = false; // se ve de fondo (por defecto solo ilumina; la cámara ve el cielo procedural)
   bool        hdriKeepSun = false; // sumar el sol procedural al HDRI
 
   // --- Niebla ---

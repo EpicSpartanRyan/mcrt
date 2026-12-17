@@ -36,6 +36,7 @@ using uint  = uint32_t;
 #define FLAG_JITTER       32u
 #define FLAG_ENV_HDRI     64u   // iluminación por HDRI en lugar del cielo procedural
 #define FLAG_ENV_VISIBLE  128u  // el HDRI se ve de fondo (si no, cielo procedural para la cámara)
+#define FLAG_ENV_SUN      256u  // con HDRI, el sol procedural también ilumina
 
 #define MAX_TEXTURES 16
 

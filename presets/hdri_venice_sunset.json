@@ -1,7 +1,7 @@
 {
   "version": 1,
   "sun": {
-    "timeOfDay": 10.5,
+    "timeOfDay": 17.6,
     "azimuth": 140,
     "intensity": 3.2,
     "colorByTime": true
@@ -19,7 +19,7 @@
     "file": "venice_sunset_1k.hdr",
     "rotation": 0.0,
     "intensity": 1.0,
-    "visible": true,
+    "visible": false,
     "keepSun": false
   }
 }

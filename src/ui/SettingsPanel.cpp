@@ -86,7 +86,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::SeparatorText("HDRI");
     ImGui::Checkbox("Iluminar con HDRI", &s.useHdri);
     help("Mapa de entorno .hdr (equirectangular) como cielo y fuente de luz, muestreado por importancia.\n"
-         "Por defecto reemplaza al sol y al cielo procedurales.");
+         "Solo ilumina: la cámara sigue viendo el cielo procedural (activa 'Ver HDRI de fondo' para verlo).");
     ImGui::BeginDisabled(!s.useHdri);
     std::string current = s.hdri.empty() ? (st.hdriNames.empty() ? std::string("(ninguno)") : st.hdriNames.front())
                                          : pathToUtf8(u8path(s.hdri).filename());
