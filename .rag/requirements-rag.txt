@@ -1,5 +1,6 @@
 # Python deps for the docs RAG venv (%USERPROFILE%\.mcrt-rag\venv),
 # installed by .rag/build-rag.py with uv.
-# onnxruntime + tokenizers + numpy at build time (RAG_EMBEDDER=onnx).
+# The optional RAG_EMBEDDER=onnx test embedder also needs onnxruntime,
+# tokenizers and numpy; build-rag.py does not install them.
 qdrant-client
 mcp

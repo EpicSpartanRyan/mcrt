@@ -1,4 +1,4 @@
-"""Embedders for the MineMapas docs RAG (Qdrant).
+"""Embedders for the mcrt docs RAG (Qdrant).
 
 Two backends, one interface (``embed(texts) -> list[list[float]]``):
 

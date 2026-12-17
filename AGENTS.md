@@ -19,23 +19,32 @@ Java world .zip zones. Windows native; no devcontainer, no Docker.
   (gitignored), fetched by `tools/fetch_sdks.ps1`.
 - Cline talks to local Ollama at `http://localhost:11434`, model
   `mellum-cline`, context 131072, timeout 900000. Plan and Act are
-  the same model. Claude Code reads this file too.
+  the same model. Claude Code (v2.1.277+) reads this file natively
+  as long as there is no `CLAUDE.md`; do not add one.
+- Ollama and mcrt share the RTX 3060's 12 GB. Large worlds can use
+  almost all of it, so do not run a big render and a local model at
+  the same time when measuring VRAM or ms/frame.
 - No test suite in-repo: verification is build + headless convert
   smoke (`--convert` on samples) + CI. Say plainly what was not
   verified on real NVIDIA hardware.
 
 ## Agent skills and MCP
 
-- Skills in `./.agents/skills/` from committed `skills-lock.json`
-  (16 skills; 3 vendored local in `skills/`, `.agents/` gitignored).
-  Restore with the "Skills and MCP Servers: Install" task.
+- Skills: 16 in the committed `skills-lock.json` (3 local in
+  `skills/`). The "Skills and MCP Servers: Install" task restores
+  them into `.agents/skills/` (Cline) and links them into
+  `.claude/skills/` (Claude Code); both are gitignored. Edit the
+  local ones in `skills/` and update their `computedHash`.
   Read a skill's `SKILL.md` before using it.
 - MCP servers: blackbox (VS Code diagnostics), code-review-graph,
-  semble, semgrep, docs-rag, atuin (shell history). Config in
-  `.vscode/cline_mcp_settings.json`, merged into Cline settings by
-  the install task. mcrt itself also serves MCP on
-  `http://127.0.0.1:47800/mcp` when running — use it to drive
-  renders and capture views instead of guessing.
+  semble, semgrep, docs-rag, atuin (shell history) and mcrt itself
+  (`http://127.0.0.1:47800/mcp`, only while the app is open — use it
+  to drive renders and capture views instead of guessing). Source of
+  truth: `.vscode/cline_mcp_settings.json` (with `{{HOME}}`-style
+  placeholders). The install task merges it into Cline's settings
+  and generates `.mcp.json` for Claude Code (gitignored, machine
+  paths). Read-only tools are pre-approved for Claude Code in
+  `.claude/settings.json`, mirroring Cline's `autoApprove`.
 - Docs RAG: `.rag/`, collection `mcrt-docs` in Qdrant
   (localhost:6333), sources in `.rag/docs/sources.json`, pinned to
   the exact dependency versions above. Query the docs before
@@ -53,9 +62,9 @@ Java world .zip zones. Windows native; no devcontainer, no Docker.
   build, run, headless convert, CI green after every push.
 - Calibrate ImGui sliders against measured data (real scenes),
   defaults included — a slider whose range does nothing is a bug.
-- Never invent Lottie-style shortcuts for graphics either: no
-  fake DLSS/OptiX status, no silent fallbacks. If a denoiser is
-  not active, the UI and the report say so with the reason.
+- No fake DLSS/OptiX/SHaRC status and no silent fallbacks: if a
+  denoiser or cache is not active, the UI and the report say so with
+  the reason.
 - Versioning x.y.z; commit format `vX.Y.Z: <lowercase summary>`
   for releases, conventional commits otherwise.
 

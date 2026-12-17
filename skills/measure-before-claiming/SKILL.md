@@ -49,12 +49,6 @@ description: Measure on the real input and test the leading theory with a discri
 
 - Keep a workaround labeled as a workaround, and name the condition that would confirm or replace it.
 
-## Available connectors
-
-- Use `muse.connector_search` to find other connectors and `muse.skill_search` to find related skills.
-
-- If nothing here fits, look on the web for a maintained API or MCP server and set it up with [Custom Connectors and MCPs](/opt/muse/skills/custom-connector-setup/SKILL.md), or build a custom connector.
-
 ## Alternatives for better results
 
 - Ask the user for the real corpus or data set before you quote a number, when no representative input is in hand.

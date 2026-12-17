@@ -8,7 +8,7 @@ so `query_docs` uses it:
 
     $HOME/.mcrt-rag/venv/Scripts/python.exe .rag/ensure-bm25-index.py
 
-A fresh `bash .rag/build-rag.sh` creates the index as part of the
+A fresh `.rag/build-rag.ps1` (RAG: Build task) creates the index as part of the
 collection reset, so this script is only needed for a collection that
 already exists. Idempotent: exits 0 and reports "already present" when
 the index is there.

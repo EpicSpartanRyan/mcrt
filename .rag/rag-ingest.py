@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ingest one staged source directory into the Qdrant docs RAG.
 
-Staging rules (same as .rag/build-rag.sh): .md/.rst/.txt files, nested
+Staging rules (same as .rag/build-rag.py): .md/.rst/.txt files, nested
 directories included — code and schema files (.ts/.js/.json) arrive
 already staged as .txt by the build script. Each file is chunked
 deterministically (see chunk_text), embedded, and upserted with
@@ -49,7 +49,7 @@ UPSERT_BATCH = 100
 # ~1.00 once the query path rescores (.rag/rag_search.py SEARCH_PARAMS).
 # Original vectors stay stored — rescore needs them. quantile 0.99 is
 # Qdrant's default; always_ram keeps the quantized vectors in RAM.
-# Existing collections get it from build-rag.sh reset_collection or an
+# Existing collections get it from build-rag.py reset_collection or an
 # update_collection call — see .rag/README.md.
 QUANTIZATION_CONFIG = ScalarQuantization(
     scalar=ScalarQuantizationConfig(
