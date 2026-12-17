@@ -131,6 +131,32 @@ mcrt.exe --convert house.glb --input house.schem   # conversion only, no GPU nee
 </details>
 
 <details>
+<summary><b>AI agents (MCP server)</b></summary>
+
+mcrt has a built-in [MCP](https://modelcontextprotocol.io) server, so an AI agent (a local LLM in LM Studio or Open WebUI, Claude Desktop, Codex, Cursor...) can drive it. The **IA** button at the top left shows a ready-to-paste prompt with the connection config and usage instructions, and can turn the server off.
+
+- **URL (Streamable HTTP):** `http://127.0.0.1:47800/mcp`, local connections only. `--mcp-port N` (or `MCRT_MCP_PORT`) changes the port, `--no-mcp` disables it.
+- **stdio:** `mcrt.exe --mcp-stdio` bridges to the open window, and starts mcrt if it isn't running. For clients that launch a command:
+  ```json
+  { "mcpServers": { "mcrt": { "command": "C:\\Program Files\\mcrt\\mcrt.exe", "args": ["--mcp-stdio"] } } }
+  ```
+
+| Tool | What it does |
+|---|---|
+| `get_state` | Scene, samples, GPU/denoisers, camera, bundled HDRIs and presets, and every setting |
+| `open_file` | `.schem` `.litematic` `.nbt` `.mcstructure` `.glb`, world `.zip` (center/radius/Y range), `.hdr`, preset `.json`; waits until the scene is ready |
+| `set_parameters` | Any panel setting as partial preset JSON, e.g. `{"settings": {"sun": {"timeOfDay": 18}}}` |
+| `set_camera` | Frame the scene, yaw, pitch, distance, pivot, FOV |
+| `capture_view` | Returns the current viewport as an image so the agent can see the result |
+| `export_png` | Final PNG up to 3840×2160 at N samples per pixel |
+| `save_preset` | Saves the current settings as a preset |
+
+![IA panel](docs/ia_panel.jpg)
+
+Tested with the official MCP Python SDK over both transports.
+</details>
+
+<details>
 <summary><b>Java worlds (.zip)</b></summary>
 
 Dropping a world `.zip` opens a dialog. Pick the center X/Z, radius, Y range and dimension. A native C++ reader (`src/convert/AnvilWorld.cpp`) reads `level.dat` and the `.mca` region files straight from the zip. Supported formats: 1.18+ (`sections/block_states`) and 1.13–1.17. It writes the selected box as a Sponge v3 `.schem`, keeping world coordinates and the world's DataVersion, then converts it through the same mcschemora path as any schematic. On the sample world it produces exactly the same blocks as the earlier Python reader.
@@ -174,6 +200,7 @@ src/app/       window, render loop, input, export, headless mode
 src/renderer/  Vulkan context, BLAS/TLAS, path tracer, DLSS-RR (NGX), OptiX (CUDA interop), PNG export
 src/scene/     GLB loading, Minecraft block rules, camera
 src/ui/        settings + JSON presets, ImGui panel
+src/mcp/       MCP server (JSON-RPC over HTTP on localhost) and the --mcp-stdio bridge
 src/convert/   background conversion, NBT, Anvil world reader (.zip -> .schem), process launching
 tools/         setup/build/package/SDK scripts; Python sample generators (dev only)
 .github/       CI: Windows build, no-GPU conversion test, ZIP + installer, releases on v* tags
@@ -193,6 +220,7 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 | Native conversion (no Python) | ✅ Linux: the native mcschemora CLI produces a GLB byte-identical to the Python package; the C++ world reader matches the Python one block for block. On Windows it runs in CI |
 | Portable ZIP / installer | ⚠️ Built and checked by CI (no Visual C++ runtime dependency, portable conversion works); the installer itself hasn't been run on a user machine yet |
 | Java worlds | ⚠️ Only with a synthetic world, not a real Minecraft save |
+| MCP server and `--mcp-stdio` | ⚠️ Linux: official MCP Python SDK over HTTP and stdio (including auto-start), every tool exercised. On Windows only built by CI so far |
 | Drag & drop, file dialogs | ⚠️ Share code with the command-line path, but weren't tested interactively |
 </details>
 
@@ -213,7 +241,7 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 mcrt's own code is under the [MIT license](LICENSE). Release packages also contain third-party components that keep their own terms. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists them, and the full texts ship in the package's `licenses/` folder:
 
 - **HDRIs** in `hdri/`: Quarry 01, Venice Sunset and Moonless Golf from [Poly Haven](https://polyhaven.com), CC0.
-- **C/C++ libraries** in `mcrt.exe`: GLFW (zlib), Dear ImGui, tinygltf, stb, nlohmann/json, GLM, miniz (MIT).
+- **C/C++ libraries** in `mcrt.exe`: GLFW (zlib), Dear ImGui, tinygltf, stb, nlohmann/json, GLM, miniz, cpp-httplib (MIT).
 - **mcschemora.exe:** mcschemora itself is MIT. It embeds data under other terms: block geometry (MPL-2.0), Mojang/PrismarineJS entity geometry, and Minecraft Wiki sprites. CMake rebuilds mcschemora's own notice set into `licenses/mcschemora/`, exactly as its official distribution ships it.
 - **Rust crates compiled into mcschemora.exe:** listed in `third_party/licenses/mcschemora-rust-crates.txt`, all MIT, ISC, Unicode, Apache-2.0, CDLA-Permissive-2.0 or BSD-3. After changing `MCRT_MCSCHEMORA_TAG`, regenerate the list with `tools/update_rust_licenses.ps1` (or `.sh`), which uses `cargo-about`.
 - **NVIDIA:**

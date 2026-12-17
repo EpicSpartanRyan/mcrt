@@ -48,7 +48,7 @@ uint64_t RenderSettings::renderHash() const {
   return h;
 }
 
-bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error) {
+static json settingsToJson(const RenderSettings& s) {
   json j;
   j["version"] = 1;
   j["sun"] = {{"timeOfDay", s.timeOfDay}, {"azimuth", s.sunAzimuth}, {"colorByTime", s.sunColorByTime},
@@ -67,24 +67,12 @@ bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::str
                {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
                {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast}};
   j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples}};
-  std::ofstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
-  if (!f) {
-    error = "No se puede escribir " + path;
-    return false;
-  }
-  f << j.dump(2);
-  return true;
+  return j;
 }
 
-bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error) {
-  std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
-  if (!f) {
-    error = "No se puede abrir " + path;
-    return false;
-  }
-  json j = json::parse(f, nullptr, false);
-  if (j.is_discarded()) {
-    error = "JSON inválido: " + path;
+static bool settingsFromJson(RenderSettings& s, const json& j, std::string& error) {
+  if (!j.is_object()) {
+    error = "Se esperaba un objeto JSON";
     return false;
   }
   try {
@@ -135,11 +123,83 @@ bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& e
       get(o, "width", s.exportWidth); get(o, "height", s.exportHeight); get(o, "samples", s.exportSamples);
     }
   } catch (const std::exception& e) {
-    error = std::string("Preset con tipos inválidos: ") + e.what();
+    error = std::string("Tipos inválidos: ") + e.what();
     return false;
   }
+  clampSettings(s);
+  return true;
+}
+
+void clampSettings(RenderSettings& s) {
+  auto c3 = [](glm::vec3& v, float hi) { v = glm::clamp(v, glm::vec3(0.0f), glm::vec3(hi)); };
+  s.timeOfDay = std::clamp(s.timeOfDay, 0.0f, 24.0f);
+  s.sunAzimuth = std::fmod(std::fmod(s.sunAzimuth, 360.0f) + 360.0f, 360.0f);
+  s.sunIntensity = std::clamp(s.sunIntensity, 0.0f, 100.0f);
+  s.sunSize = std::clamp(s.sunSize, 0.05f, 10.0f);
+  s.skyIntensity = std::clamp(s.skyIntensity, 0.0f, 20.0f);
+  c3(s.sunColor, 10.0f); c3(s.skyZenith, 10.0f); c3(s.skyHorizon, 10.0f); c3(s.groundColor, 10.0f); c3(s.fogColor, 10.0f);
+  s.hdriRotation = std::clamp(s.hdriRotation, -360.0f, 360.0f);
+  s.hdriIntensity = std::clamp(s.hdriIntensity, 0.0f, 100.0f);
+  s.fogDensity = std::clamp(s.fogDensity, 0.0f, 1.0f);
   s.maxBounces = std::clamp(s.maxBounces, 1, 8);
+  s.samplesPerFrame = std::clamp(s.samplesPerFrame, 1, 64);
+  s.maxSamples = std::clamp(s.maxSamples, 0, 1 << 20);
   s.renderScale = std::clamp(s.renderScale, 0.25f, 2.0f);
+  s.emissiveScale = std::clamp(s.emissiveScale, 0.0f, 100.0f);
+  s.optixEveryNFrames = std::clamp(s.optixEveryNFrames, 1, 1024);
+  s.fov = std::clamp(s.fov, 5.0f, 150.0f);
+  s.aperture = std::clamp(s.aperture, 0.0f, 10.0f);
+  s.focusDistance = std::clamp(s.focusDistance, 0.05f, 5000.0f);
+  s.moveSpeed = std::clamp(s.moveSpeed, 0.01f, 100.0f);
+  s.exposure = std::clamp(s.exposure, -20.0f, 20.0f);
+  s.contrast = std::clamp(s.contrast, 0.0f, 4.0f);
+  s.saturation = std::clamp(s.saturation, 0.0f, 4.0f);
+  s.vibrance = std::clamp(s.vibrance, -1.0f, 4.0f);
+  s.gamma = std::clamp(s.gamma, 0.5f, 5.0f);
+  s.hdrPeak = std::clamp(s.hdrPeak, 1.01f, 1000.0f);
+  s.hdrShoulder = std::clamp(s.hdrShoulder, 0.5f, 2.0f);
+  s.hdrContrast = std::clamp(s.hdrContrast, 0.5f, 4.0f);
+  s.exportWidth = std::clamp(s.exportWidth, 0, 3840);
+  s.exportHeight = std::clamp(s.exportHeight, 0, 2160);
+  s.exportSamples = std::clamp(s.exportSamples, 1, 1 << 20);
+}
+
+std::string settingsToJsonText(const RenderSettings& s, int indent) { return settingsToJson(s).dump(indent); }
+
+bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::string& error) {
+  json j = json::parse(text, nullptr, false);
+  if (j.is_discarded()) {
+    error = "JSON inválido";
+    return false;
+  }
+  return settingsFromJson(s, j, error);
+}
+
+bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error) {
+  std::ofstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
+  if (!f) {
+    error = "No se puede escribir " + path;
+    return false;
+  }
+  f << settingsToJson(s).dump(2);
+  return true;
+}
+
+bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error) {
+  std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
+  if (!f) {
+    error = "No se puede abrir " + path;
+    return false;
+  }
+  json j = json::parse(f, nullptr, false);
+  if (j.is_discarded()) {
+    error = "JSON inválido: " + path;
+    return false;
+  }
+  if (!settingsFromJson(s, j, error)) {
+    error = "Preset " + path + ": " + error;
+    return false;
+  }
   return true;
 }
 

@@ -26,6 +26,10 @@ set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
 set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(miniz GIT_REPOSITORY https://github.com/richgel999/miniz.git GIT_TAG 3.0.2 GIT_SHALLOW TRUE)
 
+# cpp-httplib 0.71.0 (MIT, solo cabecera): servidor MCP local. SOURCE_SUBDIR inexistente = solo descargar.
+FetchContent_Declare(httplib GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git GIT_TAG v0.71.0 GIT_SHALLOW TRUE
+                     SOURCE_SUBDIR _sin_cmake)
+
 # tinygltf 2.9.6: GLB + stb_image + stb_image_write + nlohmann/json
 FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.git GIT_TAG v2.9.6 GIT_SHALLOW TRUE)
 
@@ -36,7 +40,7 @@ set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
 # y avisa por < 3.10. Esta variable fija el mínimo efectivo solo para esas dependencias.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 # imgui no trae CMakeLists: MakeAvailable solo lo descarga.
-FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz)
+FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz httplib)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 add_library(imgui_vk STATIC

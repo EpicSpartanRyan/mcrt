@@ -1,6 +1,7 @@
 // mcrt: renderer de Minecraft con path tracing (Vulkan ray query -> RT cores).
 #include "app/App.h"
 #include "app/Headless.h"
+#include "mcp/McpServer.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,8 @@ static void usage() {
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
       "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
       "       [--world-center X Z --world-radius R --world-y MIN MAX]\n"
+      "  mcrt --mcp-stdio [--mcp-port 47800]   puente MCP stdio para agentes de IA (abre mcrt si hace falta)\n"
+      "  Ventana: [--mcp-port N] [--no-mcp]    servidor MCP en http://127.0.0.1:47800/mcp\n"
       "  mcrt --convert salida.glb --input archivo.schem|mundo.zip [--world-...] [--offline]   (sin GPU)\n"
       "Variables: MCRT_DEVICE=<parte del nombre de GPU>\n");
 }
@@ -26,7 +29,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
   SetConsoleOutputCP(CP_UTF8);
 #endif
-  bool headless = false;
+  bool headless = false, mcpStdio = false;
   mcrt::AppOptions app;
   mcrt::HeadlessOptions hl;
   for (int i = 1; i < argc; ++i) {
@@ -50,6 +53,9 @@ int main(int argc, char** argv) {
     else if (a == "--convert") { hl.convertOnly = next(); headless = true; }
     else if (a == "--validation") hl.validation = app.validation = true;
     else if (a == "--no-vsync") app.vsync = false;
+    else if (a == "--mcp-stdio") mcpStdio = true;
+    else if (a == "--mcp-port") app.mcpPort = std::atoi(next().c_str());
+    else if (a == "--no-mcp") app.mcp = false;
     else if (a == "--world-center") { hl.world.centerX = std::atoi(next().c_str()); hl.world.centerZ = std::atoi(next().c_str()); }
     else if (a == "--world-radius") hl.world.radius = std::atoi(next().c_str());
     else if (a == "--world-y") { hl.world.minY = std::atoi(next().c_str()); hl.world.maxY = std::atoi(next().c_str()); }
@@ -60,6 +66,8 @@ int main(int argc, char** argv) {
     else if (!a.empty() && a[0] != '-') hl.input = app.inputFile = a;
     else { std::fprintf(stderr, "Opción desconocida: %s\n", a.c_str()); usage(); return 2; }
   }
+  if (mcpStdio) return mcrt::runMcpStdioBridge(app.mcpPort);
+  if (const char* p = std::getenv("MCRT_MCP_PORT"); p && *p && app.mcpPort == mcrt::kDefaultMcpPort) app.mcpPort = std::atoi(p);
 #ifdef _WIN32
   // Abierto desde el Explorador o el menú Inicio, la consola es solo nuestra: se oculta.
   // Desde una terminal (PowerShell, VS Code) se comparte y se mantiene para ver los logs.

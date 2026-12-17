@@ -4,6 +4,8 @@
 #include "app/FrameSetup.h"
 #include "convert/Process.h"
 #include "renderer/ImageExport.h"
+#include "app/AppPaths.h"
+#include "mcp/McpServer.h"
 #include "scene/Environment.h"
 
 #define GLFW_INCLUDE_NONE
@@ -26,7 +28,6 @@ namespace fs = std::filesystem;
 
 namespace mcrt {
 
-namespace {
 std::string lowerExt(const std::string& path) {
   std::string e = pathToUtf8(u8path(path).extension());
   std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -50,12 +51,17 @@ std::string timestampName(const char* prefix) {
   std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", std::localtime(&t));
   return std::string(prefix) + buf + ".png";
 }
+
+namespace {
 void checkVk(VkResult r) {
   if (r != VK_SUCCESS) std::fprintf(stderr, "[imgui] VkResult %d\n", int(r));
 }
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
+App::App() = default;
+App::~App() = default;
+
 int App::run(const AppOptions& opts) {
   opts_ = opts;
   std::string error;
@@ -71,10 +77,13 @@ int App::run(const AppOptions& opts) {
   converter_.configure(executableDir(), settings_.offlineConversion);
   for (auto& [name, path] : bundledEnvironments(executableDir())) hdriNames_.push_back(name);
   if (!opts.inputFile.empty()) openFile(opts.inputFile);
+  mcpEnabled_ = opts.mcp;
+  startMcp();
 
   lastTime_ = glfwGetTime();
   while (!glfwWindowShouldClose(window_)) {
     glfwPollEvents();
+    if (mcp_) mcp_->pump();  // peticiones de agentes (hilo principal)
     double now = glfwGetTime();
     float dt = float(now - lastTime_);
     lastTime_ = now;
@@ -100,8 +109,14 @@ int App::run(const AppOptions& opts) {
       settings_.focusDistance = camera_.distance;
       stats_.message = msg;
       needReset_ = true;
+      ++convertSerial_;
+      lastConvertOk_ = true;
+      lastConvertMsg_ = msg;
     } else if (res == Converter::Result::Failed) {
       stats_.message = "ERROR: " + msg;
+      ++convertSerial_;
+      lastConvertOk_ = false;
+      lastConvertMsg_ = msg;
     }
 
     handleInput(dt);
@@ -141,6 +156,7 @@ int App::run(const AppOptions& opts) {
     stats_.hdriLoaded = loadedHdri_;
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_, worldDialog_);
+    drawAiButtonAndPanel();
     ImGui::Render();
 
     processUiRequests();
@@ -264,6 +280,7 @@ void App::initImGui() {
 }
 
 void App::shutdown() {
+  if (mcp_) mcp_->stop();  // antes de destruir nada que usen sus tareas
   if (ctx_.device) vkDeviceWaitIdle(ctx_.device);
   if (ImGui::GetCurrentContext()) {
     ImGui_ImplVulkan_Shutdown();

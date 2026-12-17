@@ -94,7 +94,7 @@ jobs:
                       "licenses\mcschemora\block-models\LICENSE", "licenses\mcschemora\wiki-sprites\ATTRIBUTION.json",
                       "licenses\mcschemora\entity-models\ATTRIBUTION.json", "licenses\mcschemora-rust-crates.txt",
                       "licenses\nvidia-dlss-sdk.txt", "licenses\nvidia-optix.txt", "licenses\glfw-zlib.txt",
-                      "licenses\dear-imgui-MIT.txt", "licenses\tinygltf-MIT.txt", "licenses\stb.txt",
+                      "licenses\dear-imgui-MIT.txt", "licenses\cpp-httplib-MIT.txt", "licenses\tinygltf-MIT.txt", "licenses\stb.txt",
                       "licenses\nlohmann-json.txt", "licenses\glm-MIT.txt", "licenses\miniz-MIT.txt", "nvngx_dlssd.dll",
                       "licenses\hdri-CC0.txt", "hdri\quarry_01_1k.hdr", "hdri\venice_sunset_1k.hdr", "hdri\moonless_golf_1k.hdr"
           $missing = $required | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) }
