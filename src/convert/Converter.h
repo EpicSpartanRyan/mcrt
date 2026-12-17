@@ -1,6 +1,9 @@
 #pragma once
-// Conversión asíncrona .schem/.litematic/.nbt -> GLB (mcschemora) y mundo .zip -> GLB (fase 2),
-// seguida de la carga del GLB, todo en un hilo de fondo. La subida a GPU la hace la app.
+// Conversión asíncrona a GLB, seguida de la carga del GLB, en un hilo de fondo:
+//  - .schem/.schematic/.litematic/.nbt -> mcschemora.exe (CLI nativo de Rust, sin Python)
+//  - mundo .zip -> zona recortada a .schem (lector Anvil en C++) -> mcschemora.exe
+// La subida a GPU la hace la app.
+#include "convert/AnvilWorld.h"
 #include "scene/SceneData.h"
 
 #include <atomic>
@@ -9,23 +12,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace mcrt {
-
-struct WorldSelection {
-  int centerX = 0, centerZ = 0;
-  int radius = 48;        // bloques alrededor del centro
-  int minY = -64, maxY = 320;
-  std::string dimension = "overworld";  // overworld | nether | end
-};
-
-struct WorldInfo {
-  bool ok = false;
-  std::string name, version, error;
-  int spawnX = 0, spawnY = 64, spawnZ = 0;
-  int regionCount = 0;
-  int minRegionX = 0, maxRegionX = 0, minRegionZ = 0, maxRegionZ = 0;
-};
 
 class Converter {
 public:
@@ -34,7 +23,8 @@ public:
   Converter();
   ~Converter();
 
-  void configure(const std::string& toolsDir, const std::string& python, bool offline);
+  // exeDir: carpeta con mcschemora(.exe). offline: usar solo la caché de mcschemora.
+  void configure(const std::string& exeDir, bool offline);
   void startSchematic(const std::string& path);
   void startWorld(const std::string& zipPath, const WorldSelection& sel);
   void startGlb(const std::string& glbPath);
@@ -44,17 +34,23 @@ public:
   std::string log() const;
   std::string stage() const;
 
-  WorldInfo queryWorld(const std::string& zipPath);    // síncrono (rápido: lee level.dat y nombres de regiones)
+  WorldInfo queryWorld(const std::string& zipPath) { return readWorldInfo(zipPath); }
   static std::string cacheDir();
-  // Comando exacto que se ejecuta para un .schem (para mostrar/documentar)
-  std::string schematicCommand(const std::string& in, const std::string& out) const;
+  std::string mcschemoraPath() const;
+  // Línea de comandos exacta de mcschemora para convertir 'in' en 'out' (para el log)
+  std::vector<std::string> renderCommand(const std::string& in, const std::string& out) const;
+
+  // Síncrono: produce el GLB (sin cargarlo). Lo usan los hilos de fondo y --convert.
+  bool schematicToGlb(const std::string& in, std::string& glb, std::string& err);
+  bool worldToGlb(const std::string& zip, const WorldSelection& sel, std::string& glb, std::string& err);
 
 private:
   void runJob(std::function<bool(std::string& glb, std::string& err)> produceGlb);
+  bool runMcschemora(const std::string& in, const std::string& out, std::string& err);
   void appendLog(const std::string& s);
   void setStage(const std::string& s);
 
-  std::string toolsDir_, python_;
+  std::string exeDir_;
   bool offline_ = false;
   std::atomic<bool> busy_{false};
   std::thread worker_;

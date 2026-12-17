@@ -18,6 +18,14 @@ FetchContent_Declare(glm GIT_REPOSITORY https://github.com/g-truc/glm.git GIT_TA
 # Dear ImGui 1.91.9 (sin docking): UI
 FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.91.9 GIT_SHALLOW TRUE)
 
+# miniz 3.0.2: lectura de .zip y zlib/gzip (mundos Java y escritura de .schem)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(miniz GIT_REPOSITORY https://github.com/richgel999/miniz.git GIT_TAG 3.0.2 GIT_SHALLOW TRUE)
+
 # tinygltf 2.9.6: GLB + stb_image + stb_image_write + nlohmann/json
 FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.git GIT_TAG v2.9.6 GIT_SHALLOW TRUE)
 
@@ -25,7 +33,7 @@ set(TINYGLTF_HEADER_ONLY ON CACHE BOOL "" FORCE)
 set(TINYGLTF_INSTALL OFF CACHE BOOL "" FORCE)
 set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
 # imgui no trae CMakeLists: MakeAvailable solo lo descarga.
-FetchContent_MakeAvailable(glfw glm imgui tinygltf)
+FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz)
 
 add_library(imgui_vk STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp

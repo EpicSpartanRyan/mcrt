@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -29,6 +30,18 @@ std::string lowerExt(const std::string& path) {
   std::string e = pathToUtf8(u8path(path).extension());
   std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
   return e;
+}
+// Carpeta para capturas: Imágenes\mcrt (la carpeta del .exe puede ser de solo lectura si está instalado)
+std::string picturesDir() {
+#ifdef _WIN32
+  const char* home = std::getenv("USERPROFILE");
+#else
+  const char* home = std::getenv("HOME");
+#endif
+  fs::path p = home ? u8path(home) / "Pictures" / "mcrt" : fs::temp_directory_path() / "mcrt";
+  std::error_code ec;
+  fs::create_directories(p, ec);
+  return pathToUtf8(p);
 }
 std::string timestampName(const char* prefix) {
   std::time_t t = std::time(nullptr);
@@ -54,7 +67,7 @@ int App::run(const AppOptions& opts) {
   if (!opts.presetFile.empty()) {
     if (!loadSettingsJson(settings_, opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
   }
-  converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+  converter_.configure(executableDir(), settings_.offlineConversion);
   if (!opts.inputFile.empty()) openFile(opts.inputFile);
 
   lastTime_ = glfwGetTime();
@@ -293,7 +306,7 @@ void App::onScroll(double dy) {
 
 void App::openFile(const std::string& path) {
   std::string ext = lowerExt(path);
-  converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+  converter_.configure(executableDir(), settings_.offlineConversion);
   if (ext == ".json") {
     std::string err;
     stats_.message = loadSettingsJson(settings_, path, err) ? "Preset cargado: " + path : "ERROR: " + err;
@@ -401,16 +414,16 @@ void App::processUiRequests() {
     std::string err;
     if (!p.empty()) stats_.message = loadSettingsJson(settings_, p, err) ? "Preset cargado: " + p : "ERROR: " + err;
   }
-  if (r.quickScreenshot && tracer_.hasScene()) pendingQuickShot_ = timestampName("mcrt_captura_");
+  if (r.quickScreenshot && tracer_.hasScene()) pendingQuickShot_ = pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_captura_"));
   if (r.exportPng && tracer_.hasScene() && !export_.active) {
-    std::string p = saveFileDialog(FileKind::Png, timestampName("mcrt_render_"));
+    std::string p = saveFileDialog(FileKind::Png, pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_render_")));
     uint32_t w = settings_.exportWidth > 0 ? uint32_t(settings_.exportWidth) : view_.outputSize.width;
     uint32_t h = settings_.exportHeight > 0 ? uint32_t(settings_.exportHeight) : view_.outputSize.height;
     if (!p.empty()) startExport(p, w, h, uint32_t(settings_.exportSamples));
   }
   if (worldDialog_.confirmed) {
     worldDialog_.confirmed = false;
-    converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+    converter_.configure(executableDir(), settings_.offlineConversion);
     converter_.startWorld(worldDialog_.zipPath, worldDialog_.selection);
     stats_.message = "Convirtiendo zona del mundo...";
   }

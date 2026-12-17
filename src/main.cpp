@@ -17,7 +17,8 @@ static void usage() {
       "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync]\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
       "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--optix] [--offline]\n"
-      "       [--python ruta\\python.exe] [--world-center X Z --world-radius R --world-y MIN MAX]\n"
+      "       [--world-center X Z --world-radius R --world-y MIN MAX]\n"
+      "  mcrt --convert salida.glb --input archivo.schem|mundo.zip [--world-...] [--offline]   (sin GPU)\n"
       "Variables: MCRT_DEVICE=<parte del nombre de GPU>\n");
 }
 
@@ -45,7 +46,7 @@ int main(int argc, char** argv) {
     else if (a == "--time") hl.timeOfDay = float(std::atof(next().c_str()));
     else if (a == "--optix") hl.optix = true;
     else if (a == "--offline") hl.offline = true;
-    else if (a == "--python") hl.python = next();
+    else if (a == "--convert") { hl.convertOnly = next(); headless = true; }
     else if (a == "--validation") hl.validation = app.validation = true;
     else if (a == "--no-vsync") app.vsync = false;
     else if (a == "--world-center") { hl.world.centerX = std::atoi(next().c_str()); hl.world.centerZ = std::atoi(next().c_str()); }
@@ -58,6 +59,14 @@ int main(int argc, char** argv) {
     else if (!a.empty() && a[0] != '-') hl.input = app.inputFile = a;
     else { std::fprintf(stderr, "Opción desconocida: %s\n", a.c_str()); usage(); return 2; }
   }
+#ifdef _WIN32
+  // Abierto desde el Explorador o el menú Inicio, la consola es solo nuestra: se oculta.
+  // Desde una terminal (PowerShell, VS Code) se comparte y se mantiene para ver los logs.
+  if (!headless) {
+    DWORD pids[2];
+    if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
+  }
+#endif
   if (headless) {
     if (hl.input.empty()) { usage(); return 2; }
     return mcrt::runHeadless(hl);

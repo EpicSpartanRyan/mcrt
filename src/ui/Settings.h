@@ -63,7 +63,6 @@ struct RenderSettings {
   int exportWidth = 1920, exportHeight = 1080, exportSamples = 512;
 
   // --- Conversión ---
-  std::string pythonExe;          // vacío = "python" (Windows) / "python3"
   bool        offlineConversion = false;
 
   // Hash de los ajustes que afectan al path tracing (si cambia -> reiniciar acumulación)

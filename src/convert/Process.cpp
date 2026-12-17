@@ -12,14 +12,6 @@
 
 namespace mcrt {
 
-std::string defaultPython() {
-#ifdef _WIN32
-  return "python";
-#else
-  return "python3";
-#endif
-}
-
 std::string executableDir() {
 #ifdef _WIN32
   wchar_t buf[MAX_PATH];

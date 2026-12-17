@@ -5,6 +5,7 @@
 #include "renderer/ImageExport.h"
 #include "renderer/OptixDenoiser.h"
 #include "renderer/PathTracer.h"
+#include "scene/GltfLoader.h"
 
 #include <algorithm>
 #include <chrono>
@@ -16,7 +17,36 @@ namespace fs = std::filesystem;
 
 namespace mcrt {
 
+// --convert: solo la conversión a GLB (sin Vulkan). Sirve para CI y para comprobar la
+// ruta .schem/.zip -> mcschemora en máquinas sin GPU con ray tracing.
+static int runConvertOnly(const HeadlessOptions& o) {
+  Converter conv;
+  conv.configure(executableDir(), o.offline);
+  std::string ext = pathToUtf8(u8path(o.input).extension());
+  std::string glb, err;
+  bool ok = (ext == ".zip") ? conv.worldToGlb(o.input, o.world, glb, err) : conv.schematicToGlb(o.input, glb, err);
+  std::printf("%s", conv.log().c_str());
+  if (!ok) {
+    std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+    return 1;
+  }
+  std::error_code ec;
+  std::filesystem::copy_file(u8path(glb), u8path(o.convertOnly), std::filesystem::copy_options::overwrite_existing, ec);
+  if (ec) {
+    std::fprintf(stderr, "ERROR: no se pudo copiar a %s: %s\n", o.convertOnly.c_str(), ec.message().c_str());
+    return 1;
+  }
+  SceneData scene;
+  if (!loadGlbScene(o.convertOnly, scene, err)) {  // valida que el GLB se carga
+    std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+    return 1;
+  }
+  std::printf("[convert] %s OK\n", o.convertOnly.c_str());
+  return 0;
+}
+
 int runHeadless(const HeadlessOptions& o) {
+  if (!o.convertOnly.empty()) return runConvertOnly(o);
   using clock = std::chrono::steady_clock;
   RenderSettings settings;
   std::string err;
@@ -51,7 +81,7 @@ int runHeadless(const HeadlessOptions& o) {
 
     // --- Conversión + carga (mismo camino que la app interactiva) ---
     Converter conv;
-    conv.configure(pathToUtf8(u8path(executableDir()) / "tools"), o.python, o.offline);
+    conv.configure(executableDir(), o.offline);
     std::string ext = pathToUtf8(u8path(o.input).extension());
     auto t0 = clock::now();
     if (ext == ".glb" || ext == ".gltf") conv.startGlb(o.input);

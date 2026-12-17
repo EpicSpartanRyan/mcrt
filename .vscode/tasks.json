@@ -4,7 +4,7 @@
   "tasks": [
     {
       "label": "Initial setup",
-      "detail": "Instala lo que falte (CMake, Git, Python, Vulkan SDK, C++ de Visual Studio, CUDA), mcschemora y los SDKs de NVIDIA, y configura CMake",
+      "detail": "Instala lo que falte (CMake, Git, Vulkan SDK, C++ de Visual Studio, Rust, CUDA) y los SDKs de NVIDIA, y configura CMake",
       "type": "process",
       "command": "powershell.exe",
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\setup_windows.ps1"],
@@ -20,6 +20,16 @@
       "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\build_and_run.ps1"],
       "options": { "cwd": "${workspaceFolder}" },
       "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$msCompile"],
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+    },
+    {
+      "label": "Package",
+      "detail": "Genera en build\\ el ZIP portable y el instalador .exe (NSIS)",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\package.ps1"],
+      "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": ["$msCompile"],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     }

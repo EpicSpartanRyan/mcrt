@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mcrt VERSION 0.1.0 LANGUAGES C CXX)
+project(mcrt VERSION 0.2.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # mcrt - Minecraft path tracer (Vulkan ray query, DLSS-RR / OptiX opcionales)
@@ -10,6 +10,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
+# CRT estático en MSVC (/MT): el .exe portable no necesita el redistribuible de Visual C++.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(USE_MSVC_RUNTIME_LIBRARY_DLL OFF CACHE BOOL "" FORCE)  # GLFW
 
 option(MCRT_WITH_DLSS  "Compilar la integración DLSS Ray Reconstruction (requiere DLSS SDK)" OFF)
 option(MCRT_WITH_OPTIX "Compilar el denoiser OptiX (requiere headers OptiX + cuda.h)"       OFF)
@@ -17,6 +20,10 @@ set(MCRT_DLSS_SDK_DIR  "${CMAKE_SOURCE_DIR}/external/DLSS"      CACHE PATH "Raí
 set(MCRT_OPTIX_DIR     "${CMAKE_SOURCE_DIR}/external/optix-dev" CACHE PATH "Raíz de github.com/NVIDIA/optix-dev")
 set(MCRT_CUDA_INCLUDE  ""                                        CACHE PATH "Carpeta que contiene cuda.h (CUDA Toolkit /include)")
 set(MCRT_NGX_APP_ID    "0x12345678ABCDEF01" CACHE STRING "Application ID de NGX (el de pruebas de NVIDIA por defecto)")
+# mcschemora (conversión .schem -> GLB) se compila desde su código Rust: CLI nativo, sin Python.
+set(MCRT_MCSCHEMORA_TAG "v0.3.1" CACHE STRING "Versión (tag git) de mcschemora a compilar")
+set(MCRT_MCSCHEMORA_EXE ""       CACHE FILEPATH "mcschemora ya compilado (si se indica, no se usa cargo)")
+set(MCRT_RUST_TOOLCHAIN "stable" CACHE STRING "Toolchain de rustup para mcschemora (vacío = el fijado por mcschemora, 1.88)")
 
 find_package(Vulkan REQUIRED)
 find_program(GLSLANG_VALIDATOR NAMES glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
@@ -67,12 +74,14 @@ set(MCRT_SOURCES
   src/ui/SettingsPanel.cpp
   src/convert/Converter.cpp
   src/convert/Process.cpp
+  src/convert/Nbt.cpp
+  src/convert/AnvilWorld.cpp
   src/third_party_impl.cpp
 )
 add_executable(mcrt ${MCRT_SOURCES})
 add_dependencies(mcrt mcrt_shaders)
 target_include_directories(mcrt PRIVATE src)
-target_link_libraries(mcrt PRIVATE Vulkan::Vulkan glfw imgui_vk tinygltf_headers glm::glm)
+target_link_libraries(mcrt PRIVATE Vulkan::Vulkan glfw imgui_vk tinygltf_headers glm::glm miniz)
 target_compile_definitions(mcrt PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL
   MCRT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(WIN32)
@@ -97,10 +106,10 @@ if(MCRT_WITH_DLSS)
   target_include_directories(mcrt PRIVATE ${MCRT_DLSS_SDK_DIR}/include)
   target_compile_definitions(mcrt PRIVATE MCRT_HAS_DLSS=1 MCRT_NGX_APP_ID=${MCRT_NGX_APP_ID}ULL)
   if(WIN32)
-    # nvsdk_ngx_d.lib = CRT dinámico (/MD), el default de CMake.
+    # nvsdk_ngx_s.lib = variante con CRT estático (/MT), igual que el resto del proyecto.
     target_link_libraries(mcrt PRIVATE
-      $<$<CONFIG:Debug>:${MCRT_DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d_dbg.lib>
-      $<$<NOT:$<CONFIG:Debug>>:${MCRT_DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib>)
+      $<$<CONFIG:Debug>:${MCRT_DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_s_dbg.lib>
+      $<$<NOT:$<CONFIG:Debug>>:${MCRT_DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib>)
     set(DLSSD_RUNTIME ${MCRT_DLSS_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlssd.dll)
   else()
     target_link_libraries(mcrt PRIVATE ${MCRT_DLSS_SDK_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a ${CMAKE_DL_LIBS} stdc++fs)
@@ -139,11 +148,110 @@ if(MCRT_WITH_OPTIX)
   endif()
 endif()
 
-# Shaders, herramientas Python, ejemplos y presets junto al ejecutable (se copian en cada build)
+# --- mcschemora: CLI nativo (Rust) -------------------------------------------
+set(MCSCHEMORA_NAME mcschemora${CMAKE_EXECUTABLE_SUFFIX})
+if(MCRT_MCSCHEMORA_EXE)
+  set(MCSCHEMORA_BIN ${MCRT_MCSCHEMORA_EXE})
+  add_custom_target(mcschemora_cli)
+else()
+  find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin")
+  if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "No encuentro 'cargo' (Rust). Instálalo con 'winget install Rustlang.Rustup' "
+                        "(o ejecuta la tarea Initial setup), o pasa un mcschemora ya compilado con -DMCRT_MCSCHEMORA_EXE=...")
+  endif()
+  FetchContent_Declare(mcschemora GIT_REPOSITORY https://github.com/tiltedlabs-ai/mcschemora.git
+                       GIT_TAG ${MCRT_MCSCHEMORA_TAG} GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(mcschemora)   # sin CMakeLists: solo descarga el código
+  set(CARGO_TARGET_DIR ${CMAKE_BINARY_DIR}/cargo)
+  set(MCSCHEMORA_BIN ${CARGO_TARGET_DIR}/release/${MCSCHEMORA_NAME})
+  set(CARGO_ENV)
+  if(MSVC)
+    list(APPEND CARGO_ENV "RUSTFLAGS=-C target-feature=+crt-static")  # tampoco necesita el redistribuible
+  endif()
+  if(MCRT_RUST_TOOLCHAIN)
+    list(APPEND CARGO_ENV "RUSTUP_TOOLCHAIN=${MCRT_RUST_TOOLCHAIN}")
+  endif()
+  add_custom_command(
+    OUTPUT ${MCSCHEMORA_BIN}
+    COMMAND ${CMAKE_COMMAND} -E env ${CARGO_ENV}
+            ${CARGO_EXECUTABLE} build --release --locked -p mcschemora-cli --target-dir ${CARGO_TARGET_DIR}
+    WORKING_DIRECTORY ${mcschemora_SOURCE_DIR}
+    COMMENT "Compilando mcschemora ${MCRT_MCSCHEMORA_TAG} (Rust, la primera vez tarda unos minutos)"
+    VERBATIM)
+  add_custom_target(mcschemora_cli ALL DEPENDS ${MCSCHEMORA_BIN})
+endif()
+
+# Shaders, mcschemora, ejemplos y presets junto al ejecutable (se copian en cada build)
 add_custom_target(mcrt_assets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${SHADER_OUT_DIR} $<TARGET_FILE_DIR:mcrt>/shaders
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/tools $<TARGET_FILE_DIR:mcrt>/tools
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MCSCHEMORA_BIN} $<TARGET_FILE_DIR:mcrt>/${MCSCHEMORA_NAME}
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/samples $<TARGET_FILE_DIR:mcrt>/samples
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/presets $<TARGET_FILE_DIR:mcrt>/presets
-  DEPENDS mcrt_shaders mcrt
-  COMMENT "Copiando shaders/tools/samples/presets junto al ejecutable")
+  DEPENDS mcrt_shaders mcrt mcschemora_cli
+  COMMENT "Copiando shaders/mcschemora/samples/presets junto al ejecutable")
+
+# ---------------------------------------------------------------------------
+# Instalación y paquetes (cpack): ZIP portable + instalador NSIS en Windows
+# ---------------------------------------------------------------------------
+install(TARGETS mcrt RUNTIME DESTINATION .)
+install(PROGRAMS ${MCSCHEMORA_BIN} DESTINATION .)
+install(DIRECTORY ${SHADER_OUT_DIR}/ DESTINATION shaders FILES_MATCHING PATTERN "*.spv")
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/presets/ DESTINATION presets)
+install(FILES ${CMAKE_SOURCE_DIR}/samples/demo_house.schem ${CMAKE_SOURCE_DIR}/samples/demo_world.zip DESTINATION samples)
+install(FILES ${CMAKE_SOURCE_DIR}/README.md DESTINATION .)
+if(MCRT_WITH_DLSS AND DLSSD_RUNTIME)
+  install(FILES ${DLSSD_RUNTIME} DESTINATION .)
+endif()
+# Licencias de lo que se distribuye dentro del paquete
+macro(mcrt_install_license file name)
+  if(EXISTS "${file}")
+    install(FILES "${file}" DESTINATION licenses RENAME "${name}")
+  endif()
+endmacro()
+mcrt_install_license("${CMAKE_SOURCE_DIR}/LICENSE" "mcrt.txt")
+if(NOT MCRT_MCSCHEMORA_EXE)
+  mcrt_install_license("${mcschemora_SOURCE_DIR}/LICENSE" "mcschemora-MIT.txt")
+  mcrt_install_license("${mcschemora_SOURCE_DIR}/data/block-models/LICENSE" "mcschemora-block-models-MPL-2.0.txt")
+endif()
+mcrt_install_license("${glfw_SOURCE_DIR}/LICENSE.md" "glfw-zlib.txt")
+mcrt_install_license("${imgui_SOURCE_DIR}/LICENSE.txt" "dear-imgui-MIT.txt")
+mcrt_install_license("${tinygltf_SOURCE_DIR}/LICENSE" "tinygltf-MIT.txt")
+mcrt_install_license("${glm_SOURCE_DIR}/copying.txt" "glm-MIT.txt")
+mcrt_install_license("${miniz_SOURCE_DIR}/LICENSE" "miniz-MIT.txt")
+if(MCRT_WITH_DLSS)
+  mcrt_install_license("${MCRT_DLSS_SDK_DIR}/LICENSE.txt" "nvidia-dlss-sdk.txt")
+endif()
+
+set(CPACK_PACKAGE_NAME "mcrt")
+set(CPACK_PACKAGE_VENDOR "mcrt")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Real-time path tracing for Minecraft schematics and worlds")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "mcrt")
+set(MCRT_PACKAGE_VERSION "${PROJECT_VERSION}" CACHE STRING "Versión de los paquetes (el workflow la toma del tag)")
+set(CPACK_PACKAGE_VERSION "${MCRT_PACKAGE_VERSION}")
+set(CPACK_PACKAGE_FILE_NAME "mcrt-${MCRT_PACKAGE_VERSION}-${CMAKE_SYSTEM_NAME}-x64")
+set(CPACK_PACKAGE_EXECUTABLES "mcrt" "mcrt")
+set(CPACK_CREATE_DESKTOP_LINKS "mcrt")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+if(EXISTS "${CMAKE_SOURCE_DIR}/LICENSE")
+  set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
+endif()
+if(WIN32)
+  set(CPACK_GENERATOR "ZIP")
+  find_program(MAKENSIS_EXECUTABLE makensis HINTS "$ENV{ProgramFiles\(x86\)}/NSIS" "$ENV{ProgramFiles}/NSIS")
+  if(MAKENSIS_EXECUTABLE)
+    list(APPEND CPACK_GENERATOR "NSIS")
+  else()
+    message(STATUS "NSIS no encontrado: cpack solo generará el ZIP portable (instala NSIS para el instalador)")
+  endif()
+  set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
+  set(CPACK_NSIS_INSTALLED_ICON_NAME "mcrt.exe")
+  set(CPACK_NSIS_DISPLAY_NAME "mcrt")
+  set(CPACK_NSIS_PACKAGE_NAME "mcrt")
+  set(CPACK_NSIS_MUI_FINISHPAGE_RUN "mcrt.exe")
+  set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+  set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
+  set(CPACK_NSIS_URL_INFO_ABOUT "https://github.com/EpicSpartanRyan/mcrt")
+else()
+  set(CPACK_GENERATOR "TGZ")
+endif()
+include(CPack)
