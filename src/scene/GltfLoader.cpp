@@ -1,6 +1,7 @@
 #include "scene/GltfLoader.h"
 
 #include "scene/BlockMaterials.h"
+#include "scene/GreedyMesh.h"
 
 #include <tiny_gltf.h>
 
@@ -9,6 +10,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <cstdio>
@@ -64,9 +66,7 @@ uint32_t bf16Bits(float x) {
   return b & 0xFFFF0000u;
 }
 
-struct PendingTri {
-  uint32_t a, b, c, material;
-};
+using PendingTri = MeshTri;
 
 }  // namespace
 
@@ -191,6 +191,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
     std::string name = node.name.empty() ? parentName : node.name;
     if (node.mesh >= 0) {
       BlockInfo block = classifyBlock(name);
+      const uint32_t randomRot = hasRandomRotation(block.id) ? 1u : 0u;
       ++out.blockCount;
       if (block.emitMode) ++out.emissiveBlockCount;
       glm::mat3 nrm = glm::transpose(glm::inverse(glm::mat3(world)));
@@ -260,7 +261,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
             const glm::vec3 &pa = out.vertices[base + a].pos, &pb = out.vertices[base + b].pos, &pc = out.vertices[base + c].pos;
             if (glm::dot(glm::cross(pb - pa, pc - pa), normals[a] + normals[b] + normals[c]) < 0.0f) std::swap(b, c);
           }
-          dst.push_back({base + a, base + b, base + c, mat});
+          dst.push_back({base + a, base + b, base + c, mat, 0, randomRot});
         }
       }
     }
@@ -284,6 +285,20 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
     return false;
   }
 
+  // Greedy meshing: caras de bloque vecinas con la misma textura -> rectángulos grandes
+  if (!std::getenv("MCRT_NO_GREEDY")) {
+    auto t0 = std::chrono::steady_clock::now();
+    uint32_t maxSize = 32;  // lado máximo de un rectángulo (bloques): evita triángulos enormes en el BVH
+    if (const char* e = std::getenv("MCRT_GREEDY_MAX")) maxSize = uint32_t(std::max(1, std::atoi(e)));  // pruebas
+    GreedyStats a = greedyMerge(opaqueTris, out.vertices, out.materials, out.tileRects, maxSize);
+    GreedyStats b = greedyMerge(otherTris, out.vertices, out.materials, out.tileRects, maxSize);
+    compactVertices({&opaqueTris, &otherTris}, out.vertices);
+    std::printf("[escena] greedy meshing: %zu -> %zu triángulos (%zu caras unidas en %zu rectángulos, %.1f s)\n",
+                a.trianglesIn + b.trianglesIn, a.trianglesOut + b.trianglesOut, a.facesMerged + b.facesMerged,
+                a.rectangles + b.rectangles, std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
+  }
+  if (out.tileRects.empty()) out.tileRects.push_back(glm::vec4(0.0f));
+
   // Centrar la escena en el origen (desplazamiento entero: los bloques siguen alineados a la
   // rejilla). Los mundos conservan sus coordenadas reales, que pueden ser de miles de bloques,
   // y la precisión de float32 es relativa a la magnitud de la posición.
@@ -300,7 +315,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
   for (auto* list : {&opaqueTris, &otherTris})
     for (auto& t : *list) {
       out.indices.insert(out.indices.end(), {t.a, t.b, t.c});
-      out.triMaterial.push_back(t.material);
+      out.triMaterial.push_back(t.material | (t.tile << 16));
     }
 
   buildLightList(out);
@@ -321,11 +336,12 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
 
 void buildLightList(SceneData& s) {
   s.lights.clear();
-  for (auto& tm : s.triMaterial) tm &= TRI_MATERIAL_MASK;
   std::vector<float> power;
   for (uint32_t t = 0; t < s.triangleCount(); ++t) {
-    const auto& m = s.materials[s.triMaterial[t]];
+    // Los 16 bits altos: pdf de luz en triángulos emisivos, rectángulo del atlas en caras fusionadas
+    const auto& m = s.materials[s.triMaterial[t] & TRI_MATERIAL_MASK];
     if (m.emitMode == EMIT_NONE) continue;
+    s.triMaterial[t] &= TRI_MATERIAL_MASK;
     const auto& a = s.vertices[s.indices[t * 3 + 0]];
     const auto& b = s.vertices[s.indices[t * 3 + 1]];
     const auto& c = s.vertices[s.indices[t * 3 + 2]];
