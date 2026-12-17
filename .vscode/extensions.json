@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "ms-vscode.cpptools",
+    "ms-vscode.cmake-tools",
+    "akash-cx.blackbox-debug",
+    "saoudrizwan.claude-dev",
+    "anthropic.claude-code"
+  ]
+}

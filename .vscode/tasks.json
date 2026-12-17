@@ -1,37 +1,237 @@
 {
-  // Tareas de mcrt para Windows. Terminal > Ejecutar tarea... (o Ctrl+Shift+B para "Build").
   "version": "2.0.0",
   "tasks": [
     {
       "label": "Initial setup",
+      "detail": "Todo lo recomendado la primera vez: toolchain + SDKs, skills/MCP y build del RAG de docs",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "Setup: toolchain y SDKs",
+        "Skills and MCP Servers: Install",
+        "RAG: Build"
+      ],
+      "presentation": {
+        "panel": "shared",
+        "reveal": "always"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Setup: toolchain y SDKs",
       "detail": "Instala lo que falte (CMake, Git, Vulkan SDK, C++ de Visual Studio, Rust, CUDA) y los SDKs de NVIDIA, y configura CMake",
       "type": "process",
       "command": "powershell.exe",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\setup_windows.ps1"],
-      "options": { "cwd": "${workspaceFolder}" },
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\tools\\setup_windows.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
       "problemMatcher": [],
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
     },
     {
       "label": "Build",
       "detail": "Compila en Release (build\\Release\\mcrt.exe) y lo abre con la escena de ejemplo",
       "type": "process",
       "command": "powershell.exe",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\build_and_run.ps1"],
-      "options": { "cwd": "${workspaceFolder}" },
-      "group": { "kind": "build", "isDefault": true },
-      "problemMatcher": ["$msCompile"],
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\tools\\build_and_run.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$msCompile"
+      ],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
     },
     {
       "label": "Package",
       "detail": "Genera en build\\ el ZIP portable y el instalador .exe (NSIS)",
       "type": "process",
       "command": "powershell.exe",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\tools\\package.ps1"],
-      "options": { "cwd": "${workspaceFolder}" },
-      "problemMatcher": ["$msCompile"],
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\tools\\package.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [
+        "$msCompile"
+      ],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "Skills and MCP Servers: Install",
+      "detail": "Skills de skills-lock.json, merge MCP en Cline, indice code-review-graph, warm-up Semble",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\tools\\install-agentic.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "RAG: Build",
+      "detail": "Construye el RAG de documentacion en Qdrant (primera vez descarga fuentes y embebe; tarda)",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.rag\\build-rag.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "RAG: Re-ingest one source",
+      "detail": "Re-ingiere una fuente en la coleccion existente (sin borrar)",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.rag\\build-rag.ps1",
+        "-Only",
+        "${input:ragSource}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "RAG: Start Qdrant",
+      "detail": "Arranca Qdrant en http://localhost:6333 si no esta escuchando",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.rag\\build-rag.ps1",
+        "-StartOnly"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "RAG: Query",
+      "detail": "Pregunta al RAG de docs desde la terminal",
+      "type": "process",
+      "command": "${env:USERPROFILE}\\.mcrt-rag\\venv\\Scripts\\python.exe",
+      "args": [
+        "${workspaceFolder}\\.rag\\query-rag.py",
+        "${input:ragQuery}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "description": "Question for the docs RAG",
+      "id": "ragQuery",
+      "type": "promptString"
+    },
+    {
+      "description": "Source to re-ingest into the existing collection",
+      "id": "ragSource",
+      "type": "pickString",
+      "options": [
+        "vulkan-docs",
+        "dlss-docs",
+        "optix-docs",
+        "sharc-docs",
+        "imgui-docs",
+        "glfw-docs",
+        "tinygltf-docs",
+        "gltf-spec",
+        "glm-docs",
+        "cmake-docs",
+        "glslang-docs",
+        "mcschemora-docs",
+        "sponge-schematic-spec",
+        "minecraft-formats",
+        "cpp-httplib-docs",
+        "stb-docs",
+        "nlohmann-json-docs",
+        "miniz-docs",
+        "qdrant-docs"
+      ]
     }
   ]
 }

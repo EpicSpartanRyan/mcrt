@@ -1,0 +1,313 @@
+{
+  "excluded": [
+    {
+      "name": "Repo code and Minecraft assets",
+      "reason": "Library documentation only, never mcrt code, schematics, worlds or Minecraft textures/models."
+    }
+  ],
+  "sources": [
+    {
+      "slug": "vulkan-docs",
+      "name": "Vulkan specification and guides",
+      "kind": "clone",
+      "version": "1.3",
+      "repo": "https://github.com/KhronosGroup/Vulkan-Docs.git",
+      "ref": "45a3280c7bc13894b5606d1fc7710416bf6501c4",
+      "sha": "45a3280c7bc13894b5606d1fc7710416bf6501c4",
+      "paths": [
+        "chapters",
+        "appendices",
+        "proposals"
+      ],
+      "license": "CC BY 4.0",
+      "note": "Vulkan spec AsciiDoc incl. VK_KHR_ray_query, acceleration structures, synchronization. No llms.txt for docs.vulkan.org."
+    },
+    {
+      "slug": "dlss-docs",
+      "name": "NVIDIA DLSS SDK headers and docs",
+      "kind": "clone",
+      "version": "310.9.16",
+      "repo": "https://github.com/NVIDIA/DLSS.git",
+      "ref": "v310.9.16",
+      "sha": "9981c6350dc58c0ce21f024fd65e31e851c31689",
+      "paths": [
+        "doc",
+        "include"
+      ],
+      "license": "NVIDIA DLSS SDK license",
+      "note": "NGX headers staged as text; programming guide is a PDF in doc/ and is not chunked."
+    },
+    {
+      "slug": "optix-docs",
+      "name": "NVIDIA OptiX 9 programming guide",
+      "kind": "fetch",
+      "version": "9.1",
+      "fetches": [
+        {
+          "file": "optix9-guide.txt",
+          "format": "html",
+          "url": "https://raytracing-docs.nvidia.com/optix9/guide/index.html"
+        },
+        {
+          "file": "optix9-api.txt",
+          "format": "html",
+          "url": "https://raytracing-docs.nvidia.com/optix9/api/index.html"
+        }
+      ],
+      "license": "NVIDIA proprietary docs",
+      "note": "OptiX denoiser guide and API index. No cloneable docs repo."
+    },
+    {
+      "slug": "sharc-docs",
+      "name": "NVIDIA SHaRC radiance cache SDK",
+      "kind": "clone",
+      "version": "1.6.5.0",
+      "repo": "https://github.com/NVIDIA-RTX/SHARC.git",
+      "ref": "v1.6.5.0",
+      "sha": "0b9f58bbc8c41736042d4da964830a247e424a00",
+      "paths": [
+        "README.md",
+        "docs",
+        "include"
+      ],
+      "license": "NVIDIA RTX SDKs license",
+      "note": "SHaRC shader headers compiled into pathtrace_sharc/sharc_update/sharc_resolve when MCRT_WITH_SHARC is on (default)."
+    },
+    {
+      "slug": "imgui-docs",
+      "name": "Dear ImGui documentation",
+      "kind": "clone",
+      "version": "1.91.9",
+      "repo": "https://github.com/ocornut/imgui.git",
+      "ref": "v1.91.9",
+      "sha": "97428e8ac99e339ce05eee531cf55b77b29ea709",
+      "paths": [
+        "docs",
+        "imgui.h"
+      ],
+      "license": "MIT",
+      "note": "Version mcrt fetches (no docking). FAQ plus API comments in imgui.h."
+    },
+    {
+      "slug": "glfw-docs",
+      "name": "GLFW documentation",
+      "kind": "clone",
+      "version": "3.4",
+      "repo": "https://github.com/glfw/glfw.git",
+      "ref": "3.4",
+      "sha": "7b6aead9fb88b3623e3b3725ebb42670cbe4c579",
+      "paths": [
+        "docs"
+      ],
+      "license": "zlib",
+      "note": "Window, input, drag and drop, Vulkan surface docs for GLFW 3.4."
+    },
+    {
+      "slug": "tinygltf-docs",
+      "name": "tinygltf documentation",
+      "kind": "clone",
+      "version": "2.9.6",
+      "repo": "https://github.com/syoyo/tinygltf.git",
+      "ref": "v2.9.6",
+      "sha": "26422192e2908a562b641175dde18489824e609e",
+      "paths": [
+        "README.md",
+        "tiny_gltf.h"
+      ],
+      "license": "MIT",
+      "note": "C++ header mcrt uses. Upstream main moved to v3 C API; pinned v2.9.6 on purpose."
+    },
+    {
+      "slug": "gltf-spec",
+      "name": "glTF 2.0 specification",
+      "kind": "clone",
+      "version": "2.0",
+      "repo": "https://github.com/KhronosGroup/glTF.git",
+      "ref": "5fee79829eb718a9a62c5913de82ef0b02f81f05",
+      "sha": "5fee79829eb718a9a62c5913de82ef0b02f81f05",
+      "paths": [
+        "specification/2.0"
+      ],
+      "license": "CC BY 4.0",
+      "note": "Normative glTF/GLB spec and JSON schemas."
+    },
+    {
+      "slug": "glm-docs",
+      "name": "GLM manual",
+      "kind": "clone",
+      "version": "1.0.1",
+      "repo": "https://github.com/g-truc/glm.git",
+      "ref": "1.0.1",
+      "sha": "0af55ccecd98d4e5a8d1fad7de25ba429d60e863",
+      "paths": [
+        "manual.md",
+        "readme.md"
+      ],
+      "license": "MIT",
+      "note": "GLM 1.0.1 manual. mcrt defines GLM_FORCE_DEPTH_ZERO_TO_ONE."
+    },
+    {
+      "slug": "cmake-docs",
+      "name": "CMake documentation",
+      "kind": "fetch_md",
+      "version": null,
+      "fetches": [
+        {
+          "file": "cmake-index.rst.txt",
+          "format": "md",
+          "url": "https://cmake.org/cmake/help/latest/_sources/index.rst.txt"
+        },
+        {
+          "file": "cmake-language.rst.txt",
+          "format": "md",
+          "url": "https://cmake.org/cmake/help/latest/_sources/manual/cmake-language.7.rst.txt"
+        },
+        {
+          "file": "cmake-fetchcontent.rst.txt",
+          "format": "md",
+          "url": "https://cmake.org/cmake/help/latest/_sources/module/FetchContent.rst.txt"
+        }
+      ],
+      "license": "BSD-3-Clause",
+      "note": "CMake reStructuredText sources; no llms.txt. FetchContent matters: all mcrt deps come through it."
+    },
+    {
+      "slug": "glslang-docs",
+      "name": "glslang documentation",
+      "kind": "clone",
+      "version": null,
+      "repo": "https://github.com/KhronosGroup/glslang.git",
+      "ref": "3bd74a3775e0a65710cbc2d40e9e5e1fc9046342",
+      "sha": "3bd74a3775e0a65710cbc2d40e9e5e1fc9046342",
+      "paths": [
+        "README.md",
+        "StandAlone"
+      ],
+      "license": "BSD-3-Clause",
+      "note": "glslangValidator compiles mcrt GLSL compute shaders to SPIR-V."
+    },
+    {
+      "slug": "mcschemora-docs",
+      "name": "mcschemora documentation",
+      "kind": "fetch_md",
+      "version": "0.3.1",
+      "fetches": [
+        {
+          "file": "mcschemora-llms.txt",
+          "format": "md",
+          "url": "https://tiltedlabs-ai.github.io/mcschemora/llms.txt"
+        }
+      ],
+      "license": "MIT",
+      "note": "Official llms.txt. mcrt builds v0.3.1 Rust CLI, calls render in.schem out.glb --force."
+    },
+    {
+      "slug": "sponge-schematic-spec",
+      "name": "Sponge schematic specification",
+      "kind": "clone",
+      "version": null,
+      "repo": "https://github.com/SpongePowered/Schematic-Specification.git",
+      "ref": "8e6be2d980d3bd794bc29df5fdca5921129fac5d",
+      "sha": "8e6be2d980d3bd794bc29df5fdca5921129fac5d",
+      "paths": [
+        "versions"
+      ],
+      "license": "MIT",
+      "note": "Sponge .schem versions; mcrt writes v3 from its Anvil reader."
+    },
+    {
+      "slug": "minecraft-formats",
+      "name": "Minecraft Anvil region and chunk format",
+      "kind": "fetch",
+      "version": null,
+      "fetches": [
+        {
+          "file": "region-format.txt",
+          "format": "html",
+          "url": "https://minecraft.wiki/w/Region"
+        },
+        {
+          "file": "chunk-format.txt",
+          "format": "html",
+          "url": "https://minecraft.wiki/w/Chunk_format"
+        }
+      ],
+      "license": "CC BY-NC-SA 3.0",
+      "note": "Region .mca layout and chunk NBT for native AnvilWorld reader."
+    },
+    {
+      "slug": "cpp-httplib-docs",
+      "name": "cpp-httplib documentation",
+      "kind": "clone",
+      "version": "0.71.0",
+      "repo": "https://github.com/yhirose/cpp-httplib.git",
+      "ref": "v0.71.0",
+      "sha": "82d0e2ba0960a0dca6c419d5ca532247c0ce5c07",
+      "paths": [
+        "README.md",
+        "docs-src"
+      ],
+      "license": "MIT",
+      "note": "Header-only HTTP server behind mcrt MCP server."
+    },
+    {
+      "slug": "stb-docs",
+      "name": "stb_image and stb_image_write headers",
+      "kind": "clone",
+      "version": null,
+      "repo": "https://github.com/nothings/stb.git",
+      "ref": "21866938dc8288aec83f31bb02e655a0d3847cd7",
+      "sha": "21866938dc8288aec83f31bb02e655a0d3847cd7",
+      "paths": [
+        "stb_image.h",
+        "stb_image_write.h"
+      ],
+      "license": "MIT or public domain",
+      "note": "In-header docs only; via tinygltf."
+    },
+    {
+      "slug": "nlohmann-json-docs",
+      "name": "nlohmann json documentation",
+      "kind": "clone",
+      "version": "3.10.4",
+      "repo": "https://github.com/nlohmann/json.git",
+      "ref": "v3.10.4",
+      "sha": "fec56a1a16c6e1c1b1f4e116a20e79398282626c",
+      "paths": [
+        "docs/mkdocs/docs"
+      ],
+      "license": "MIT",
+      "note": "Version bundled by tinygltf 2.9.6, not latest."
+    },
+    {
+      "slug": "miniz-docs",
+      "name": "miniz documentation",
+      "kind": "clone",
+      "version": "3.0.2",
+      "repo": "https://github.com/richgel999/miniz.git",
+      "ref": "3.0.2",
+      "sha": "293d4db1b7d0ffee9756d035b9ac6f7431ef8492",
+      "paths": [
+        "README.md",
+        "miniz.h"
+      ],
+      "license": "MIT",
+      "note": "Zip and zlib/gzip for Java worlds and .schem writing."
+    },
+    {
+      "slug": "qdrant-docs",
+      "name": "Qdrant documentation",
+      "kind": "fetch_md",
+      "version": null,
+      "fetches": [
+        {
+          "file": "qdrant-llms.txt",
+          "format": "md",
+          "url": "https://qdrant.tech/llms.txt"
+        }
+      ],
+      "license": "Apache-2.0",
+      "note": "Engine behind this RAG."
+    }
+  ]
+}

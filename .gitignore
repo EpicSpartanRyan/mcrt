@@ -3,3 +3,12 @@ external/
 *.glb
 mcrt_captura_*.png
 mcrt_render_*.png
+
+# Agentic flow (skills, MCP, docs RAG) — local state, never committed
+.agents/
+.code-review-graph/
+.semble/
+.rag/docs/sources/
+.rag/docs/qdrant/
+__pycache__/
+*.py[cod]

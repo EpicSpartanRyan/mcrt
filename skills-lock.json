@@ -1,0 +1,111 @@
+{
+  "skills": {
+    "calibrate-interactive-controls": {
+      "computedHash": "5d0c610f58d41a60307593046b18751b42550bbff30cc920822c47dc06182788",
+      "source": "./skills/calibrate-interactive-controls",
+      "sourceType": "local"
+    },
+    "caveman-commit": {
+      "commit": "c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97",
+      "computedHash": "2c1472fb59eedd3cfba0b6512dc470a00287343ade421db55c21a6fb52afbe86",
+      "skillPath": "skills/caveman-commit/SKILL.md",
+      "source": "JuliusBrussee/caveman",
+      "sourceType": "github"
+    },
+    "caveman-review": {
+      "commit": "c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97",
+      "computedHash": "c55908f8ee0dca0e59690e939dfd4a877bd9361897ae5fced096274a77509154",
+      "skillPath": "skills/caveman-review/SKILL.md",
+      "source": "JuliusBrussee/caveman",
+      "sourceType": "github"
+    },
+    "code-review": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "1bcd7a01fbe7aac807def8ae9248b2c30ee8ccf0c4b66971de1b2f44eb8fcd9f",
+      "skillPath": "skills/engineering/code-review/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "diagnosing-bugs": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513",
+      "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "functional-core-imperative-shell": {
+      "commit": "163bd6ca51001fa5bb348b0e79d987f6127b0145",
+      "computedHash": "af90a0b4d1614c24141c3cfc86c957c35b34a89cb745c77084b24de512cb389b",
+      "skillPath": "skills/functional-core-imperative-shell/SKILL.md",
+      "source": "EpicSpartanRyan/functional-core-imperative-shell",
+      "sourceType": "github"
+    },
+    "implement": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "abe188a500831f368a485445255512b072da7c136d9be3ff3bc20c23b6109ee8",
+      "skillPath": "skills/engineering/implement/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "investigate-first": {
+      "commit": "c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97",
+      "computedHash": "129b1eba6d106c1d095baefd30578c6303b93119fcd21bd5583ebd34592f3acc",
+      "skillPath": "skills/investigate-first/SKILL.md",
+      "source": "JuliusBrussee/caveman",
+      "sourceType": "github"
+    },
+    "measure-before-claiming": {
+      "computedHash": "ec9e42f98156600d50232cc9dd92ab738620c0e8cfe692379417c808b9215623",
+      "source": "./skills/measure-before-claiming",
+      "sourceType": "local"
+    },
+    "qdrant-clients-sdk": {
+      "commit": "489d3eb7fbd5648eada66c102876733e84aaf0bf",
+      "computedHash": "aa29e2981ab1c69336182f1ea385b6547ff19065c1c8b60a1d85885bcf6279cb",
+      "skillPath": "skills/qdrant-clients-sdk/SKILL.md",
+      "source": "qdrant/skills",
+      "sourceType": "github"
+    },
+    "qdrant-deployment-options": {
+      "commit": "489d3eb7fbd5648eada66c102876733e84aaf0bf",
+      "computedHash": "6907e8995ce580154f790f036b0c95fb22c610357b33a0707fc4d552ac321f3c",
+      "skillPath": "skills/qdrant-deployment-options/SKILL.md",
+      "source": "qdrant/skills",
+      "sourceType": "github"
+    },
+    "tdd": {
+      "commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
+      "computedHash": "bffd3030bb0bf970d839dbff3e643492a45932d2a33e61edc8f193f4f69159a1",
+      "skillPath": "skills/engineering/tdd/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "ub-mode": {
+      "commit": "3da62bf3fcfd2034de41f30d920d2739e566171f",
+      "computedHash": "e0ab965e4367a86ece58520732a16d1a9bd4d5dcca3f49aabd440c7a01d300f0",
+      "skillPath": "SKILL.md",
+      "source": "unclebob/ub-mode",
+      "sourceType": "github"
+    },
+    "verification-before-completion": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "09b0e3a4689c1c38a3b8fc6ef57a1d4165aa33c0013d546dbde9dd348941a319",
+      "skillPath": "skills/verification-before-completion/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    },
+    "verify-handover-path-end-to-end": {
+      "computedHash": "74d0802d6313e664751175e603fc1a584263ed760847a811c5e8f6883ab1aae8",
+      "source": "./skills/verify-handover-path-end-to-end",
+      "sourceType": "local"
+    },
+    "writing-plans": {
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "computedHash": "58676190e2cbcc46fcf09e3046b68bbc9d0ef2d8efad9401ee889005a39384d3",
+      "skillPath": "skills/writing-plans/SKILL.md",
+      "source": "obra/superpowers",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
