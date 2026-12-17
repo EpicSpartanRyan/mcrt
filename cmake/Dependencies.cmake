@@ -32,8 +32,12 @@ FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.g
 set(TINYGLTF_HEADER_ONLY ON CACHE BOOL "" FORCE)
 set(TINYGLTF_INSTALL OFF CACHE BOOL "" FORCE)
 set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
+# miniz, glm y tinygltf declaran cmake_minimum_required < 3.5/3.10: CMake 4 rechaza < 3.5
+# y avisa por < 3.10. Esta variable fija el mínimo efectivo solo para esas dependencias.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 # imgui no trae CMakeLists: MakeAvailable solo lo descarga.
 FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 add_library(imgui_vk STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp
