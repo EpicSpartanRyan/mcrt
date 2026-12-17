@@ -118,6 +118,8 @@ cmake -S . -B build && cmake --build build -j
 
 Accumulation restarts when the camera or any tracing setting changes.
 
+![Procedural sky and the three bundled HDRIs](docs/hdri_preview.jpg)
+
 Scenes are converted in the background by `mcschemora.exe render in.schem out.glb --force`, the native mcschemora CLI that ships next to `mcrt.exe`. The GLB is cached in `%TEMP%\mcrt_cache`. Quick screenshots go to `Pictures\mcrt`.
 
 **Headless:**
