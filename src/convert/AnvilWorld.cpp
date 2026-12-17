@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -232,54 +234,69 @@ WorldInfo readWorldInfo(const std::string& zipPath) {
 }
 
 // ---------------------------------------------------------------------------------------------
-bool exportWorldZone(const std::string& zipPath, const WorldSelection& sel, const std::string& outSchem,
-                     const std::function<void(const std::string&)>& log, size_t& blockCount, std::string& error) {
-  auto t0 = std::chrono::steady_clock::now();
-  auto say = [&](const std::string& s) { if (log) log(s); };
-  blockCount = 0;
-  const int x0 = sel.centerX - sel.radius, x1 = sel.centerX + sel.radius;
-  const int z0 = sel.centerZ - sel.radius, z1 = sel.centerZ + sel.radius;
-  const int y0 = std::min(sel.minY, sel.maxY), y1 = std::max(sel.minY, sel.maxY);
-  const int W = x1 - x0 + 1, H = y1 - y0 + 1, L = z1 - z0 + 1;
-  if (W <= 0 || H <= 0 || L <= 0 || W > 4096 || L > 4096 || H > 4096) {
-    error = "Zona inválida";
-    return false;
-  }
+// ---------------------------------------------------------------------------------------------
+namespace {
 
+// Mundo abierto una vez para extraer varias cajas: level.dat, lista de regiones y caché de .mca
+struct WorldReader {
   ZipFile z;
-  if (!z.open(zipPath, error)) return false;
-  std::string prefix;
-  mz_uint levelIdx = 0;
-  if (!findLevelDat(z, prefix, levelIdx)) {
-    error = "El .zip no contiene level.dat (¿es un mundo de Java Edition?)";
-    return false;
+  int dataVersion = 0;
+  std::string description;
+  std::map<std::pair<int, int>, mz_uint> regions;
+  std::map<std::pair<int, int>, std::vector<uint8_t>> cache;
+  std::vector<std::pair<int, int>> order;  // LRU simple
+
+  bool open(const std::string& zipPath, const std::string& dimension, std::string& error) {
+    if (!z.open(zipPath, error)) return false;
+    std::string prefix;
+    mz_uint levelIdx = 0;
+    if (!findLevelDat(z, prefix, levelIdx)) {
+      error = "El .zip no contiene level.dat (¿es un mundo de Java Edition?)";
+      return false;
+    }
+    std::vector<uint8_t> raw;
+    nbt::Value level;
+    if (!z.read(levelIdx, raw) || !nbt::parseCompressed(raw.data(), raw.size(), level, error)) return false;
+    const nbt::Value* d = levelData(level);
+    dataVersion = int(d->num("DataVersion", 0));
+    const nbt::Value* ver = d->get("Version");
+    description = "Mundo '" + d->str("LevelName", "?") + "' versión " + (ver ? ver->str("Name", "?") : "?") +
+                  " (DataVersion " + std::to_string(dataVersion) + ")";
+    regions = listRegions(z, regionDir(prefix, dimension));
+    return true;
   }
-  std::vector<uint8_t> raw;
-  nbt::Value level;
-  if (!z.read(levelIdx, raw) || !nbt::parseCompressed(raw.data(), raw.size(), level, error)) return false;
-  const nbt::Value* d = levelData(level);
-  const int dataVersion = int(d->num("DataVersion", 0));
-  const nbt::Value* ver = d->get("Version");
-  say("Mundo '" + d->str("LevelName", "?") + "' versión " + (ver ? ver->str("Name", "?") : "?") + " (DataVersion " +
-      std::to_string(dataVersion) + "); zona X[" + std::to_string(x0) + "," + std::to_string(x1) + "] Y[" +
-      std::to_string(y0) + "," + std::to_string(y1) + "] Z[" + std::to_string(z0) + "," + std::to_string(z1) + "]");
 
-  // Volumen de salida: índice de paleta global por celda (0 = aire)
+  // nullptr si la región no existe. Guarda hasta 12 regiones descomprimidas del zip.
+  const std::vector<uint8_t>* region(int rx, int rz) {
+    auto key = std::make_pair(rx, rz);
+    if (auto it = cache.find(key); it != cache.end()) return &it->second;
+    auto it = regions.find(key);
+    if (it == regions.end()) return nullptr;
+    std::vector<uint8_t> mca;
+    if (!z.read(it->second, mca) || mca.size() < 8192) return nullptr;
+    if (order.size() >= 12) {
+      cache.erase(order.front());
+      order.erase(order.begin());
+    }
+    order.push_back(key);
+    return &(cache[key] = std::move(mca));
+  }
+};
+
+// Bloques de la caja [x0,x1]x[y0,y1]x[z0,z1] como índices de paleta (0 = aire), orden YZX
+bool extractBox(WorldReader& wr, int x0, int x1, int y0, int y1, int z0, int z1, std::vector<uint32_t>& cells,
+                std::vector<std::string>& paletteNames, const std::function<void(const std::string&)>& say,
+                std::string& error) {
+  const int W = x1 - x0 + 1, L = z1 - z0 + 1;
   std::unordered_map<std::string, uint32_t> palette{{"minecraft:air", 0}};
-  std::vector<std::string> paletteNames{"minecraft:air"};
-  std::vector<uint32_t> cells(size_t(W) * size_t(H) * size_t(L), 0);
-
-  auto regions = listRegions(z, regionDir(prefix, sel.dimension));
+  paletteNames.assign(1, "minecraft:air");
+  cells.assign(size_t(W) * size_t(y1 - y0 + 1) * size_t(L), 0);
   std::vector<uint32_t> local;
   for (int rx = x0 >> 9; rx <= (x1 >> 9); ++rx) {
     for (int rz = z0 >> 9; rz <= (z1 >> 9); ++rz) {
-      auto it = regions.find({rx, rz});
-      if (it == regions.end()) {
-        say("  región r." + std::to_string(rx) + "." + std::to_string(rz) + ".mca no existe (zona sin generar)");
-        continue;
-      }
-      std::vector<uint8_t> mca;
-      if (!z.read(it->second, mca) || mca.size() < 8192) continue;
+      const std::vector<uint8_t>* mcaPtr = wr.region(rx, rz);
+      if (!mcaPtr) continue;  // región sin generar
+      const std::vector<uint8_t>& mca = *mcaPtr;
       for (int ci = 0; ci < 1024; ++ci) {
         // Solo los chunks que tocan la caja
         int cx = rx * 32 + (ci & 31), cz = rz * 32 + (ci >> 5);
@@ -300,14 +317,14 @@ bool exportWorldZone(const std::string& zipPath, const WorldSelection& sel, cons
         nbt::Value chunk;
         std::string cerr;
         if (!nbt::parseCompressed(&mca[off + 5], length - 1, chunk, cerr)) {
-          say("  aviso: chunk " + std::to_string(cx) + "," + std::to_string(cz) + " ilegible: " + cerr);
+          if (say) say("  aviso: chunk " + std::to_string(cx) + "," + std::to_string(cz) + " ilegible: " + cerr);
           continue;
         }
         // Formato 1.18+ o 1.13-1.17
         const nbt::Value* sections = chunk.get("sections");
         const nbt::Value* lvl = chunk.get("Level");
         bool legacy = false;
-        int chunkDV = int(chunk.num("DataVersion", dataVersion));
+        int chunkDV = int(chunk.num("DataVersion", wr.dataVersion));
         if (!sections && lvl) {
           sections = lvl->get("Sections");
           legacy = true;
@@ -358,20 +375,14 @@ bool exportWorldZone(const std::string& zipPath, const WorldSelection& sel, cons
           }
         }
       }
-      size_t solid = size_t(std::count_if(cells.begin(), cells.end(), [](uint32_t c) { return c != 0; }));
-      char buf[160];
-      std::snprintf(buf, sizeof(buf), "  r.%d.%d.mca: %zu bloques hasta ahora (%.1f s)", rx, rz, solid,
-                    std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
-      say(buf);
     }
   }
-  blockCount = size_t(std::count_if(cells.begin(), cells.end(), [](uint32_t c) { return c != 0; }));
-  if (blockCount == 0) {
-    error = "La zona está vacía (¿centro fuera del mundo generado o rango Y sin bloques?)";
-    return false;
-  }
+  return true;
+}
 
-  // ---- Sponge Schematic v3 ----
+// Sponge Schematic v3 (gzip) con el Offset de mundo, para que las baldosas encajen
+bool writeSchem(const std::string& path, const std::vector<uint32_t>& cells, int W, int H, int L, int x0, int y0, int z0,
+                const std::vector<std::string>& paletteNames, int dataVersion, size_t& bytes, std::string& error) {
   std::vector<uint8_t> varints;
   varints.reserve(cells.size());
   for (uint32_t v : cells) {
@@ -400,17 +411,81 @@ bool exportWorldZone(const std::string& zipPath, const WorldSelection& sel, cons
   w.endCompound();  // Schematic
   w.endRoot();
   std::vector<uint8_t> gz = nbt::gzip(w.out);
-  std::ofstream f(u8path(outSchem), std::ios::binary);
+  std::ofstream f(u8path(path), std::ios::binary);
   if (!f) {
-    error = "No se puede escribir " + outSchem;
+    error = "No se puede escribir " + path;
     return false;
   }
   f.write(reinterpret_cast<const char*>(gz.data()), std::streamsize(gz.size()));
-  char buf[200];
-  std::snprintf(buf, sizeof(buf), "%zu bloques, %zu estados distintos; .schem de %.1f KB en %.1f s", blockCount,
-                paletteNames.size() - 1, gz.size() / 1024.0,
-                std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
-  say(buf);
+  bytes = gz.size();
+  return true;
+}
+
+}  // namespace
+
+int worldTileSide(int height) {
+  // mcschemora acepta hasta 16 777 216 celdas por archivo; margen para no rozar el límite
+  int side = int(std::sqrt(16000000.0 / double(std::max(1, height))));
+  if (const char* e = std::getenv("MCRT_WORLD_TILE")) side = std::min(side, std::atoi(e));  // pruebas
+  return std::clamp(side, 16, 512);
+}
+
+bool exportWorldTiles(const std::string& zipPath, const WorldSelection& sel, const std::string& outPrefix,
+                      const std::function<void(const std::string&)>& log, std::vector<WorldTile>& tiles,
+                      size_t& blockCount, std::string& error) {
+  auto t0 = std::chrono::steady_clock::now();
+  auto say = [&](const std::string& s) { if (log) log(s); };
+  tiles.clear();
+  blockCount = 0;
+  const int x0 = sel.centerX - sel.radius, x1 = sel.centerX + sel.radius;
+  const int z0 = sel.centerZ - sel.radius, z1 = sel.centerZ + sel.radius;
+  const int y0 = std::clamp(std::min(sel.minY, sel.maxY), -2048, 2047);
+  const int y1 = std::clamp(std::max(sel.minY, sel.maxY), -2048, 2047);
+  const int H = y1 - y0 + 1;
+  if (sel.radius < 0 || H <= 0) {
+    error = "Zona inválida";
+    return false;
+  }
+  WorldReader wr;
+  if (!wr.open(zipPath, sel.dimension, error)) return false;
+  const int side = worldTileSide(H);
+  const int nx = (x1 - x0) / side + 1, nz = (z1 - z0) / side + 1;
+  say(wr.description + "; zona X[" + std::to_string(x0) + "," + std::to_string(x1) + "] Y[" + std::to_string(y0) + "," +
+      std::to_string(y1) + "] Z[" + std::to_string(z0) + "," + std::to_string(z1) + "] en " + std::to_string(nx * nz) +
+      " baldosa(s) de " + std::to_string(side) + "x" + std::to_string(side));
+
+  std::vector<uint32_t> cells;
+  std::vector<std::string> names;
+  for (int iz = 0; iz < nz; ++iz) {
+    for (int ix = 0; ix < nx; ++ix) {
+      const int tx0 = x0 + ix * side, tz0 = z0 + iz * side;
+      const int tx1 = std::min(x1, tx0 + side - 1), tz1 = std::min(z1, tz0 + side - 1);
+      if (!extractBox(wr, tx0, tx1, y0, y1, tz0, tz1, cells, names, say, error)) return false;
+      size_t solid = size_t(std::count_if(cells.begin(), cells.end(), [](uint32_t c) { return c != 0; }));
+      if (solid == 0) continue;  // baldosa vacía (sin generar o solo aire)
+      WorldTile t;
+      t.x0 = tx0;
+      t.z0 = tz0;
+      t.width = tx1 - tx0 + 1;
+      t.length = tz1 - tz0 + 1;
+      t.blocks = solid;
+      t.schemPath = outPrefix + "_t" + std::to_string(ix) + "_" + std::to_string(iz) + ".schem";
+      size_t bytes = 0;
+      if (!writeSchem(t.schemPath, cells, t.width, H, t.length, tx0, y0, tz0, names, wr.dataVersion, bytes, error))
+        return false;
+      blockCount += solid;
+      tiles.push_back(t);
+      char buf[200];
+      std::snprintf(buf, sizeof(buf), "  baldosa %d,%d: %zu bloques, %zu estados, %.1f KB (%.1f s)", ix, iz, solid,
+                    names.size() - 1, bytes / 1024.0,
+                    std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
+      say(buf);
+    }
+  }
+  if (tiles.empty()) {
+    error = "La zona está vacía (¿centro fuera del mundo generado o rango Y sin bloques?)";
+    return false;
+  }
   return true;
 }
 

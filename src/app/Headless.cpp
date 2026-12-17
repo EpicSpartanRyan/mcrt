@@ -24,25 +24,33 @@ static int runConvertOnly(const HeadlessOptions& o) {
   Converter conv;
   conv.configure(executableDir(), o.offline);
   std::string ext = pathToUtf8(u8path(o.input).extension());
-  std::string glb, err;
-  bool ok = (ext == ".zip") ? conv.worldToGlb(o.input, o.world, glb, err) : conv.schematicToGlb(o.input, glb, err);
+  std::vector<std::string> glbs;
+  std::string err;
+  bool ok = (ext == ".zip") ? conv.worldToGlb(o.input, o.world, glbs, err) : conv.schematicToGlb(o.input, glbs, err);
   std::printf("%s", conv.log().c_str());
   if (!ok) {
     std::fprintf(stderr, "ERROR: %s\n", err.c_str());
     return 1;
   }
-  std::error_code ec;
-  std::filesystem::copy_file(u8path(glb), u8path(o.convertOnly), std::filesystem::copy_options::overwrite_existing, ec);
-  if (ec) {
-    std::fprintf(stderr, "ERROR: no se pudo copiar a %s: %s\n", o.convertOnly.c_str(), ec.message().c_str());
-    return 1;
+  // Una zona grande produce varias baldosas: salida.glb, o salida_1.glb, salida_2.glb...
+  std::vector<std::string> outs;
+  for (size_t i = 0; i < glbs.size(); ++i) {
+    fs::path out = u8path(o.convertOnly);
+    if (glbs.size() > 1) out = out.parent_path() / (pathToUtf8(out.stem()) + "_" + std::to_string(i + 1) + pathToUtf8(out.extension()));
+    std::error_code ec;
+    fs::copy_file(u8path(glbs[i]), out, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      std::fprintf(stderr, "ERROR: no se pudo copiar a %s: %s\n", pathToUtf8(out).c_str(), ec.message().c_str());
+      return 1;
+    }
+    outs.push_back(pathToUtf8(out));
   }
   SceneData scene;
-  if (!loadGlbScene(o.convertOnly, scene, err)) {  // valida que el GLB se carga
+  if (!loadGlbScenes(outs, scene, err)) {  // valida que los GLB se cargan
     std::fprintf(stderr, "ERROR: %s\n", err.c_str());
     return 1;
   }
-  std::printf("[convert] %s OK\n", o.convertOnly.c_str());
+  for (auto& out : outs) std::printf("[convert] %s OK\n", out.c_str());
   return 0;
 }
 

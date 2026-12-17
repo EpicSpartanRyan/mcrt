@@ -1,5 +1,6 @@
 #include "ui/SettingsPanel.h"
 
+#include "convert/AnvilWorld.h"
 #include "convert/Process.h"
 
 #include <imgui.h>
@@ -62,9 +63,19 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::TextColored(ImVec4(1, 0.85f, 0.3f, 1), "%s", st.convertStage.c_str());
   }
   if (!st.message.empty()) {
+    const bool isError = st.message.rfind("ERROR", 0) == 0;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", st.message.c_str());
+    ImGui::TextColored(isError ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f) : ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s",
+                       st.message.c_str());
     ImGui::PopTextWrapPos();
+    if (isError) {
+      if (ImGui::Button("Copiar error")) {
+        std::string text = st.message;
+        if (!st.convertLog.empty()) text += "\n\n--- Log de conversión ---\n" + st.convertLog;
+        ImGui::SetClipboardText(text.c_str());
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copia el error y el log de conversión al portapapeles");
+    }
   }
   ImGui::Separator();
 
@@ -244,6 +255,8 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       ImGui::Text("%zu bloques emisivos, %zu triángulos de luz", st.emissiveBlocks, st.emissiveTris);
     }
     ImGui::TextDisabled("Log de conversión:");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copiar log")) ImGui::SetClipboardText(st.convertLog.c_str());
     ImGui::BeginChild("convlog", ImVec2(0, 160), ImGuiChildFlags_Borders);
     ImGui::TextUnformatted(st.convertLog.c_str());
     if (st.converting) ImGui::SetScrollHereY(1.0f);
@@ -291,7 +304,12 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     }
     ImGui::InputInt("Centro X", &world.selection.centerX);
     ImGui::InputInt("Centro Z", &world.selection.centerZ);
-    ImGui::SliderInt("Radio (bloques)", &world.selection.radius, 8, 256);
+    ImGui::SliderInt("Radio (bloques)", &world.selection.radius, 8, 4096, "%d", ImGuiSliderFlags_Logarithmic);
+    ImGui::InputInt("Radio exacto", &world.selection.radius, 16, 256);
+    world.selection.radius = std::clamp(world.selection.radius, 1, 1000000);
+    help("Sin límite de tamaño: las zonas grandes se parten en baldosas que se convierten en paralelo\n"
+         "(mcschemora acepta como máximo ~16.7 millones de celdas por archivo). El límite real es la RAM\n"
+         "y la VRAM: cientos de miles de bloques van bien; decenas de millones tardan y ocupan mucho.");
     ImGui::DragIntRange2("Altura Y", &world.selection.minY, &world.selection.maxY, 1.0f, -64, 320);
     const char* dims[] = {"overworld", "nether", "end"};
     int d = world.selection.dimension == "nether" ? 1 : world.selection.dimension == "end" ? 2 : 0;
@@ -300,8 +318,29 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       world.selection.centerX = world.info.spawnX;
       world.selection.centerZ = world.info.spawnZ;
     }
-    int side = world.selection.radius * 2 + 1;
-    ImGui::Text("Zona: %dx%d bloques, %d de alto", side, side, world.selection.maxY - world.selection.minY + 1);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!world.info.ok || world.info.regionCount == 0);
+    if (ImGui::Button("Todo el mundo")) {  // caja que cubre todas las regiones (.mca) del mundo
+      int x0 = world.info.minRegionX * 512, x1 = world.info.maxRegionX * 512 + 511;
+      int z0 = world.info.minRegionZ * 512, z1 = world.info.maxRegionZ * 512 + 511;
+      world.selection.centerX = (x0 + x1) / 2;
+      world.selection.centerZ = (z0 + z1) / 2;
+      world.selection.radius = (std::max(x1 - x0, z1 - z0) + 1) / 2;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Toda la altura")) {
+      world.selection.minY = -64;
+      world.selection.maxY = 320;
+    }
+    long long side = 2LL * world.selection.radius + 1;
+    int height = std::abs(world.selection.maxY - world.selection.minY) + 1;
+    int tileSide = worldTileSide(height);
+    long long tiles = ((side + tileSide - 1) / tileSide) * ((side + tileSide - 1) / tileSide);
+    ImGui::Text("Zona: %lldx%lld bloques, %d de alto (%lld baldosa%s de %d)", side, side, height, tiles,
+                tiles == 1 ? "" : "s", tileSide);
+    if (side * side * height > 400LL * 1000 * 1000)
+      ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "Zona enorme: puede tardar mucho y necesitar mucha RAM/VRAM.");
     ImGui::Separator();
     if (ImGui::Button("Renderizar zona")) {
       world.confirmed = true;

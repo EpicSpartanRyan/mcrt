@@ -56,6 +56,18 @@ struct PendingTri {
 }  // namespace
 
 bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
+  return loadGlbScenes({path}, out, error);
+}
+
+bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::string& error) {
+  out = SceneData{};
+  out.sourcePath = paths.empty() ? std::string() : paths.front();
+  out.boundsMin = glm::vec3(1e30f);
+  out.boundsMax = glm::vec3(-1e30f);
+  std::vector<PendingTri> opaqueTris, otherTris;
+  std::map<uint64_t, uint32_t> textureByHash;  // atlas idénticos entre baldosas: una sola copia
+
+  for (const std::string& path : paths) {
   tinygltf::TinyGLTF loader;
   tinygltf::Model model;
   std::string warn;
@@ -65,15 +77,9 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
   if (!warn.empty()) std::fprintf(stderr, "[gltf] %s\n", warn.c_str());
   if (!ok) return false;
 
-  out = SceneData{};
-  out.sourcePath = path;
-
   // --- Texturas (imágenes del GLB -> RGBA8) ------------------------------------
+  std::vector<uint32_t> texRemap;  // imagen del GLB -> índice global
   for (auto& img : model.images) {
-    if (out.textures.size() >= MAX_TEXTURES) {
-      std::fprintf(stderr, "[gltf] más de %d texturas; se ignoran las restantes\n", MAX_TEXTURES);
-      break;
-    }
     TextureData t;
     t.width = uint32_t(img.width);
     t.height = uint32_t(img.height);
@@ -82,6 +88,19 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
     for (size_t i = 0; i < size_t(t.width) * t.height; ++i)
       for (int c = 0; c < 4; ++c)
         t.rgba[i * 4 + c] = c < comp ? img.image[i * comp + c] : (c == 3 ? 255 : img.image[i * comp]);
+    uint64_t h = 1469598103934665603ull ^ (uint64_t(t.width) << 32 | t.height);
+    for (uint8_t b : t.rgba) h = (h ^ b) * 1099511628211ull;
+    if (auto it = textureByHash.find(h); it != textureByHash.end()) {
+      texRemap.push_back(it->second);
+      continue;
+    }
+    if (out.textures.size() >= MAX_TEXTURES) {
+      error = "La escena necesita más de " + std::to_string(MAX_TEXTURES) +
+              " texturas (atlas de mcschemora); reduce el tamaño de la zona";
+      return false;
+    }
+    textureByHash[h] = uint32_t(out.textures.size());
+    texRemap.push_back(uint32_t(out.textures.size()));
     out.textures.push_back(std::move(t));
   }
   if (out.textures.empty()) {
@@ -93,9 +112,6 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
 
   // --- Recorrido de nodos ---------------------------------------------------------
   std::map<std::tuple<int, std::string, bool>, uint32_t> materialMap;  // (material gltf, bloque, tinte)
-  std::vector<PendingTri> opaqueTris, otherTris;
-  out.boundsMin = glm::vec3(1e30f);
-  out.boundsMax = glm::vec3(-1e30f);
 
   auto getMaterial = [&](int gltfMat, const BlockInfo& block, bool hasTintIndex) -> uint32_t {
     bool useDefaultTint = false;
@@ -122,8 +138,8 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
       auto& f = gm.pbrMetallicRoughness.baseColorFactor;
       if (f.size() == 4) m.baseColor = glm::vec4(float(f[0]), float(f[1]), float(f[2]), float(f[3]));
       int texIdx = gm.pbrMetallicRoughness.baseColorTexture.index;
-      if (texIdx >= 0 && model.textures[texIdx].source >= 0)
-        m.texture = std::min<uint32_t>(uint32_t(model.textures[texIdx].source), uint32_t(out.textures.size() - 1));
+      if (texIdx >= 0 && model.textures[texIdx].source >= 0 && size_t(model.textures[texIdx].source) < texRemap.size())
+        m.texture = texRemap[size_t(model.textures[texIdx].source)];
       if (gm.alphaMode == "MASK") {
         m.type = MAT_CUTOUT;
         m.alphaCutoff = float(gm.alphaCutoff);
@@ -215,6 +231,7 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
   } else {
     for (int n = 0; n < int(model.nodes.size()); ++n) visit(n, glm::mat4(1.0f), "");
   }
+  }  // for paths
 
   if (opaqueTris.empty() && otherTris.empty()) {
     error = "El GLB no contiene triángulos";
@@ -249,8 +266,9 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
                   types[m.type], m.baseColor.r, m.baseColor.g, m.baseColor.b, m.baseColor.a, m.emitMode, m.emission.x);
     }
   }
+  if (paths.size() > 1) std::printf("[escena] %zu GLB unidos (%zu atlas de texturas distintos)\n", paths.size(), out.textures.size());
   std::printf("[escena] %s: %zu bloques, %u triángulos (%u opacos), %zu materiales, %zu texturas, %zu tris emisivos\n",
-              path.c_str(), out.blockCount, out.triangleCount(), out.opaqueTriCount, out.materials.size(),
+              out.sourcePath.c_str(), out.blockCount, out.triangleCount(), out.opaqueTriCount, out.materials.size(),
               out.textures.size(), out.lights.size());
   return true;
 }

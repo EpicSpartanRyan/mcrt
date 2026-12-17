@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 
 namespace fs = std::filesystem;
 
@@ -87,7 +88,9 @@ bool Converter::runMcschemora(const std::string& in, const std::string& out, std
   size_t warnings = 0;
   std::string output;
   auto t0 = std::chrono::steady_clock::now();
+  std::string lastError;
   int code = runProcess(args, output, [&](const std::string& l) {
+    if (l.rfind("Error:", 0) == 0 || l.rfind("error:", 0) == 0) lastError = l;
     if (l.rfind("Warning:", 0) == 0) {
       if (++warnings <= 5) appendLog(l);
       return;
@@ -96,7 +99,8 @@ bool Converter::runMcschemora(const std::string& in, const std::string& out, std
   });
   if (warnings > 5) appendLog("  (+" + std::to_string(warnings - 5) + " avisos más de mcschemora)");
   if (code != 0 || !fs::exists(u8path(out))) {
-    err = "mcschemora falló (código " + std::to_string(code) + "). Revisa el log de conversión.";
+    err = "mcschemora falló (código " + std::to_string(code) + ")" +
+          (lastError.empty() ? ". Revisa el log de conversión." : ": " + lastError);
     if (output.find("UnknownIssuer") != std::string::npos || output.find("certificate") != std::string::npos)
       err += " Un proxy TLS bloquea la descarga de texturas de Minecraft (ver README).";
     return false;
@@ -108,8 +112,9 @@ bool Converter::runMcschemora(const std::string& in, const std::string& out, std
   return true;
 }
 
-bool Converter::schematicToGlb(const std::string& in, std::string& glb, std::string& err) {
-  glb = cachedName(in, "schem", ".glb");
+bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& glbs, std::string& err) {
+  std::string glb = cachedName(in, "schem", ".glb");
+  glbs = {glb};
   if (fs::exists(u8path(glb))) {
     appendLog("Usando GLB en caché: " + glb);
     return true;
@@ -118,24 +123,67 @@ bool Converter::schematicToGlb(const std::string& in, std::string& glb, std::str
   return runMcschemora(in, glb, err);
 }
 
-bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std::string& glb, std::string& err) {
-  std::string extra = "world:" + std::to_string(s.centerX) + "," + std::to_string(s.centerZ) + "," +
+bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std::vector<std::string>& glbs,
+                           std::string& err) {
+  std::string extra = "world2:" + std::to_string(s.centerX) + "," + std::to_string(s.centerZ) + "," +
                       std::to_string(s.radius) + "," + std::to_string(s.minY) + "," + std::to_string(s.maxY) + "," +
                       s.dimension;
-  glb = cachedName(zip, extra, ".glb");
-  if (fs::exists(u8path(glb))) {
-    appendLog("Usando GLB en caché: " + glb);
-    return true;
+  // Lista de baldosas en caché: un GLB por línea
+  std::string listPath = cachedName(zip, extra, ".tiles");
+  glbs.clear();
+  {
+    std::ifstream lf(u8path(listPath));
+    std::string line;
+    while (std::getline(lf, line))
+      if (!line.empty()) glbs.push_back(line);
+    bool allThere = !glbs.empty();
+    for (auto& g : glbs) allThere = allThere && fs::exists(u8path(g));
+    if (allThere) {
+      appendLog("Usando " + std::to_string(glbs.size()) + " GLB en caché (" + listPath + ")");
+      return true;
+    }
+    glbs.clear();
   }
+
   setStage("Leyendo regiones Anvil...");
-  std::string schem = cachedName(zip, extra, ".schem");
+  std::string prefix = pathToUtf8(u8path(listPath).replace_extension());
+  std::vector<WorldTile> tiles;
   size_t blocks = 0;
-  if (!exportWorldZone(zip, s, schem, [this](const std::string& l) { appendLog(l); }, blocks, err)) return false;
-  setStage("Convirtiendo la zona con mcschemora...");
-  return runMcschemora(schem, glb, err);
+  if (!exportWorldTiles(zip, s, prefix, [this](const std::string& l) { appendLog(l); }, tiles, blocks, err)) return false;
+  appendLog(std::to_string(blocks) + " bloques en " + std::to_string(tiles.size()) + " baldosa(s)");
+
+  // mcschemora en paralelo: cada baldosa es un proceso independiente
+  glbs.resize(tiles.size());
+  for (size_t i = 0; i < tiles.size(); ++i) glbs[i] = pathToUtf8(u8path(tiles[i].schemPath).replace_extension(".glb"));
+  const unsigned workers = std::max(1u, std::min<unsigned>(unsigned(tiles.size()), std::max(1u, std::thread::hardware_concurrency() / 2)));
+  std::atomic<size_t> next{0}, done{0};
+  std::atomic<bool> failed{false};
+  std::mutex errMutex;
+  auto work = [&]() {
+    for (size_t i = next++; i < tiles.size() && !failed; i = next++) {
+      std::string e;
+      if (!runMcschemora(tiles[i].schemPath, glbs[i], e)) {
+        std::lock_guard<std::mutex> lk(errMutex);
+        if (!failed) err = "Baldosa " + std::to_string(i + 1) + "/" + std::to_string(tiles.size()) + ": " + e;
+        failed = true;
+        return;
+      }
+      setStage("Convirtiendo con mcschemora: " + std::to_string(++done) + "/" + std::to_string(tiles.size()) +
+               " baldosas...");
+    }
+  };
+  setStage("Convirtiendo con mcschemora: 0/" + std::to_string(tiles.size()) + " baldosas...");
+  std::vector<std::thread> pool;
+  for (unsigned w = 1; w < workers; ++w) pool.emplace_back(work);
+  work();
+  for (auto& t : pool) t.join();
+  if (failed) return false;
+  std::ofstream lf(u8path(listPath));
+  for (auto& g : glbs) lf << g << "\n";
+  return true;
 }
 
-void Converter::runJob(std::function<bool(std::string&, std::string&)> produceGlb) {
+void Converter::runJob(Producer produceGlb) {
   if (busy_) return;
   if (worker_.joinable()) worker_.join();
   busy_ = true;
@@ -146,12 +194,13 @@ void Converter::runJob(std::function<bool(std::string&, std::string&)> produceGl
   }
   worker_ = std::thread([this, produceGlb]() {
     auto t0 = std::chrono::steady_clock::now();
-    std::string glb, err;
-    bool ok = produceGlb(glb, err);
+    std::vector<std::string> glbs;
+    std::string err;
+    bool ok = produceGlb(glbs, err);
     auto scene = std::make_unique<SceneData>();
     if (ok) {
-      setStage("Cargando GLB...");
-      ok = loadGlbScene(glb, *scene, err);
+      setStage(glbs.size() > 1 ? "Cargando " + std::to_string(glbs.size()) + " GLB..." : "Cargando GLB...");
+      ok = loadGlbScenes(glbs, *scene, err);
     }
     float secs = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     std::lock_guard<std::mutex> lk(mutex_);
@@ -171,16 +220,16 @@ void Converter::runJob(std::function<bool(std::string&, std::string&)> produceGl
 }
 
 void Converter::startSchematic(const std::string& path) {
-  runJob([this, path](std::string& glb, std::string& err) { return schematicToGlb(path, glb, err); });
+  runJob([this, path](std::vector<std::string>& glbs, std::string& err) { return schematicToGlb(path, glbs, err); });
 }
 
 void Converter::startWorld(const std::string& zip, const WorldSelection& s) {
-  runJob([this, zip, s](std::string& glb, std::string& err) { return worldToGlb(zip, s, glb, err); });
+  runJob([this, zip, s](std::vector<std::string>& glbs, std::string& err) { return worldToGlb(zip, s, glbs, err); });
 }
 
 void Converter::startGlb(const std::string& path) {
-  runJob([path](std::string& glb, std::string&) {
-    glb = path;
+  runJob([path](std::vector<std::string>& glbs, std::string&) {
+    glbs = {path};
     return true;
   });
 }
