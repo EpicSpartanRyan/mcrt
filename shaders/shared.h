@@ -44,12 +44,15 @@ using uint  = uint32_t;
 
 #define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 
+// 16 bytes: con decenas de millones de triángulos los vértices son lo que más VRAM ocupa.
+// Sin normal: el cargador ordena cada triángulo para que su winding dé la normal del GLB.
 struct Vertex {
   vec3  pos;
-  float u;
-  vec3  normal;
-  float v;
+  uint  uv;          // UV del atlas como unorm16x2
 };
+
+// triMaterial[t] = índice de material (16 bits bajos) | pdf de luz por área en bfloat16 (16 altos)
+#define TRI_MATERIAL_MASK 0xFFFFu
 
 struct Material {
   vec4  baseColor;   // factor lineal (incluye tinte de bioma) * alpha
@@ -89,8 +92,8 @@ struct FrameUniforms {
   uint  maxBounces;
   uint  lightCount;
   uint  flags;
-  uint  geomOffset0;  // primer triángulo de la geometría 0 del BLAS
-  uint  geomOffset1;  // primer triángulo de la geometría 1 del BLAS
+  uint  instanceCount; // instancias del TLAS (un BLAS por bloque de triángulos)
+  uint  pad0;
   vec4  envParams;    // HDRI: x = rotación (rad), y = intensidad, z = ancho, w = alto de la distribución
   // SHaRC (caché de radiancia): direcciones de buffer como (lo, hi)
   vec4  sharcParams;  // x = escala de escena (1/tamaño de vóxel), y = escala de radiancia, z = frames de acumulación, w = frames sin muestras antes de desalojar
@@ -102,6 +105,7 @@ struct FrameUniforms {
   uvec4 restirAddr1;  // xy = finales (este frame), zw = finales del frame anterior
   uvec4 restirAddr2;  // xy = superficie primaria (este frame), zw = (frame anterior)
   uvec4 restirParams; // x = candidatos iniciales, y = vecinos espaciales, z = límite de M temporal, w = radio espacial (px)
+  uvec4 sceneAddr;    // xy = primer triángulo global de cada instancia del TLAS (uint[])
 };
 
 struct PostParams {   // push constants del pase de post

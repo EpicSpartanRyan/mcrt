@@ -26,10 +26,39 @@ const char* vkResultName(VkResult r) {
   }
 }
 
+static thread_local int g_vkThrow = 0;
+VkThrowScope::VkThrowScope() { ++g_vkThrow; }
+VkThrowScope::~VkThrowScope() { --g_vkThrow; }
+
 void vkFail(VkResult r, const char* expr, const char* file, int line) {
   std::fprintf(stderr, "[vulkan] %s falló con %s (%d) en %s:%d\n", expr, vkResultName(r), int(r), file, line);
   std::fflush(stderr);
+  if (g_vkThrow > 0) throw VkError(r, std::string(vkResultName(r)) + " en " + expr);
   std::abort();
+}
+
+uint64_t VulkanContext::deviceMemoryTotal() const {
+  uint64_t total = 0;
+  for (uint32_t h = 0; h < memProps.memoryHeapCount; ++h)
+    if (memProps.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) total = std::max<uint64_t>(total, memProps.memoryHeaps[h].size);
+  return total;
+}
+
+uint64_t VulkanContext::freeDeviceMemory() const {
+  if (!memoryBudget) return 0;
+  VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+  VkPhysicalDeviceMemoryProperties2 mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+  mp.pNext = &budget;
+  vkGetPhysicalDeviceMemoryProperties2(physical, &mp);
+  uint64_t best = 0;  // el heap DEVICE_LOCAL más grande (la VRAM; el BAR pequeño no cuenta)
+  uint64_t bestSize = 0;
+  for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h) {
+    if (!(mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
+    if (mp.memoryProperties.memoryHeaps[h].size <= bestSize) continue;
+    bestSize = mp.memoryProperties.memoryHeaps[h].size;
+    best = budget.heapBudget[h] > budget.heapUsage[h] ? budget.heapBudget[h] - budget.heapUsage[h] : 0;
+  }
+  return best;
 }
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -181,6 +210,10 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
   vkEnumerateDeviceExtensionProperties(physical, nullptr, &ec, devAvail.data());
   std::vector<std::string> devExt(std::begin(required), std::end(required));
   if (info.swapchain) devExt.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  if (hasExtension(devAvail, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+    devExt.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    memoryBudget = true;
+  }
 #ifdef MCRT_HAS_DLSS
   if (info.requestDlssExtensions && isNvidia) {
     auto ngxExt = DlssRR::requiredDeviceExtensions(instance, physical);
@@ -302,6 +335,8 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
   vkx.getASBuildSizes = (PFN_vkGetAccelerationStructureBuildSizesKHR)vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR");
   vkx.cmdBuildAS = (PFN_vkCmdBuildAccelerationStructuresKHR)vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR");
   vkx.getASAddress = (PFN_vkGetAccelerationStructureDeviceAddressKHR)vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR");
+  vkx.cmdWriteASProperties = (PFN_vkCmdWriteAccelerationStructuresPropertiesKHR)vkGetDeviceProcAddr(device, "vkCmdWriteAccelerationStructuresPropertiesKHR");
+  vkx.cmdCopyAS = (PFN_vkCmdCopyAccelerationStructureKHR)vkGetDeviceProcAddr(device, "vkCmdCopyAccelerationStructureKHR");
 #ifdef _WIN32
   vkx.getMemoryWin32Handle = (PFN_vkGetMemoryWin32HandleKHR)vkGetDeviceProcAddr(device, "vkGetMemoryWin32HandleKHR");
 #else

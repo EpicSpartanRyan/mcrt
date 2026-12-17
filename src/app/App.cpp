@@ -103,8 +103,15 @@ int App::run(const AppOptions& opts) {
     SceneData scene;
     std::string msg;
     auto res = converter_.poll(scene, msg);
-    if (res == Converter::Result::Ready) {
-      tracer_.setScene(scene);
+    std::string uploadErr;
+    if (res == Converter::Result::Ready && !tracer_.setScene(scene, uploadErr)) {
+      stats_.message = "ERROR: " + uploadErr;
+      std::fprintf(stderr, "%s\n", stats_.message.c_str());
+      ++convertSerial_;
+      lastConvertOk_ = false;
+      lastConvertMsg_ = uploadErr;
+      needReset_ = true;
+    } else if (res == Converter::Result::Ready) {
       camera_.frame(scene.boundsMin, scene.boundsMax);
       settings_.focusDistance = camera_.distance;
       stats_.message = msg;

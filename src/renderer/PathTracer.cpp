@@ -79,7 +79,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
       bind(0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
       bind(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
       bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-      bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+      bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
       bind(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_TEXTURES),
       bind(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
       bind(9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
@@ -201,7 +201,7 @@ void PathTracer::clearScene() {
   if (!ctx_) return;
   vkDeviceWaitIdle(ctx_->device);
   accel_.destroy(*ctx_);
-  for (Buffer* b : {&vertices_, &indices_, &triMaterial_, &materials_, &lights_, &triLightPdf_}) destroyBuffer(*ctx_, *b);
+  for (Buffer* b : {&vertices_, &indices_, &triMaterial_, &materials_, &lights_}) destroyBuffer(*ctx_, *b);
   for (auto& t : textures_) destroyImage(*ctx_, t);
   textures_.clear();
   sceneLoaded_ = false;
@@ -264,24 +264,49 @@ void PathTracer::setEnvironment(const EnvironmentData* env) {
   sharcNeedsClear_ = true;
 }
 
-void PathTracer::setScene(const SceneData& s) {
+bool PathTracer::setScene(const SceneData& s, std::string& error) {
   clearScene();
-  const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                       VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-  vertices_ = createDeviceBuffer(*ctx_, s.vertices.data(), s.vertices.size() * sizeof(gpu::Vertex), geomUsage);
-  indices_ = createDeviceBuffer(*ctx_, s.indices.data(), s.indices.size() * sizeof(uint32_t), geomUsage);
-  triMaterial_ = createDeviceBuffer(*ctx_, s.triMaterial.data(), s.triMaterial.size() * sizeof(uint32_t),
+  // Comprobación previa de VRAM (si el driver informa del presupuesto): mejor un aviso claro que
+  // quedarse sin memoria a mitad de la subida.
+  uint64_t texBytes = 0;
+  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4;
+  const uint64_t need = uint64_t(s.vertices.size()) * sizeof(gpu::Vertex) + uint64_t(s.indices.size()) * 4 +
+                        uint64_t(s.triMaterial.size()) * 4 + texBytes +
+                        SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
+  uint64_t avail = ctx_->freeDeviceMemory();
+  if (const char* e = std::getenv("MCRT_VRAM_LIMIT_MB")) avail = uint64_t(std::atoll(e)) << 20;  // pruebas
+  auto gb = [](uint64_t b) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.1f GB", double(b) / 1e9); return std::string(buf); };
+  std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s\n", s.triangleCount(), gb(need).c_str(),
+              avail ? (", " + gb(avail) + " libres").c_str() : "");
+  if (avail && need > avail) {
+    error = "La escena no cabe en la VRAM: necesita ~" + gb(need) + " y hay " + gb(avail) + " libres (" +
+            std::to_string(s.triangleCount() / 1000000) + " M triángulos). Reduce el radio o el rango de altura.";
+    return false;
+  }
+  VkThrowScope throwOnFailure;
+  try {
+    const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    vertices_ = createDeviceBuffer(*ctx_, s.vertices.data(), s.vertices.size() * sizeof(gpu::Vertex), geomUsage);
+    indices_ = createDeviceBuffer(*ctx_, s.indices.data(), s.indices.size() * sizeof(uint32_t), geomUsage);
+    triMaterial_ = createDeviceBuffer(*ctx_, s.triMaterial.data(), s.triMaterial.size() * sizeof(uint32_t),
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    materials_ = createDeviceBuffer(*ctx_, s.materials.data(), s.materials.size() * sizeof(gpu::Material),
                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  materials_ = createDeviceBuffer(*ctx_, s.materials.data(), s.materials.size() * sizeof(gpu::Material),
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  lights_ = createDeviceBuffer(*ctx_, s.lights.empty() ? nullptr : s.lights.data(),
-                               s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  triLightPdf_ = createDeviceBuffer(*ctx_, s.triLightPdf.data(), s.triLightPdf.size() * sizeof(float),
-                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
-  accel_.build(*ctx_, vertices_, uint32_t(s.vertices.size()), sizeof(gpu::Vertex), indices_, s.triangleCount(),
-               s.opaqueTriCount);
+    lights_ = createDeviceBuffer(*ctx_, s.lights.empty() ? nullptr : s.lights.data(),
+                                 s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
+    accel_.build(*ctx_, vertices_, uint32_t(s.vertices.size()), sizeof(gpu::Vertex), indices_, s.triangleCount(),
+                 s.opaqueTriCount);
+  } catch (const VkError& e) {
+    vkDeviceWaitIdle(ctx_->device);
+    clearScene();
+    error = std::string("Sin memoria de GPU al subir la escena (") + e.what() + "). Necesita ~" + gb(need) +
+            "; reduce el radio o el rango de altura.";
+    return false;
+  }
   lightCount_ = uint32_t(s.lights.size());
+  std::printf("[escena] %zu BLAS compactados: %s\n", accel_.blas.size(), gb(accel_.blasBytes).c_str());
 
   sceneCopyLite_ = SceneData{};
   sceneCopyLite_.boundsMin = s.boundsMin;
@@ -296,6 +321,7 @@ void PathTracer::setScene(const SceneData& s) {
   sceneLoaded_ = true;
   ++sceneVersion_;
   sharcNeedsClear_ = true;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,9 +411,9 @@ void PathTracer::writeTraceDescriptors(RenderTarget& t) {
   VkWriteDescriptorSetAccelerationStructureKHR asw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
   asw.accelerationStructureCount = 1;
   asw.pAccelerationStructures = &accel_.tlas.handle;
-  VkDescriptorBufferInfo bufs[6] = {{vertices_.buffer, 0, VK_WHOLE_SIZE}, {indices_.buffer, 0, VK_WHOLE_SIZE},
+  VkDescriptorBufferInfo bufs[5] = {{vertices_.buffer, 0, VK_WHOLE_SIZE}, {indices_.buffer, 0, VK_WHOLE_SIZE},
                                     {triMaterial_.buffer, 0, VK_WHOLE_SIZE}, {materials_.buffer, 0, VK_WHOLE_SIZE},
-                                    {lights_.buffer, 0, VK_WHOLE_SIZE}, {triLightPdf_.buffer, 0, VK_WHOLE_SIZE}};
+                                    {lights_.buffer, 0, VK_WHOLE_SIZE}};
   VkDescriptorImageInfo texInfos[MAX_TEXTURES];
   for (uint32_t i = 0; i < MAX_TEXTURES; ++i)
     texInfos[i] = {nearestSampler_, textures_[std::min<size_t>(i, textures_.size() - 1)].view,
@@ -408,7 +434,7 @@ void PathTracer::writeTraceDescriptors(RenderTarget& t) {
     return w.back();
   };
   add(0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1).pNext = &asw;
-  for (uint32_t i = 0; i < 6; ++i) add(1 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1).pBufferInfo = &bufs[i];
+  for (uint32_t i = 0; i < 5; ++i) add(1 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1).pBufferInfo = &bufs[i];
   add(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_TEXTURES).pImageInfo = texInfos;
   add(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1).pBufferInfo = &ubo;
   for (uint32_t i = 0; i < 7; ++i) add(9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1).pImageInfo = &imgInfos[i];
@@ -450,8 +476,8 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   fu.frameIndex = t.frameIndex;
   fu.accumulated = (fu.flags & FLAG_ACCUMULATE) ? t.accumulated : 0;
   fu.lightCount = lightCount_;
-  fu.geomOffset0 = accel_.geomOffset[0];
-  fu.geomOffset1 = accel_.geomOffset[1];
+  fu.instanceCount = uint32_t(accel_.blas.size());
+  fu.sceneAddr = glm::uvec4(uint32_t(accel_.instanceBase.address), uint32_t(accel_.instanceBase.address >> 32), 0u, 0u);
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
 
   memoryBarrier(cmd);

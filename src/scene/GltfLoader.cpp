@@ -49,6 +49,21 @@ void forEachElement(const tinygltf::Model& model, int accessorIdx, F&& fn) {
   for (size_t i = 0; i < acc.count; ++i) fn(i, base + i * stride);
 }
 
+// UV del atlas en unorm16x2 (los atlas de mcschemora usan [0, 1])
+uint32_t packUv(float u, float v) {
+  auto q = [](float x) { return uint32_t(std::lround(std::clamp(x, 0.0f, 1.0f) * 65535.0f)); };
+  return q(u) | (q(v) << 16);
+}
+glm::vec2 unpackUv(uint32_t uv) { return glm::vec2(float(uv & 0xFFFF), float(uv >> 16)) / 65535.0f; }
+
+// bfloat16 (redondeo al más cercano) guardado en los 16 bits altos de un float
+uint32_t bf16Bits(float x) {
+  uint32_t b;
+  std::memcpy(&b, &x, 4);
+  b += 0x7FFFu + ((b >> 16) & 1u);
+  return b & 0xFFFF0000u;
+}
+
 struct PendingTri {
   uint32_t a, b, c, material;
 };
@@ -66,6 +81,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
   out.boundsMax = glm::vec3(-1e30f);
   std::vector<PendingTri> opaqueTris, otherTris;
   std::map<uint64_t, uint32_t> textureByHash;  // atlas idénticos entre baldosas: una sola copia
+  std::map<std::string, uint32_t> materialByBytes;  // materiales idénticos entre baldosas: uno solo
 
   for (const std::string& path : paths) {
   tinygltf::TinyGLTF loader;
@@ -155,10 +171,16 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
     }
     m.emitMode = block.emitMode;
     m.emission = glm::vec3(block.emitStrength);
+    std::string bytes(reinterpret_cast<const char*>(&m), sizeof(m));
+    if (auto it = materialByBytes.find(bytes); it != materialByBytes.end()) {
+      materialMap[key] = it->second;
+      return it->second;
+    }
     uint32_t idx = uint32_t(out.materials.size());
     out.materials.push_back(m);
     out.materialNames.push_back(name + " / " + block.id + (block.emitMode ? " (emisivo)" : ""));
     materialMap[key] = idx;
+    materialByBytes[bytes] = idx;
     return idx;
   };
 
@@ -172,6 +194,14 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
       ++out.blockCount;
       if (block.emitMode) ++out.emissiveBlockCount;
       glm::mat3 nrm = glm::transpose(glm::inverse(glm::mat3(world)));
+      // Bloques con capa superpuesta (lado del bloque de hierba: base opaca + overlay coplanar con
+      // alpha test): la capa se separa un poco hacia fuera para que gane siempre al trazar, sin
+      // depender del orden en que el hardware resuelve dos impactos a la misma distancia.
+      bool nodeHasOpaque = false;
+      for (const auto& prim : model.meshes[node.mesh].primitives) {
+        bool tint = prim.extras.IsObject() && prim.extras.Has("tint_index") && prim.extras.Get("tint_index").IsInt();
+        if (out.materials[getMaterial(prim.material, block, tint)].type == MAT_OPAQUE) nodeHasOpaque = true;
+      }
       for (const auto& prim : model.meshes[node.mesh].primitives) {
         if (prim.mode != TINYGLTF_MODE_TRIANGLES && prim.mode != -1) continue;
         auto itPos = prim.attributes.find("POSITION");
@@ -190,19 +220,24 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
           out.boundsMin = glm::min(out.boundsMin, wp);
           out.boundsMax = glm::max(out.boundsMax, wp);
         });
-        if (auto it = prim.attributes.find("NORMAL"); it != prim.attributes.end())
+        std::vector<glm::vec3> normals;  // solo para orientar los triángulos (no se guardan)
+        if (auto it = prim.attributes.find("NORMAL"); it != prim.attributes.end()) {
+          normals.resize(vcount, glm::vec3(0.0f));
           forEachElement(model, it->second, [&](size_t i, const uint8_t* p) {
             float v[3];
             std::memcpy(v, p, sizeof(v));
-            out.vertices[base + i].normal = glm::normalize(nrm * glm::vec3(v[0], v[1], v[2]));
+            normals[i] = nrm * glm::vec3(v[0], v[1], v[2]);
           });
+        }
         if (auto it = prim.attributes.find("TEXCOORD_0"); it != prim.attributes.end())
           forEachElement(model, it->second, [&](size_t i, const uint8_t* p) {
             float v[2];
             std::memcpy(v, p, sizeof(v));
-            out.vertices[base + i].u = v[0];
-            out.vertices[base + i].v = v[1];
+            out.vertices[base + i].uv = packUv(v[0], v[1]);
           });
+        if (nodeHasOpaque && out.materials[mat].type != MAT_OPAQUE && !normals.empty())
+          for (size_t i = 0; i < vcount; ++i)
+            if (glm::dot(normals[i], normals[i]) > 1e-12f) out.vertices[base + i].pos += glm::normalize(normals[i]) * 1e-3f;
         std::vector<uint32_t> idx;
         if (prim.indices >= 0) {
           const auto& acc = model.accessors[prim.indices];
@@ -218,8 +253,15 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
         }
         bool opaque = out.materials[mat].type == MAT_OPAQUE;
         auto& dst = opaque ? opaqueTris : otherTris;
-        for (size_t t = 0; t + 2 < idx.size(); t += 3)
-          dst.push_back({base + idx[t], base + idx[t + 1], base + idx[t + 2], mat});
+        for (size_t t = 0; t + 2 < idx.size(); t += 3) {
+          uint32_t a = idx[t], b = idx[t + 1], c = idx[t + 2];
+          // Winding = normal del GLB: así el shader no necesita normales por vértice
+          if (!normals.empty() && std::max({a, b, c}) < normals.size()) {
+            const glm::vec3 &pa = out.vertices[base + a].pos, &pb = out.vertices[base + b].pos, &pc = out.vertices[base + c].pos;
+            if (glm::dot(glm::cross(pb - pa, pc - pa), normals[a] + normals[b] + normals[c]) < 0.0f) std::swap(b, c);
+          }
+          dst.push_back({base + a, base + b, base + c, mat});
+        }
       }
     }
     for (int c : node.children) visit(c, world, name);
@@ -235,6 +277,10 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
 
   if (opaqueTris.empty() && otherTris.empty()) {
     error = "El GLB no contiene triángulos";
+    return false;
+  }
+  if (out.materials.size() > TRI_MATERIAL_MASK) {
+    error = "Demasiados materiales distintos (" + std::to_string(out.materials.size()) + ")";
     return false;
   }
 
@@ -275,7 +321,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
 
 void buildLightList(SceneData& s) {
   s.lights.clear();
-  s.triLightPdf.assign(s.triangleCount(), 0.0f);
+  for (auto& tm : s.triMaterial) tm &= TRI_MATERIAL_MASK;
   std::vector<float> power;
   for (uint32_t t = 0; t < s.triangleCount(); ++t) {
     const auto& m = s.materials[s.triMaterial[t]];
@@ -294,7 +340,8 @@ void buildLightList(SceneData& s) {
         float u = (i + 0.33f) / 6.0f, v = (j + 0.33f) / 6.0f;
         if (u + v > 1.0f) continue;
         float w = 1.0f - u - v;
-        float tu = a.u * w + b.u * u + c.u * v, tv = a.v * w + b.v * u + c.v * v;
+        glm::vec2 ta = unpackUv(a.uv), tb = unpackUv(b.uv), tc = unpackUv(c.uv);
+        float tu = ta.x * w + tb.x * u + tc.x * v, tv = ta.y * w + tb.y * u + tc.y * v;
         uint32_t px = std::min(tex.width - 1, uint32_t(std::max(0.0f, tu - std::floor(tu)) * tex.width));
         uint32_t py = std::min(tex.height - 1, uint32_t(std::max(0.0f, tv - std::floor(tv)) * tex.height));
         const uint8_t* p = &tex.rgba[(size_t(py) * tex.width + px) * 4];
@@ -324,7 +371,8 @@ void buildLightList(SceneData& s) {
     acc += power[i];
     s.lights[i].cdf = float(acc / total);
     s.lights[i].pdfSelect = float(power[i] / total);
-    s.triLightPdf[s.lights[i].tri] = s.lights[i].pdfSelect;
+    // pdf por área (lo que necesitan la NEE y el MIS), en bfloat16 junto al material del triángulo
+    s.triMaterial[s.lights[i].tri] |= bf16Bits(s.lights[i].pdfSelect / s.lights[i].area);
   }
   if (!s.lights.empty()) s.lights.back().cdf = 1.0f;
 }

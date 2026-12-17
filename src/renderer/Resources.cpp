@@ -1,5 +1,6 @@
 #include "renderer/Resources.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -28,6 +29,17 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
   vkGetBufferMemoryRequirements(ctx.device, b.buffer, &req);
   VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   if (mem == MemoryUsage::CpuToGpu) flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  uint32_t typeIndex = ctx.findMemoryType(req.memoryTypeBits, flags);
+  if (mem == MemoryUsage::CpuToGpu && size > (16u << 20)) {
+    // Buffers de subida grandes: memoria del sistema, no la VRAM visible por CPU (ReBAR)
+    for (uint32_t i = 0; i < ctx.memProps.memoryTypeCount; ++i) {
+      VkMemoryPropertyFlags f = ctx.memProps.memoryTypes[i].propertyFlags;
+      if ((req.memoryTypeBits & (1u << i)) && (f & flags) == flags && !(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        typeIndex = i;
+        break;
+      }
+    }
+  }
   if (mem == MemoryUsage::GpuToCpu)
     flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
@@ -39,8 +51,12 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
   VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   ai.pNext = &fi;
   ai.allocationSize = req.size;
-  ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, flags);
-  VK_CHECK(vkAllocateMemory(ctx.device, &ai, nullptr, &b.memory));
+  ai.memoryTypeIndex = typeIndex;
+  if (VkResult r = vkAllocateMemory(ctx.device, &ai, nullptr, &b.memory); r != VK_SUCCESS) {
+    vkDestroyBuffer(ctx.device, b.buffer, nullptr);
+    b.buffer = VK_NULL_HANDLE;
+    vkFail(r, "vkAllocateMemory", __FILE__, __LINE__);
+  }
   VK_CHECK(vkBindBufferMemory(ctx.device, b.buffer, b.memory, 0));
   if (mem != MemoryUsage::GpuOnly) VK_CHECK(vkMapMemory(ctx.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped));
   VkBufferDeviceAddressInfo dai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
@@ -58,13 +74,24 @@ void destroyBuffer(const VulkanContext& ctx, Buffer& b) {
 Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSize size, VkBufferUsageFlags usage) {
   if (size == 0) size = 16;  // los buffers vacíos siguen necesitando un binding válido
   Buffer dst = createBuffer(ctx, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuOnly);
-  Buffer staging = createBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
-  if (data) std::memcpy(staging.mapped, data, size_t(size));
-  else std::memset(staging.mapped, 0, size_t(size));
-  VkCommandBuffer cmd = ctx.beginOneTime();
-  VkBufferCopy region{0, 0, size};
-  vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
-  ctx.endOneTime(cmd);
+  // Subida por trozos de 64 MiB: no hace falta una copia completa en memoria compartida
+  const VkDeviceSize chunk = std::min<VkDeviceSize>(size, 64ull << 20);
+  Buffer staging;
+  try {
+    staging = createBuffer(ctx, chunk, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
+  } catch (...) {
+    destroyBuffer(ctx, dst);
+    throw;
+  }
+  for (VkDeviceSize off = 0; off < size; off += chunk) {
+    VkDeviceSize n = std::min(chunk, size - off);
+    if (data) std::memcpy(staging.mapped, static_cast<const uint8_t*>(data) + off, size_t(n));
+    else std::memset(staging.mapped, 0, size_t(n));
+    VkCommandBuffer cmd = ctx.beginOneTime();
+    VkBufferCopy region{0, off, n};
+    vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);
+    ctx.endOneTime(cmd);
+  }
   destroyBuffer(ctx, staging);
   return dst;
 }
