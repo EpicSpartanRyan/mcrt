@@ -21,6 +21,9 @@ Windows native, no devcontainer, no Docker. One task sets it all up:
    `cmake/Dependencies.cmake`), embeds with Ollama
    `nomic-embed-text` and upserts into the `mcrt-docs` collection
    (hybrid BM25+RRF, int8 quantization). Needs Ollama running.
+   Inside Initial setup it runs with `-Optional`: if it fails (no
+   Ollama, no Python) it prints a warning and the setup still
+   finishes; run **RAG: Build** later.
 
 Day to day: **RAG: Query**, **RAG: Re-ingest one source**,
 **RAG: Start Qdrant** (after reboot). MCP servers: blackbox

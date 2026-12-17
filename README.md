@@ -42,6 +42,8 @@ Then drag a `.schem` or a world `.zip` onto the window, or press **Ctrl+O**.
 - Installs missing tools with `winget`: CMake, Git, Vulkan SDK, Visual Studio Build Tools with the C++ workload, Rust (rustup) and the CUDA Toolkit. If Visual Studio is installed **without** C++, it adds the workload (plain `winget` would skip it).
 - On NVIDIA GPUs, downloads the DLSS SDK (v310.9.16) and OptiX 9.1 headers into `external/`.
 - Configures CMake in `build\` for your Visual Studio version (2022 or 2026), enabling DLSS-RR and OptiX when available.
+- Installs the agentic tooling (skills and MCP servers for Cline and Claude Code) with `tools/install-agentic.ps1`; see [docs/agentic-flow.md](docs/agentic-flow.md).
+- Builds the docs RAG, which needs [Ollama](https://ollama.com) running. If it can't (no Ollama, no Python), it only prints a warning and the setup still finishes; run the **RAG: Build** task later. mcrt builds and runs without it.
 
 Accept the Windows administrator prompts when they appear. The first run can take a while (Build Tools and CUDA are about 3 GB each). If a freshly installed tool isn't found, restart VS Code and run the task again.
 
