@@ -41,7 +41,8 @@ public:
   bool init(VulkanContext& ctx, const std::string& shaderDir, std::string& error);
   void destroy();
 
-  void setScene(const SceneData& scene);   // sube geometría/texturas y construye BLAS/TLAS
+  // Sube geometría/texturas y construye BLAS/TLAS. false (sin escena) si no cabe en la VRAM.
+  bool setScene(const SceneData& scene, std::string& error);
   void clearScene();
   // HDRI de iluminación (nullptr = ninguno: textura negra 1x1). Reinicia la acumulación.
   void setEnvironment(const EnvironmentData* env);
@@ -96,7 +97,7 @@ private:
   bool sceneLoaded_ = false;
   uint64_t sceneVersion_ = 1;
   SceneData sceneCopyLite_;  // solo metadatos (sin geometría) para la UI
-  Buffer vertices_, indices_, triMaterial_, materials_, lights_, triLightPdf_;
+  Buffer vertices_, indices_, triMaterial_, materials_, lights_;
   std::vector<Image> textures_;
   SceneAccel accel_;
   uint32_t lightCount_ = 0;

@@ -4,6 +4,7 @@
 #include <vulkan/vulkan.h>
 
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,17 @@
 namespace mcrt {
 
 [[noreturn]] void vkFail(VkResult r, const char* expr, const char* file, int line);
+
+// Mientras exista, un fallo de Vulkan lanza VkError en vez de cerrar la app (p. ej. al subir una
+// escena que no cabe en la VRAM: se libera lo creado y se muestra el error).
+struct VkError : std::runtime_error {
+  VkResult result;
+  VkError(VkResult r, const std::string& what) : std::runtime_error(what), result(r) {}
+};
+struct VkThrowScope {
+  VkThrowScope();
+  ~VkThrowScope();
+};
 const char* vkResultName(VkResult r);
 
 // Punteros de extensión cargados tras crear el dispositivo.
@@ -25,6 +37,8 @@ struct VkExt {
   PFN_vkGetAccelerationStructureBuildSizesKHR       getASBuildSizes = nullptr;
   PFN_vkCmdBuildAccelerationStructuresKHR           cmdBuildAS = nullptr;
   PFN_vkGetAccelerationStructureDeviceAddressKHR    getASAddress = nullptr;
+  PFN_vkCmdWriteAccelerationStructuresPropertiesKHR cmdWriteASProperties = nullptr;
+  PFN_vkCmdCopyAccelerationStructureKHR             cmdCopyAS = nullptr;
 #ifdef _WIN32
   PFN_vkGetMemoryWin32HandleKHR                     getMemoryWin32Handle = nullptr;
 #else
@@ -66,6 +80,10 @@ public:
   bool                             externalMemoryEnabled = false;
   bool                             dlssExtensionsEnabled = false;
   bool                             sharcFeatures = false;   // int64 atomics + float16 (SHaRC)
+  bool                             memoryBudget = false;    // VK_EXT_memory_budget
+  // VRAM libre estimada (presupuesto - uso en los heaps DEVICE_LOCAL); 0 si no se sabe
+  uint64_t                         freeDeviceMemory() const;
+  uint64_t                         deviceMemoryTotal() const;
   std::vector<std::string>         enabledDeviceExtensions;
 };
 

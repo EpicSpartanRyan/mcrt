@@ -46,7 +46,6 @@ layout(set = 0, binding = 2, std430) readonly buffer Indices   { uint indices[];
 layout(set = 0, binding = 3, std430) readonly buffer TriMat    { uint triMaterial[]; };
 layout(set = 0, binding = 4, std430) readonly buffer Materials { Material materials[]; };
 layout(set = 0, binding = 5, std430) readonly buffer Lights    { LightTri lights[]; };
-layout(set = 0, binding = 6, std430) readonly buffer TriLight  { float triLightPdf[]; };
 layout(set = 0, binding = 7) uniform sampler2D textures[MAX_TEXTURES];
 layout(set = 0, binding = 8, std140) uniform Frame { FrameUniforms fu; };
 layout(set = 0, binding = 9,  rgba32f) uniform image2D accumImg;     // suma rgb, a = nº muestras
@@ -103,14 +102,20 @@ SharcParameters sharcParams() {
 #endif
 
 // ---------------------------------------------------------------------------
-uint globalTri(uint geom, uint prim) { return (geom == 0u ? fu.geomOffset0 : fu.geomOffset1) + prim; }
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer InstanceBaseBuf { uint base[]; };
+// Triángulo global a partir de la instancia del TLAS (un BLAS por bloque) y la primitiva
+uint globalTri(uint inst, uint prim) { return InstanceBaseBuf(fu.sceneAddr.xy).base[inst] + prim; }
+Material triMat(uint tri) { return materials[triMaterial[tri] & TRI_MATERIAL_MASK]; }
+// pdf (por unidad de área) de elegir este triángulo como luz en la NEE; 0 si no es luz
+float triLightPdfArea(uint tri) { return uintBitsToFloat(triMaterial[tri] & 0xFFFF0000u); }
+vec2 vertexUV(Vertex v) { return unpackUnorm2x16(v.uv); }
 
 vec2 triUV(uint tri, vec2 bary) {
   Vertex a = vertices[indices[tri * 3u + 0u]];
   Vertex b = vertices[indices[tri * 3u + 1u]];
   Vertex c = vertices[indices[tri * 3u + 2u]];
   float w = 1.0 - bary.x - bary.y;
-  return vec2(a.u, a.v) * w + vec2(b.u, b.v) * bary.x + vec2(c.u, c.v) * bary.y;
+  return vertexUV(a) * w + vertexUV(b) * bary.x + vertexUV(c) * bary.y;
 }
 
 vec4 texel(Material m, vec2 uv) {
@@ -139,7 +144,7 @@ vec3 surfaceTransmittance(Material m, vec4 tex) {
 
 // ¿El candidato (geometría no opaca) cuenta como impacto para el rayo de cámara/rebote?
 bool acceptCandidate(uint tri, vec2 bary) {
-  Material m = materials[triMaterial[tri]];
+  Material m = triMat(tri);
   vec4 t = texel(m, triUV(tri, bary));
   if (m.type == MAT_CUTOUT) return t.a >= m.alphaCutoff;
   if (m.type == MAT_GLASS) return t.a > 0.02;
@@ -151,14 +156,14 @@ bool traceClosest(vec3 o, vec3 d, float tmax, out uint tri, out vec2 bary, out f
   rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, d, tmax);
   while (rayQueryProceedEXT(rq)) {
     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-      uint ct = globalTri(uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false)),
+      uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
                           uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
       if (acceptCandidate(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false)))
         rayQueryConfirmIntersectionEXT(rq);
     }
   }
   if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
-  tri   = globalTri(uint(rayQueryGetIntersectionGeometryIndexEXT(rq, true)),
+  tri   = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)),
                     uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)));
   bary  = rayQueryGetIntersectionBarycentricsEXT(rq, true);
   t     = rayQueryGetIntersectionTEXT(rq, true);
@@ -173,9 +178,9 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
   rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, 0.0, d, tmax);
   while (rayQueryProceedEXT(rq)) {
     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-      uint ct = globalTri(uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false)),
+      uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
                           uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
-      Material m = materials[triMaterial[ct]];
+      Material m = triMat(ct);
       vec4 tx = texel(m, triUV(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false)));
       if (m.type == MAT_CUTOUT) {
         if (tx.a >= m.alphaCutoff) rayQueryConfirmIntersectionEXT(rq);
@@ -224,13 +229,11 @@ LightSample lightSample(uint li, vec2 r2) {
   float b0 = 1.0 - b.x - b.y;
   LightSample ls;
   ls.pos = la.pos * b0 + lb.pos * b.x + lc.pos * b.y;
-  ls.n = normalize(cross(lb.pos - la.pos, lc.pos - la.pos));
-  vec3 lnAuth = la.normal + lb.normal + lc.normal;
-  if (dot(lnAuth, lnAuth) > 1e-8 && dot(ls.n, lnAuth) < 0.0) ls.n = -ls.n;
-  Material lm = materials[triMaterial[lt.tri]];
-  vec2 luv = vec2(la.u, la.v) * b0 + vec2(lb.u, lb.v) * b.x + vec2(lc.u, lc.v) * b.y;
+  ls.n = normalize(cross(lb.pos - la.pos, lc.pos - la.pos));  // winding = normal del GLB
+  Material lm = triMat(lt.tri);
+  vec2 luv = vertexUV(la) * b0 + vertexUV(lb) * b.x + vertexUV(lc) * b.y;
   ls.Le = emitted(lm, texel(lm, luv)) * fu.params.y;
-  ls.pdfArea = lt.pdfSelect / lt.area;
+  ls.pdfArea = triLightPdfArea(lt.tri);  // mismo valor (cuantizado) que usa el MIS al impactar la luz
   return ls;
 }
 
@@ -323,20 +326,18 @@ vec3 skyRadiance(vec3 d, bool withSunDisk) {
   return proceduralSky(d, withSunDisk);
 }
 
-// Posición, UV y normal geométrica orientada con las normales del GLB (independiente del winding
-// y de la convención de caras del hardware RT). 'front' = el rayo llega por fuera.
+// Posición, UV y normal geométrica. El cargador ordena los vértices de cada triángulo para que su
+// winding dé la normal del GLB (no depende de la convención de caras del hardware RT). front = el rayo llega por fuera.
 void hitGeometry(uint tri, vec2 bary, vec3 rd, out vec3 p, out vec2 uv, out vec3 ng, out float area2, out bool front) {
   Vertex va = vertices[indices[tri * 3u + 0u]];
   Vertex vb = vertices[indices[tri * 3u + 1u]];
   Vertex vc = vertices[indices[tri * 3u + 2u]];
   float w0 = 1.0 - bary.x - bary.y;
   p  = va.pos * w0 + vb.pos * bary.x + vc.pos * bary.y;
-  uv = vec2(va.u, va.v) * w0 + vec2(vb.u, vb.v) * bary.x + vec2(vc.u, vc.v) * bary.y;
+  uv = vertexUV(va) * w0 + vertexUV(vb) * bary.x + vertexUV(vc) * bary.y;
   vec3 ngRaw = cross(vb.pos - va.pos, vc.pos - va.pos);
   area2 = length(ngRaw);
   ng = ngRaw / max(area2, 1e-12);
-  vec3 nAuth = va.normal + vb.normal + vc.normal;
-  if (dot(nAuth, nAuth) > 1e-8 && dot(ng, nAuth) < 0.0) ng = -ng;
   front = dot(ng, rd) < 0.0;
 }
 
@@ -432,7 +433,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     vec3 p, ng; vec2 uv; float area2;
     hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
     vec3 nf = front ? ng : -ng;   // normal orientada hacia el rayo
-    Material m = materials[triMaterial[tri]];
+    Material m = triMat(tri);
     vec4 tx = texel(m, uv);
 
     // Absorción dentro del agua (Beer-Lambert con el color del agua)
@@ -450,7 +451,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         wMis = 0.0;  // ReSTIR ya muestreó todas las luces emisivas desde el vértice anterior
       } else if (!specular && neeDone && fu.lightCount > 0u) {
         float cosL = max(dot(-rd, ng), 1e-6);
-        float pdfL = triLightPdf[tri] / (0.5 * area2) * (t * t) / cosL;
+        float pdfL = triLightPdfArea(tri) * (t * t) / cosL;
         wMis = powerHeuristic(lastPdf, pdfL);
       }
       emissiveHere = Le * wMis;
@@ -682,7 +683,7 @@ void restirInitialMain() {
   if (traceClosest(ro, rd, 1e30, tri, bary, t, front)) {
     vec3 p, ng; vec2 uv; float area2;
     hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
-    Material m = materials[triMaterial[tri]];
+    Material m = triMat(tri);
     if (m.type != MAT_WATER && m.type != MAT_GLASS) {
       vec3 nf = front ? ng : -ng;
       vec3 fwd = -vec3(fu.viewInverse[2]);

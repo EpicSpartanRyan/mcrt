@@ -19,13 +19,12 @@ struct TextureData {
 struct SceneData {
   std::vector<gpu::Vertex>   vertices;
   std::vector<uint32_t>      indices;
-  std::vector<uint32_t>      triMaterial;     // material por triángulo
+  std::vector<uint32_t>      triMaterial;     // material (16 bits) | pdf de luz bf16 (ver shared.h)
   uint32_t                   opaqueTriCount = 0;  // los triángulos opacos van primero
   std::vector<gpu::Material> materials;
   std::vector<std::string>   materialNames;   // para la UI / depuración
   std::vector<TextureData>   textures;
   std::vector<gpu::LightTri> lights;
-  std::vector<float>         triLightPdf;     // pdf de selección por triángulo (0 = no es luz)
   glm::vec3                  boundsMin{0.0f}, boundsMax{0.0f};
   std::string                sourcePath;
   size_t                     blockCount = 0;

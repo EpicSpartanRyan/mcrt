@@ -111,7 +111,12 @@ int runHeadless(const HeadlessOptions& o) {
     }
     std::printf("[headless] %s (conversión+carga %.2f s)\n", msg.c_str(),
                 std::chrono::duration<float>(clock::now() - t0).count());
-    tracer.setScene(scene);
+    if (!tracer.setScene(scene, err)) {
+      std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+      tracer.destroy();
+      ctx.destroy();
+      return 1;
+    }
     if (!o.hdri.empty()) {
       settings.useHdri = true;
       settings.hdri = o.hdri;
