@@ -5,7 +5,9 @@ zones (`.zip`), converts them to GLB with [mcschemora](https://pypi.org/project/
 renders them with **progressive path tracing** using Vulkan ray queries. On RTX GPUs this runs on
 the RT cores, with optional **DLSS Ray Reconstruction** and **OptiX denoising**.
 
-C++20 · CMake · Vulkan 1.3 · GLFW · Dear ImGui · tinygltf · GLM
+C++20 · CMake · Vulkan 1.3 · GLFW · Dear ImGui · tinygltf · GLM · [MIT license](LICENSE)
+
+> Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
 
 | | |
 |---|---|
@@ -199,15 +201,19 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 - The scene is a single flattened BLAS.
 - OptiX waits for the Vulkan queue to go idle before each denoise; external semaphores would remove that wait.
 - **Behind a TLS-intercepting proxy**, mcschemora can't download its data (it only trusts public CAs). A developer workaround exists: `tools/prefetch_mcschemora_cache.py` (needs Python + `pip install mcschemora`) fills the cache, then convert in offline mode (a checkbox in the UI).
-- The binary package doesn't yet include the license notices of mcschemora's Rust crate dependencies (MIT/Apache); generating them with `cargo about` is pending.
 </details>
 
 <details>
 <summary><b>Licenses</b></summary>
 
-mcrt code: MIT. Dependencies:
-- mcschemora: MIT; its block-model data is MPL-2.0.
-- GLFW: zlib. Dear ImGui, tinygltf, GLM and miniz: MIT.
-- Release packages include these notices in `licenses/`.
-- The DLSS SDK and OptiX are under NVIDIA licenses. They are not included and are downloaded by `tools/fetch_sdks.*`.
+mcrt's own code is under the [MIT license](LICENSE). Release packages also contain third-party components that keep their own terms. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists them, and the full texts ship in the package's `licenses/` folder:
+
+- **C/C++ libraries** in `mcrt.exe`: GLFW (zlib), Dear ImGui, tinygltf, stb, nlohmann/json, GLM, miniz (MIT).
+- **mcschemora.exe:** mcschemora itself is MIT. It embeds data under other terms: block geometry (MPL-2.0), Mojang/PrismarineJS entity geometry, and Minecraft Wiki sprites. CMake rebuilds mcschemora's own notice set into `licenses/mcschemora/`, exactly as its official distribution ships it.
+- **Rust crates compiled into mcschemora.exe:** listed in `third_party/licenses/mcschemora-rust-crates.txt`, all MIT, ISC, Unicode, Apache-2.0, CDLA-Permissive-2.0 or BSD-3. After changing `MCRT_MCSCHEMORA_TAG`, regenerate the list with `tools/update_rust_licenses.ps1` (or `.sh`), which uses `cargo-about`.
+- **NVIDIA:**
+  - The DLSS SDK (static library and `nvngx_dlssd.dll`) and the OptiX headers are under NVIDIA's licenses. They aren't in the repo and aren't covered by MIT.
+  - The DLSS SDK license requires attributing its use in the app's *About* box, which is in the panel.
+  - Using NVIDIA logos in marketing needs NVIDIA's approval.
+- **Minecraft assets** aren't redistributed; mcschemora downloads them on first use.
 </details>

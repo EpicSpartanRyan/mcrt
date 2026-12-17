@@ -221,6 +221,17 @@ bool loadGlbScene(const std::string& path, SceneData& out, std::string& error) {
     return false;
   }
 
+  // Centrar la escena en el origen (desplazamiento entero: los bloques siguen alineados a la
+  // rejilla). Los mundos conservan sus coordenadas reales, que pueden ser de miles de bloques,
+  // y la precisión de float32 es relativa a la magnitud de la posición.
+  glm::vec3 shift = glm::floor((out.boundsMin + out.boundsMax) * 0.5f);
+  shift.y = 0.0f;
+  if (glm::any(glm::notEqual(shift, glm::vec3(0.0f)))) {
+    for (auto& v : out.vertices) v.pos -= shift;
+    out.boundsMin -= shift;
+    out.boundsMax -= shift;
+  }
+
   // Opacos primero: el BLAS usa dos geometrías (opaca sin any-hit, y alpha-test)
   out.opaqueTriCount = uint32_t(opaqueTris.size());
   for (auto* list : {&opaqueTris, &otherTris})

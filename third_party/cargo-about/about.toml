@@ -1,0 +1,10 @@
+# Configuración de cargo-about para listar las licencias de los crates Rust compilados en
+# mcschemora.exe. Regenerar con tools/update_rust_licenses.sh (o .ps1) al cambiar de versión.
+accepted = [
+  "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "MPL-2.0", "CC0-1.0", "BSL-1.0", "0BSD",
+  "Unlicense", "CDLA-Permissive-2.0",
+]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = false
+ignore-dev-dependencies = true

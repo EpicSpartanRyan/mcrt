@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <filesystem>
 
+#ifndef MCRT_VERSION
+#define MCRT_VERSION "dev"
+#endif
+
 namespace mcrt {
 
 namespace {
@@ -187,6 +191,26 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     if (st.converting) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
     ImGui::Checkbox("mcschemora --offline", &s.offlineConversion);
+  }
+  // --- Acerca de (atribuciones exigidas por las licencias) ---------------------------------
+  if (ImGui::CollapsingHeader("Acerca de")) {
+    ImGui::Text("mcrt %s", MCRT_VERSION);
+    ImGui::TextDisabled("https://github.com/EpicSpartanRyan/mcrt");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted("Código de mcrt bajo licencia MIT. Los componentes de terceros conservan sus "
+                           "propias licencias: ver THIRD_PARTY_NOTICES.md y la carpeta licenses/ junto al programa.");
+    ImGui::Separator();
+    if (st.dlssCompiled)
+      ImGui::TextUnformatted("Este programa usa NVIDIA DLSS (DLSS SDK, Ray Reconstruction).");
+    if (st.optixCompiled)
+      ImGui::TextUnformatted("Este programa usa NVIDIA OptiX para el denoiser.");
+    if (st.dlssCompiled || st.optixCompiled)
+      ImGui::TextDisabled("NVIDIA, DLSS, OptiX y RTX son marcas de NVIDIA Corporation.");
+    ImGui::TextUnformatted("Conversión de schematics: mcschemora (MIT), con datos de terceros bajo sus propios términos.");
+    ImGui::Separator();
+    ImGui::TextUnformatted("NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.");
+    ImGui::TextDisabled("Las texturas de Minecraft no se incluyen: se descargan al convertir y se guardan en caché local.");
+    ImGui::PopTextWrapPos();
   }
   ImGui::End();
 

@@ -150,6 +150,11 @@ endif()
 
 # --- mcschemora: CLI nativo (Rust) -------------------------------------------
 set(MCSCHEMORA_NAME mcschemora${CMAKE_EXECUTABLE_SUFFIX})
+# El código fuente se descarga siempre: además de compilarlo, de él salen los avisos de licencia
+# de los datos que mcschemora embebe (ver cmake/McschemoraNotices.cmake).
+FetchContent_Declare(mcschemora GIT_REPOSITORY https://github.com/tiltedlabs-ai/mcschemora.git
+                     GIT_TAG ${MCRT_MCSCHEMORA_TAG} GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(mcschemora)   # sin CMakeLists: solo descarga el código
 if(MCRT_MCSCHEMORA_EXE)
   set(MCSCHEMORA_BIN ${MCRT_MCSCHEMORA_EXE})
   add_custom_target(mcschemora_cli)
@@ -159,9 +164,6 @@ else()
     message(FATAL_ERROR "No encuentro 'cargo' (Rust). Instálalo con 'winget install Rustlang.Rustup' "
                         "(o ejecuta la tarea Initial setup), o pasa un mcschemora ya compilado con -DMCRT_MCSCHEMORA_EXE=...")
   endif()
-  FetchContent_Declare(mcschemora GIT_REPOSITORY https://github.com/tiltedlabs-ai/mcschemora.git
-                       GIT_TAG ${MCRT_MCSCHEMORA_TAG} GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(mcschemora)   # sin CMakeLists: solo descarga el código
   set(CARGO_TARGET_DIR ${CMAKE_BINARY_DIR}/cargo)
   set(MCSCHEMORA_BIN ${CARGO_TARGET_DIR}/release/${MCSCHEMORA_NAME})
   set(CARGO_ENV)
@@ -198,28 +200,45 @@ install(PROGRAMS ${MCSCHEMORA_BIN} DESTINATION .)
 install(DIRECTORY ${SHADER_OUT_DIR}/ DESTINATION shaders FILES_MATCHING PATTERN "*.spv")
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/presets/ DESTINATION presets)
 install(FILES ${CMAKE_SOURCE_DIR}/samples/demo_house.schem ${CMAKE_SOURCE_DIR}/samples/demo_world.zip DESTINATION samples)
-install(FILES ${CMAKE_SOURCE_DIR}/README.md DESTINATION .)
+install(FILES ${CMAKE_SOURCE_DIR}/README.md ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
+        DESTINATION .)
 if(MCRT_WITH_DLSS AND DLSSD_RUNTIME)
   install(FILES ${DLSSD_RUNTIME} DESTINATION .)
 endif()
-# Licencias de lo que se distribuye dentro del paquete
+
+# --- Licencias de terceros (carpeta licenses/ del paquete) ------------------------------
+# Lo que va dentro de mcrt.exe o junto a él; resumen en THIRD_PARTY_NOTICES.md.
+set(MCRT_LICENSES_DIR ${CMAKE_BINARY_DIR}/licenses)
+include(cmake/McschemoraNotices.cmake)
+mcrt_generate_mcschemora_notices("${mcschemora_SOURCE_DIR}" "${MCRT_LICENSES_DIR}/mcschemora")
+install(DIRECTORY ${MCRT_LICENSES_DIR}/mcschemora DESTINATION licenses)
+# Crates Rust de mcschemora: archivo generado con cargo-about y versionado en el repo
+set(RUST_CRATES_LICENSES ${CMAKE_SOURCE_DIR}/third_party/licenses/mcschemora-rust-crates.txt)
+file(STRINGS ${RUST_CRATES_LICENSES} _rust_licenses_header LIMIT_COUNT 1)
+if(NOT _rust_licenses_header MATCHES "^mcschemora ${MCRT_MCSCHEMORA_TAG}:")
+  message(WARNING "third_party/licenses/mcschemora-rust-crates.txt no corresponde a mcschemora ${MCRT_MCSCHEMORA_TAG}. "
+                  "Regenéralo con tools/update_rust_licenses.ps1 (o .sh) antes de publicar paquetes.")
+endif()
 macro(mcrt_install_license file name)
   if(EXISTS "${file}")
     install(FILES "${file}" DESTINATION licenses RENAME "${name}")
+  else()
+    message(WARNING "Falta el archivo de licencia ${file} (${name})")
   endif()
 endmacro()
-mcrt_install_license("${CMAKE_SOURCE_DIR}/LICENSE" "mcrt.txt")
-if(NOT MCRT_MCSCHEMORA_EXE)
-  mcrt_install_license("${mcschemora_SOURCE_DIR}/LICENSE" "mcschemora-MIT.txt")
-  mcrt_install_license("${mcschemora_SOURCE_DIR}/data/block-models/LICENSE" "mcschemora-block-models-MPL-2.0.txt")
-endif()
+mcrt_install_license("${RUST_CRATES_LICENSES}" "mcschemora-rust-crates.txt")
 mcrt_install_license("${glfw_SOURCE_DIR}/LICENSE.md" "glfw-zlib.txt")
 mcrt_install_license("${imgui_SOURCE_DIR}/LICENSE.txt" "dear-imgui-MIT.txt")
 mcrt_install_license("${tinygltf_SOURCE_DIR}/LICENSE" "tinygltf-MIT.txt")
+mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/stb.txt" "stb.txt")
+mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt" "nlohmann-json.txt")
 mcrt_install_license("${glm_SOURCE_DIR}/copying.txt" "glm-MIT.txt")
 mcrt_install_license("${miniz_SOURCE_DIR}/LICENSE" "miniz-MIT.txt")
 if(MCRT_WITH_DLSS)
   mcrt_install_license("${MCRT_DLSS_SDK_DIR}/LICENSE.txt" "nvidia-dlss-sdk.txt")
+endif()
+if(MCRT_WITH_OPTIX)
+  mcrt_install_license("${MCRT_OPTIX_DIR}/LICENSE.txt" "nvidia-optix.txt")
 endif()
 
 set(CPACK_PACKAGE_NAME "mcrt")
@@ -228,6 +247,7 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Real-time path tracing for Minecraft sche
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "mcrt")
 set(MCRT_PACKAGE_VERSION "${PROJECT_VERSION}" CACHE STRING "Versión de los paquetes (el workflow la toma del tag)")
 set(CPACK_PACKAGE_VERSION "${MCRT_PACKAGE_VERSION}")
+target_compile_definitions(mcrt PRIVATE MCRT_VERSION="${MCRT_PACKAGE_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME "mcrt-${MCRT_PACKAGE_VERSION}-${CMAKE_SYSTEM_NAME}-x64")
 set(CPACK_PACKAGE_EXECUTABLES "mcrt" "mcrt")
 set(CPACK_CREATE_DESKTOP_LINKS "mcrt")
