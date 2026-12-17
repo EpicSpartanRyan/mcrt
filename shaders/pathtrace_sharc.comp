@@ -1,0 +1,7 @@
+#version 460
+// Render con consulta de la caché de radiancia SHaRC
+#extension GL_GOOGLE_include_directive : require
+#define SHARC_QUERY 1
+#include "pathtrace.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() { renderMain(); }

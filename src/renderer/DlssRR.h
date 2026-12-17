@@ -23,8 +23,11 @@ public:
   bool available() const { return available_; }
   const std::string& status() const { return status_; }
 
-  // (Re)crea la feature si cambian los tamaños. Devuelve false (y actualiza status) si falla.
-  bool ensureFeature(VkExtent2D renderSize, VkExtent2D outputSize);
+  // Modelo de RR (hint de preset de NGX): 0 = el que elija el driver (en SDK 310.9.16+ es
+  // el F, "RR2" = DLSS 4.5 Ray Reconstruction), 6 = F, 5 = E (transformer 1), 4 = D.
+  static const char* presetName(int preset);
+  // (Re)crea la feature si cambian los tamaños o el modelo. false (y status) si falla.
+  bool ensureFeature(VkExtent2D renderSize, VkExtent2D outputSize, int preset);
   bool evaluate(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& view, const glm::mat4& proj,
                 glm::vec2 jitterPixels, bool reset, float frameMs);
 
@@ -35,6 +38,7 @@ private:
   void*          params_ = nullptr;   // NVSDK_NGX_Parameter*
   void*          handle_ = nullptr;   // NVSDK_NGX_Handle*
   VkExtent2D     featRender_{}, featOutput_{};
+  int            featPreset_ = -1;
   bool           ngxInitialized_ = false;
 };
 

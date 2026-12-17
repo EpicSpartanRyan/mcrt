@@ -65,6 +65,7 @@ public:
   bool                             isNvidia = false;
   bool                             externalMemoryEnabled = false;
   bool                             dlssExtensionsEnabled = false;
+  bool                             sharcFeatures = false;   // int64 atomics + float16 (SHaRC)
   std::vector<std::string>         enabledDeviceExtensions;
 };
 

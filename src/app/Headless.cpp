@@ -75,6 +75,7 @@ int runHeadless(const HeadlessOptions& o) {
       ctx.destroy();
       return 1;
     }
+    std::printf("[headless] SHaRC: %s\n", tracer.sharcStatus().c_str());
     if (o.optix) {
       optix.init(ctx);
       std::printf("[optix] %s\n", optix.status().c_str());

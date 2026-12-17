@@ -154,6 +154,8 @@ int App::run(const AppOptions& opts) {
     stats_.exportProgress = export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f;
     stats_.hdriNames = hdriNames_;
     stats_.hdriLoaded = loadedHdri_;
+    stats_.sharcAvailable = tracer_.sharcAvailable();
+    stats_.sharcStatus = tracer_.sharcStatus();
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_, worldDialog_);
     drawAiButtonAndPanel();
@@ -562,7 +564,7 @@ void App::renderFrame() {
     needReset_ = true;
   }
 
-  bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os);
+  bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os, settings_.dlssPreset);
   bool optixActive = !dlssActive && settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
                      optix_.ensureSize(rs);
   stats_.dlssActive = dlssActive;
@@ -570,6 +572,7 @@ void App::renderFrame() {
 
   uint64_t h = settings_.renderHash();
   if (h != lastHash_ || !(camera_ == lastCamera_)) needReset_ = true;
+  if (h != lastHash_) tracer_.resetSharc();  // luz o materiales distintos: la caché ya no vale
   bool dlssReset = needReset_ && (dlssActive != dlssWasActive_ || h != lastHash_);
   if (needReset_) {
     view_.accumulated = 0;

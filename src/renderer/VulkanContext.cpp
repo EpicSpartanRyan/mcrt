@@ -263,6 +263,18 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
     }
     f12.scalarBlockLayout = q12.scalarBlockLayout;
     f12.timelineSemaphore = q12.timelineSemaphore;
+    // Opcionales para la caché de radiancia SHaRC (atomics de 64 bits y float16 en buffers)
+    VkPhysicalDeviceVulkan11Features q11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+    VkPhysicalDeviceFeatures2 q2b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    q2b.pNext = &q11;
+    vkGetPhysicalDeviceFeatures2(physical, &q2b);
+    sharcFeatures = q12.shaderBufferInt64Atomics && q12.shaderFloat16 && q11.storageBuffer16BitAccess &&
+                    q2.features.shaderInt64;
+    if (sharcFeatures) {
+      f12.shaderBufferInt64Atomics = VK_TRUE;
+      f12.shaderFloat16 = VK_TRUE;
+      f11.storageBuffer16BitAccess = VK_TRUE;
+    }
     f2.features.shaderInt64 = q2.features.shaderInt64;
     f2.features.shaderStorageImageWriteWithoutFormat = q2.features.shaderStorageImageWriteWithoutFormat;
   }

@@ -1,5 +1,7 @@
 #include "renderer/PathTracer.h"
 
+#include "convert/Process.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -97,9 +99,43 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   tracePipe_ = createComputePipeline(shaderDir + "/pathtrace.comp.spv", tracePipeLayout_);
   postPipe_ = createComputePipeline(shaderDir + "/post.comp.spv", postPipeLayout_);
   packPipe_ = createComputePipeline(shaderDir + "/optix_pack.comp.spv", packPipeLayout_);
-  if (!tracePipe_ || !postPipe_ || !packPipe_) {
+  restirPipes_[0] = createComputePipeline(shaderDir + "/restir_initial.comp.spv", tracePipeLayout_);
+  restirPipes_[1] = createComputePipeline(shaderDir + "/restir_temporal.comp.spv", tracePipeLayout_);
+  restirPipes_[2] = createComputePipeline(shaderDir + "/restir_spatial.comp.spv", tracePipeLayout_);
+  if (!tracePipe_ || !postPipe_ || !packPipe_ || !restirPipes_[0] || !restirPipes_[1] || !restirPipes_[2]) {
     error = "No se encontraron los shaders SPIR-V en " + shaderDir + " (¿se compiló el target mcrt_shaders?)";
     return false;
+  }
+
+  // SHaRC: solo si se compiló (existen sus SPIR-V) y la GPU tiene atomics de 64 bits y float16
+  {
+    std::error_code ec;
+    bool built = std::filesystem::exists(u8path(shaderDir + "/sharc_update.comp.spv"), ec);
+    if (!built) {
+      sharcStatus_ = "no incluida en esta compilación (MCRT_WITH_SHARC=OFF)";
+    } else if (!ctx.sharcFeatures) {
+      sharcStatus_ = "la GPU no soporta atomics de 64 bits / float16 en buffers";
+    } else {
+      sharcPipe_ = createComputePipeline(shaderDir + "/pathtrace_sharc.comp.spv", tracePipeLayout_);
+      sharcUpdatePipe_ = createComputePipeline(shaderDir + "/sharc_update.comp.spv", tracePipeLayout_);
+      sharcResolvePipe_ = createComputePipeline(shaderDir + "/sharc_resolve.comp.spv", tracePipeLayout_);
+      if (!sharcPipe_ || !sharcUpdatePipe_ || !sharcResolvePipe_) {
+        for (VkPipeline* pp : {&sharcPipe_, &sharcUpdatePipe_, &sharcResolvePipe_}) {
+          if (*pp) vkDestroyPipeline(dev, *pp, nullptr);
+          *pp = VK_NULL_HANDLE;
+        }
+        sharcStatus_ = "no se pudieron crear sus pipelines";
+      } else {
+        // 2^22 vóxeles x 40 bytes = 160 MiB (valor base que recomienda NVIDIA)
+        sharcCapacity_ = 1u << 22;
+        const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        sharcHash_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 8, u, MemoryUsage::GpuOnly);
+        sharcAccum_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 16, u, MemoryUsage::GpuOnly);
+        sharcResolved_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 16, u, MemoryUsage::GpuOnly);
+        sharcNeedsClear_ = true;
+        sharcStatus_ = "disponible (" + std::to_string(sharcCapacity_ >> 20) + " M vóxeles, 160 MiB)";
+      }
+    }
   }
 
   const uint32_t maxTargets = 8;
@@ -151,7 +187,10 @@ void PathTracer::destroy() {
   vkDestroySampler(dev, nearestSampler_, nullptr);
   vkDestroySampler(dev, linearSampler_, nullptr);
   vkDestroyDescriptorPool(dev, pool_, nullptr);
-  for (auto p : {tracePipe_, postPipe_, packPipe_}) vkDestroyPipeline(dev, p, nullptr);
+  for (auto p : {tracePipe_, postPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
+                 sharcUpdatePipe_, sharcResolvePipe_})
+    if (p) vkDestroyPipeline(dev, p, nullptr);
+  for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) destroyBuffer(*ctx_, *b);
   for (auto l : {tracePipeLayout_, postPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
   for (auto l : {traceLayout_, postLayout_, packLayout_}) vkDestroyDescriptorSetLayout(dev, l, nullptr);
   ctx_ = nullptr;
@@ -167,6 +206,7 @@ void PathTracer::clearScene() {
   textures_.clear();
   sceneLoaded_ = false;
   ++sceneVersion_;
+  sharcNeedsClear_ = true;
 }
 
 void PathTracer::destroyEnvironment() {
@@ -221,6 +261,7 @@ void PathTracer::setEnvironment(const EnvironmentData* env) {
     envDist_ = {1.0f, 1.0f};
   }
   ++sceneVersion_;  // reescribe descriptores y reinicia la acumulación
+  sharcNeedsClear_ = true;
 }
 
 void PathTracer::setScene(const SceneData& s) {
@@ -254,6 +295,7 @@ void PathTracer::setScene(const SceneData& s) {
   sceneCopyLite_.indices.resize(s.indices.size());  // solo para contar triángulos (sin datos útiles)
   sceneLoaded_ = true;
   ++sceneVersion_;
+  sharcNeedsClear_ = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +317,16 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os) {
   t.ldr = createImage2D(*ctx_, os.width, os.height, VK_FORMAT_R8G8B8A8_UNORM,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
   t.uniforms = createBuffer(*ctx_, sizeof(gpu::FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, MemoryUsage::CpuToGpu);
+  {
+    // ReSTIR: 32 bytes por píxel y buffer (Reservoir / GSurface en pathtrace.glsl)
+    const VkDeviceSize n = VkDeviceSize(rs.width) * rs.height * 32;
+    const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    for (Buffer* b : {&t.resInit, &t.resTemporal, &t.resFinal[0], &t.resFinal[1], &t.gsurf[0], &t.gsurf[1]})
+      *b = createBuffer(*ctx_, n, u, MemoryUsage::GpuOnly);
+    t.restirParity = 0;
+    t.restirHistory = false;
+    t.hasPrevCam = false;
+  }
 
   VkCommandBuffer cmd = ctx_->beginOneTime();
   for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr}) {
@@ -324,6 +376,8 @@ void PathTracer::destroyTarget(RenderTarget& t) {
   for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr})
     destroyImage(*ctx_, *img);
   destroyBuffer(*ctx_, t.uniforms);
+  for (Buffer* b : {&t.resInit, &t.resTemporal, &t.resFinal[0], &t.resFinal[1], &t.gsurf[0], &t.gsurf[1]})
+    destroyBuffer(*ctx_, *b);
   t = RenderTarget{};
 }
 
@@ -373,7 +427,25 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   if (t.sceneVersion != sceneVersion_) {
     writeTraceDescriptors(t);
     t.accumulated = 0;
+    t.restirHistory = false;  // los índices de luces del frame anterior ya no valen
   }
+  auto addr = [](const Buffer& b) { return glm::uvec2(uint32_t(b.address), uint32_t(b.address >> 32)); };
+  auto pack = [](glm::uvec2 a, glm::uvec2 b) { return glm::uvec4(a.x, a.y, b.x, b.y); };
+
+  const bool useSharc = (fu.flags & FLAG_SHARC) && sharcAvailable();
+  if (!useSharc) fu.flags &= ~FLAG_SHARC;
+  const bool useRestir = (fu.flags & FLAG_RESTIR) && (fu.flags & FLAG_EMISSIVES) && lightCount_ > 0;
+  if (!useRestir) fu.flags &= ~FLAG_RESTIR;
+  if (useRestir && t.restirHistory) fu.flags |= FLAG_RESTIR_HISTORY;
+  const uint32_t cur = t.restirParity, prev = cur ^ 1u;
+  fu.restirAddr0 = pack(addr(t.resInit), addr(t.resTemporal));
+  fu.restirAddr1 = pack(addr(t.resFinal[cur]), addr(t.resFinal[prev]));
+  fu.restirAddr2 = pack(addr(t.gsurf[cur]), addr(t.gsurf[prev]));
+  if (sharcAvailable()) {
+    fu.sharcAddr0 = pack(addr(sharcHash_), addr(sharcAccum_));
+    fu.sharcAddr1 = glm::uvec4(addr(sharcResolved_), sharcCapacity_, 0u);
+  }
+  fu.prevCamPos = glm::vec4(t.hasPrevCam ? t.prevCamPos : glm::vec3(fu.camPos), 0.0f);
   fu.renderSize = {t.renderSize.width, t.renderSize.height};
   fu.frameIndex = t.frameIndex;
   fu.accumulated = (fu.flags & FLAG_ACCUMULATE) ? t.accumulated : 0;
@@ -383,11 +455,42 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
 
   memoryBarrier(cmd);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
-  vkCmdDispatch(cmd, (t.renderSize.width + 7) / 8, (t.renderSize.height + 7) / 8, 1);
+  const uint32_t gx = (t.renderSize.width + 7) / 8, gy = (t.renderSize.height + 7) / 8;
+
+  if (useSharc) {
+    if (sharcNeedsClear_) {  // la spec de SHaRC exige buffers a cero al empezar
+      for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) vkCmdFillBuffer(cmd, b->buffer, 0, VK_WHOLE_SIZE, 0);
+      memoryBarrier(cmd);
+      sharcNeedsClear_ = false;
+    }
+    // 1) caminos dispersos (1 de cada 5x5 píxeles) rellenan la caché; 2) se combina con frames previos
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharcUpdatePipe_);
+    vkCmdDispatch(cmd, ((t.renderSize.width + 4) / 5 + 7) / 8, ((t.renderSize.height + 4) / 5 + 7) / 8, 1);
+    memoryBarrier(cmd);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharcResolvePipe_);
+    vkCmdDispatch(cmd, (sharcCapacity_ + 255) / 256, 1, 1);
+    memoryBarrier(cmd);
+  }
+  if (useRestir) {  // ReSTIR DI: candidatos -> reuso temporal -> reuso espacial
+    for (VkPipeline p : restirPipes_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+      vkCmdDispatch(cmd, gx, gy, 1);
+      memoryBarrier(cmd);
+    }
+  }
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, useSharc ? sharcPipe_ : tracePipe_);
+  vkCmdDispatch(cmd, gx, gy, 1);
   memoryBarrier(cmd);
 
+  if (useRestir) {
+    t.restirParity ^= 1u;  // los reservorios finales de este frame son la historia del siguiente
+    t.restirHistory = true;
+  } else {
+    t.restirHistory = false;
+  }
+  t.prevCamPos = glm::vec3(fu.camPos);
+  t.hasPrevCam = true;
   ++t.frameIndex;
   if (fu.flags & FLAG_ACCUMULATE) t.accumulated += std::max(1u, fu.samplesPerFrame);
   else t.accumulated = std::max(1u, fu.samplesPerFrame);

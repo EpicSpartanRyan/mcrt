@@ -30,6 +30,15 @@ FetchContent_Declare(miniz GIT_REPOSITORY https://github.com/richgel999/miniz.gi
 FetchContent_Declare(httplib GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git GIT_TAG v0.71.0 GIT_SHALLOW TRUE
                      SOURCE_SUBDIR _sin_cmake)
 
+# SHaRC 1.6.5.0 (NVIDIA RTX Global Illumination SDK, licencia NVIDIA RTX SDKs): cabeceras de shader
+# de la caché de radiancia. Solo se compilan dentro de los SPIR-V; no se guardan en el repo.
+option(MCRT_WITH_SHARC "Descargar SHaRC y compilar la caché de radiancia" ON)
+if(MCRT_WITH_SHARC)
+  FetchContent_Declare(sharc GIT_REPOSITORY https://github.com/NVIDIA-RTX/SHARC.git GIT_TAG v1.6.5.0 GIT_SHALLOW TRUE
+                       SOURCE_SUBDIR _sin_cmake)
+  FetchContent_MakeAvailable(sharc)
+endif()
+
 # tinygltf 2.9.6: GLB + stb_image + stb_image_write + nlohmann/json
 FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.git GIT_TAG v2.9.6 GIT_SHALLOW TRUE)
 

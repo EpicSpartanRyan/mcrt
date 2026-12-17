@@ -1,0 +1,18 @@
+#version 460
+// SHaRC, actualización: un camino por bloque de 5x5 píxeles (posición aleatoria en cada frame)
+// rellena la caché con la luz de cada vértice y la propaga hacia atrás.
+#extension GL_GOOGLE_include_directive : require
+#define SHARC_UPDATE 1
+#include "pathtrace.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+  uvec2 block = gl_GlobalInvocationID.xy;
+  if (block.x * 5u >= fu.renderSize.x || block.y * 5u >= fu.renderSize.y) return;
+  uint seed = initRNG(block, fu.frameIndex * 13u + 4242u);
+  uvec2 pix = min(block * 5u + uvec2(rnd2(seed) * 5.0), fu.renderSize - 1u);
+  vec3 ro, rd;
+  cameraRay(pix, 63u, ro, rd);
+  Guides g;
+  g.written = true;
+  tracePath(ro, rd, seed, g, RES_INVALID);
+}

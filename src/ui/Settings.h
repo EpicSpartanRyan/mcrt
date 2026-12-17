@@ -45,8 +45,18 @@ struct RenderSettings {
   float emissiveScale = 1.0f;
   bool  waterReflective = true;
 
+  // --- Iluminación avanzada ---
+  bool  sharc = true;             // caché de radiancia SHaRC (luz indirecta con rebotes "infinitos")
+  float sharcSceneScale = 20.0f;  // 1/tamaño de vóxel: a 30 bloques de la cámara, vóxel ~ 0.8 bloques
+  int   sharcAccumFrames = 32;    // ventana de acumulación temporal de la caché
+  bool  restir = true;            // ReSTIR DI para luces emisivas
+  int   restirCandidates = 16;    // candidatos iniciales por píxel
+  int   restirSpatial = 4;        // vecinos del reuso espacial (0 = sin reuso espacial)
+  bool  restirTemporal = true;    // reuso temporal (frame anterior)
+
   // --- Denoisers ---
   bool  dlssRR = false;
+  int   dlssPreset = 6;           // modelo de RR: 6 = F (DLSS 4.5), 5 = E, 4 = D, 0 = el del driver
   bool  optixDenoiser = false;
   int   optixEveryNFrames = 4;
 

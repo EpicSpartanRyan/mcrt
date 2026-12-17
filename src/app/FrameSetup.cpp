@@ -56,7 +56,11 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
              (s.waterReflective ? FLAG_WATER_REFL : 0u) | (s.fogEnabled ? FLAG_FOG : 0u) |
              (in.accumulate ? FLAG_ACCUMULATE : 0u) | (in.useJitter ? FLAG_JITTER : 0u) |
              (hdri ? FLAG_ENV_HDRI : 0u) | (hdri && s.hdriVisible ? FLAG_ENV_VISIBLE : 0u) |
-             (hdri && s.hdriKeepSun ? FLAG_ENV_SUN : 0u);
+             (hdri && s.hdriKeepSun ? FLAG_ENV_SUN : 0u) | (s.sharc ? FLAG_SHARC : 0u) |
+             (s.restir ? FLAG_RESTIR : 0u);
+  // SHaRC: la escala de radiancia cuantiza la suma atómica en u32 (1e3 = resolución 0.001 por muestra)
+  fu.sharcParams = glm::vec4(s.sharcSceneScale, 1000.0f, float(s.sharcAccumFrames), 64.0f);
+  fu.restirParams = glm::uvec4(uint32_t(s.restirCandidates), uint32_t(s.restirSpatial), s.restirTemporal ? 20u : 0u, 16u);
   return fu;
 }
 

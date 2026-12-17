@@ -21,6 +21,12 @@ struct RenderTarget {
   Image optixOut;    // tamaño de render (OptiX denoiser)
   Image ldr;         // RGBA8 final, tamaño de salida
   Buffer uniforms;   // FrameUniforms (host visible)
+  // ReSTIR DI: reservorios (inicial, temporal, final x2) y superficie primaria (x2), ping-pong por frame
+  Buffer resInit, resTemporal, resFinal[2], gsurf[2];
+  uint32_t  restirParity = 0;
+  bool      restirHistory = false;
+  glm::vec3 prevCamPos{0.0f};
+  bool      hasPrevCam = false;
   VkDescriptorSet traceSet = VK_NULL_HANDLE;
   VkDescriptorSet postSets[3] = {};
   VkDescriptorSet packSet = VK_NULL_HANDLE;
@@ -42,6 +48,10 @@ public:
   bool hasEnvironment() const { return envLoaded_; }
   glm::vec2 environmentDistSize() const { return envDist_; }
   bool hasScene() const { return sceneLoaded_; }
+  // Caché de radiancia SHaRC: compilada (MCRT_WITH_SHARC) y soportada por la GPU
+  bool sharcAvailable() const { return sharcPipe_ != VK_NULL_HANDLE; }
+  const std::string& sharcStatus() const { return sharcStatus_; }
+  void resetSharc() { sharcNeedsClear_ = true; }
   const SceneData& sceneInfo() const { return sceneCopyLite_; }
 
   void createTarget(RenderTarget& t, VkExtent2D renderSize, VkExtent2D outputSize);
@@ -70,6 +80,12 @@ private:
   VkDescriptorSetLayout traceLayout_ = VK_NULL_HANDLE, postLayout_ = VK_NULL_HANDLE, packLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout tracePipeLayout_ = VK_NULL_HANDLE, postPipeLayout_ = VK_NULL_HANDLE, packPipeLayout_ = VK_NULL_HANDLE;
   VkPipeline tracePipe_ = VK_NULL_HANDLE, postPipe_ = VK_NULL_HANDLE, packPipe_ = VK_NULL_HANDLE;
+  VkPipeline restirPipes_[3] = {};   // inicial, temporal, espacial
+  VkPipeline sharcPipe_ = VK_NULL_HANDLE, sharcUpdatePipe_ = VK_NULL_HANDLE, sharcResolvePipe_ = VK_NULL_HANDLE;
+  Buffer sharcHash_, sharcAccum_, sharcResolved_;
+  uint32_t sharcCapacity_ = 0;
+  bool sharcNeedsClear_ = true;
+  std::string sharcStatus_ = "no compilada";
   VkDescriptorPool pool_ = VK_NULL_HANDLE;
   VkSampler nearestSampler_ = VK_NULL_HANDLE, linearSampler_ = VK_NULL_HANDLE;
   VkQueryPool queryPool_ = VK_NULL_HANDLE;

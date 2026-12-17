@@ -19,6 +19,7 @@ namespace mcrt {
 #ifndef MCRT_HAS_DLSS
 // ----------------------------------------------------------------------------- sin SDK
 bool DlssRR::compiledIn() { return false; }
+const char* DlssRR::presetName(int) { return "-"; }
 std::vector<std::string> DlssRR::requiredInstanceExtensions() { return {}; }
 std::vector<std::string> DlssRR::requiredDeviceExtensions(VkInstance, VkPhysicalDevice) { return {}; }
 bool DlssRR::init(VulkanContext& ctx) {
@@ -28,7 +29,7 @@ bool DlssRR::init(VulkanContext& ctx) {
   return false;
 }
 void DlssRR::destroy() {}
-bool DlssRR::ensureFeature(VkExtent2D, VkExtent2D) { return false; }
+bool DlssRR::ensureFeature(VkExtent2D, VkExtent2D, int) { return false; }
 bool DlssRR::evaluate(VkCommandBuffer, RenderTarget&, const glm::mat4&, const glm::mat4&, glm::vec2, bool, float) {
   return false;
 }
@@ -66,6 +67,15 @@ NVSDK_NGX_FeatureDiscoveryInfo discoveryInfo(NVSDK_NGX_FeatureCommonInfo& common
 }  // namespace
 
 bool DlssRR::compiledIn() { return true; }
+
+const char* DlssRR::presetName(int preset) {
+  switch (preset) {
+    case NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F: return "preset F, DLSS 4.5";
+    case NVSDK_NGX_RayReconstruction_Hint_Render_Preset_E: return "preset E, DLSS 4";
+    case NVSDK_NGX_RayReconstruction_Hint_Render_Preset_D: return "preset D, DLSS 4";
+    default: return "modelo por defecto del driver";
+  }
+}
 
 std::vector<std::string> DlssRR::requiredInstanceExtensions() {
   NVSDK_NGX_FeatureCommonInfo common{};
@@ -160,10 +170,10 @@ void DlssRR::destroy() {
   available_ = false;
 }
 
-bool DlssRR::ensureFeature(VkExtent2D rs, VkExtent2D os) {
+bool DlssRR::ensureFeature(VkExtent2D rs, VkExtent2D os, int preset) {
   if (!available_) return false;
   if (handle_ && rs.width == featRender_.width && rs.height == featRender_.height && os.width == featOutput_.width &&
-      os.height == featOutput_.height)
+      os.height == featOutput_.height && preset == featPreset_)
     return true;
   vkDeviceWaitIdle(ctx_->device);
   if (handle_) {
@@ -171,6 +181,14 @@ bool DlssRR::ensureFeature(VkExtent2D rs, VkExtent2D os) {
     handle_ = nullptr;
   }
   auto* params = static_cast<NVSDK_NGX_Parameter*>(params_);
+  // El hint se aplica por modo de calidad: se fija en todos para que valga sea cual sea la escala
+  for (const char* mode : {NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraQuality,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance})
+    NVSDK_NGX_Parameter_SetUI(params, mode, unsigned(preset));
   NVSDK_NGX_DLSSD_Create_Params cp{};
   cp.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
   cp.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;   // rugosidad en normal.w
@@ -193,7 +211,8 @@ bool DlssRR::ensureFeature(VkExtent2D rs, VkExtent2D os) {
   handle_ = h;
   featRender_ = rs;
   featOutput_ = os;
-  status_ = "Activo: " + std::to_string(rs.width) + "x" + std::to_string(rs.height) + " -> " +
+  featPreset_ = preset;
+  status_ = std::string("Activo (") + presetName(preset) + "): " + std::to_string(rs.width) + "x" + std::to_string(rs.height) + " -> " +
             std::to_string(os.width) + "x" + std::to_string(os.height);
   return true;
 }

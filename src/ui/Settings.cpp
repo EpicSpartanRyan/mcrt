@@ -45,6 +45,8 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, fov); h = mix(h, aperture); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
   h = mix(h, useHdri); h = mix(h, hdriRotation); h = mix(h, hdriIntensity); h = mix(h, hdriVisible);
   h = mix(h, hdriKeepSun); h = fnv(h, hdri.data(), hdri.size());
+  h = mix(h, sharc); h = mix(h, sharcSceneScale); h = mix(h, sharcAccumFrames); h = mix(h, restir);
+  h = mix(h, restirCandidates); h = mix(h, restirSpatial); h = mix(h, restirTemporal);
   return h;
 }
 
@@ -61,7 +63,10 @@ static json settingsToJson(const RenderSettings& s) {
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
                      {"reflectiveWater", s.waterReflective}};
-  j["denoise"] = {{"dlssRR", s.dlssRR}, {"optix", s.optixDenoiser}, {"optixEveryNFrames", s.optixEveryNFrames}};
+  j["advanced"] = {{"sharc", s.sharc}, {"sharcSceneScale", s.sharcSceneScale}, {"sharcAccumFrames", s.sharcAccumFrames},
+                   {"restir", s.restir}, {"restirCandidates", s.restirCandidates}, {"restirSpatial", s.restirSpatial},
+                   {"restirTemporal", s.restirTemporal}};
+  j["denoise"] = {{"dlssRR", s.dlssRR}, {"dlssPreset", s.dlssPreset}, {"optix", s.optixDenoiser}, {"optixEveryNFrames", s.optixEveryNFrames}};
   j["camera"] = {{"fov", s.fov}, {"aperture", s.aperture}, {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
   j["post"] = {{"exposure", s.exposure}, {"contrast", s.contrast}, {"saturation", s.saturation},
                {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
@@ -101,9 +106,15 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "renderScale", s.renderScale); get(o, "emissives", s.emissivesEnabled);
       get(o, "emissiveScale", s.emissiveScale); get(o, "reflectiveWater", s.waterReflective);
     }
+    if (j.contains("advanced")) {
+      auto& o = j["advanced"];
+      get(o, "sharc", s.sharc); get(o, "sharcSceneScale", s.sharcSceneScale); get(o, "sharcAccumFrames", s.sharcAccumFrames);
+      get(o, "restir", s.restir); get(o, "restirCandidates", s.restirCandidates); get(o, "restirSpatial", s.restirSpatial);
+      get(o, "restirTemporal", s.restirTemporal);
+    }
     if (j.contains("denoise")) {
       auto& o = j["denoise"];
-      get(o, "dlssRR", s.dlssRR); get(o, "optix", s.optixDenoiser); get(o, "optixEveryNFrames", s.optixEveryNFrames);
+      get(o, "dlssRR", s.dlssRR); get(o, "dlssPreset", s.dlssPreset); get(o, "optix", s.optixDenoiser); get(o, "optixEveryNFrames", s.optixEveryNFrames);
     }
     if (j.contains("camera")) {
       auto& o = j["camera"];
@@ -147,6 +158,11 @@ void clampSettings(RenderSettings& s) {
   s.renderScale = std::clamp(s.renderScale, 0.25f, 2.0f);
   s.emissiveScale = std::clamp(s.emissiveScale, 0.0f, 100.0f);
   s.optixEveryNFrames = std::clamp(s.optixEveryNFrames, 1, 1024);
+  s.sharcSceneScale = std::clamp(s.sharcSceneScale, 5.0f, 500.0f);
+  s.sharcAccumFrames = std::clamp(s.sharcAccumFrames, 1, 1024);
+  s.restirCandidates = std::clamp(s.restirCandidates, 1, 64);
+  s.restirSpatial = std::clamp(s.restirSpatial, 0, 16);
+  if (s.dlssPreset != 0 && (s.dlssPreset < 4 || s.dlssPreset > 6)) s.dlssPreset = 6;
   s.fov = std::clamp(s.fov, 5.0f, 150.0f);
   s.aperture = std::clamp(s.aperture, 0.0f, 10.0f);
   s.focusDistance = std::clamp(s.focusDistance, 0.05f, 5000.0f);
