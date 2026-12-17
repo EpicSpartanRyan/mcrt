@@ -1,0 +1,111 @@
+# Compila mcrt en Windows con DLSS-RR y OptiX, comprueba la conversión nativa (sin GPU),
+# genera el ZIP portable y el instalador NSIS, y en los tags v* publica una Release.
+name: build
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64 (portable + instalador)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: false
+          cache: true
+          stripdown: true
+
+      - name: Rust (stable, para compilar mcschemora)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
+
+      - name: SDKs de NVIDIA (DLSS 310.9.16, OptiX 9.1) y cuda.h
+        shell: pwsh
+        run: |
+          ./tools/fetch_sdks.ps1
+          # cuda.h (solo el header; el driver CUDA se carga en runtime). Rueda oficial de NVIDIA en PyPI.
+          python -m pip download nvidia-cuda-runtime-cu12==12.9.79 --no-deps --only-binary=:all: `
+            --platform manylinux2014_x86_64 -d cuda_wheel
+          python -c "import zipfile,glob,os; z=zipfile.ZipFile(glob.glob('cuda_wheel/*.whl')[0]); os.makedirs('cuda_include',exist_ok=True); [open(os.path.join('cuda_include',os.path.basename(n)),'wb').write(z.read(n)) for n in z.namelist() if n.startswith('nvidia/cuda_runtime/include/') and n.endswith('.h')]"
+          if (-not (Test-Path cuda_include/cuda.h)) { throw "no se extrajo cuda.h" }
+
+      - name: NSIS (instalador)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+
+      - name: Configurar
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_type == 'tag' && github.ref_name || '' }}".TrimStart('v')
+          if (-not $version) { $version = "0.0.0-dev.${{ github.run_number }}" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsver = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+          $gen = switch ([int]$vsver.Split('.')[0]) { 17 { "Visual Studio 17 2022" } 18 { "Visual Studio 18 2026" } default { throw "Visual Studio no soportado: $vsver" } }
+          Write-Host "Generador: $gen  versión del paquete: $version"
+          cmake -S . -B build -G $gen -A x64 -DMCRT_WITH_DLSS=ON -DMCRT_WITH_OPTIX=ON `
+            -DMCRT_CUDA_INCLUDE="$PWD\cuda_include" -DMCRT_PACKAGE_VERSION="$version"
+
+      - name: Compilar
+        run: cmake --build build --config Release --parallel
+
+      - name: Prueba sin GPU (mcschemora nativo + lector de mundos en C++)
+        shell: pwsh
+        run: |
+          build\Release\mcrt.exe --convert house.glb --input samples\demo_house.schem
+          if ($LASTEXITCODE -ne 0) { throw "conversión .schem falló" }
+          build\Release\mcrt.exe --convert world.glb --input samples\demo_world.zip --world-center 0 0 --world-radius 40 --world-y 40 90
+          if ($LASTEXITCODE -ne 0) { throw "conversión del mundo .zip falló" }
+
+      - name: Empaquetar (ZIP portable + instalador)
+        working-directory: build
+        run: cpack -C Release
+
+      - name: Comprobar el ZIP portable
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem build -Filter "mcrt-*-Windows-x64.zip" | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath portable
+          $dir = Get-ChildItem portable -Directory | Select-Object -First 1
+          # Sin dependencias del redistribuible de Visual C++ (CRT estático en mcrt y mcschemora)
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          foreach ($exe in "mcrt.exe", "mcschemora.exe") {
+            $deps = & $dumpbin /dependents (Join-Path $dir.FullName $exe) | Select-String "\.dll" | ForEach-Object { $_.ToString().Trim() }
+            Write-Host "$exe -> $($deps -join ', ')"
+            if ($deps -match "(?i)vcruntime|msvcp|api-ms-win-crt") { throw "$exe depende del runtime de Visual C++" }
+          }
+          # El portable convierte por sí solo
+          & (Join-Path $dir.FullName "mcrt.exe") --convert portable_house.glb --input (Join-Path $dir.FullName "samples\demo_house.schem")
+          if ($LASTEXITCODE -ne 0) { throw "el ZIP portable no convierte" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcrt-windows-x64
+          path: |
+            build/mcrt-*-Windows-x64.zip
+            build/mcrt-*-Windows-x64.exe
+          if-no-files-found: error
+
+      - name: Publicar Release (solo tags v*)
+        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem build -Filter "mcrt-*-Windows-x64.*" | ForEach-Object { $_.FullName }
+          gh release create "${{ github.ref_name }}" $files --title "mcrt ${{ github.ref_name }}" --generate-notes

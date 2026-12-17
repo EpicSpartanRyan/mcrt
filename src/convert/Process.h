@@ -11,7 +11,6 @@ namespace mcrt {
 int runProcess(const std::vector<std::string>& args, std::string& output,
                const std::function<void(const std::string&)>& onLine = {});
 
-std::string defaultPython();   // "python" en Windows, "python3" en otros
 std::string executableDir();   // carpeta del ejecutable actual (UTF-8)
 
 // Ruta desde un std::string UTF-8 (en MSVC, path(std::string) usaría la página de códigos ANSI

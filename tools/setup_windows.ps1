@@ -1,5 +1,6 @@
 ﻿# Configuración inicial en Windows (tarea de VS Code "Initial setup").
-# Instala lo que falte, descarga los SDKs de NVIDIA y deja configurado CMake en build\.
+# Instala lo que falte (CMake, Git, Vulkan SDK, C++ de Visual Studio, Rust y CUDA), descarga
+# los SDKs de NVIDIA y deja configurado CMake en build\. Ya no hace falta Python.
 # Se puede repetir sin problema: lo que ya está instalado se salta.
 #
 #   powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1            # todo
@@ -39,12 +40,6 @@ function Install-Winget($id, [string[]]$extra = @()) {
   Update-SessionEnv
 }
 
-function Test-RealPython {
-  $py = Get-Command python -ErrorAction SilentlyContinue
-  # El "python" de WindowsApps es solo un atajo que abre Microsoft Store.
-  return ($py -and $py.Source -notmatch "WindowsApps")
-}
-
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 # Primer elemento de un array JSON. En Windows PowerShell 5.1, ConvertFrom-Json devuelve el
 # array como un solo objeto (sin enumerar), así que se vuelve a enumerar explícitamente.
@@ -72,14 +67,12 @@ if ($root -match "OneDrive") {
 }
 
 # --- 1. Herramientas básicas -----------------------------------------------------------
-Step "CMake, Git y Python"
+Step "CMake y Git"
 if (Test-Command "cmake") { Ok "CMake: $((cmake --version | Select-Object -First 1))" } else { Install-Winget "Kitware.CMake" }
 if (Test-Command "git") { Ok "Git: $((git --version))" } else { Install-Winget "Git.Git" }
-if (Test-RealPython) { Ok "Python: $((python --version))" } else { Install-Winget "Python.Python.3.12" }
 foreach ($tool in @("cmake", "git")) {
   if (-not (Test-Command $tool)) { throw "No encuentro '$tool' tras instalarlo. Cierra y abre VS Code y repite la tarea." }
 }
-if (-not (Test-RealPython)) { throw "No encuentro Python tras instalarlo. Cierra y abre VS Code y repite la tarea." }
 
 # --- 2. Vulkan SDK ---------------------------------------------------------------------
 Step "Vulkan SDK"
@@ -121,10 +114,26 @@ $generator = switch ($major) {
 }
 Ok "$($vs.displayName) $($vs.installationVersion) -> generador '$generator'"
 
-# --- 4. mcschemora -----------------------------------------------------------------------
-Step "mcschemora (conversión .schem -> GLB)"
-& python -m pip install --upgrade --disable-pip-version-check mcschemora
-if ($LASTEXITCODE -ne 0) { throw "pip install mcschemora falló" }
+# --- 4. Rust (compila mcschemora, el conversor .schem -> GLB, como .exe nativo) -------------
+Step "Rust (para compilar mcschemora)"
+$cargoDir = Join-Path $env:USERPROFILE ".cargo\bin"
+function Add-CargoPath {
+  if (-not (Test-Command "cargo") -and (Test-Path (Join-Path $cargoDir "cargo.exe"))) { $env:Path = "$env:Path;$cargoDir" }
+}
+Add-CargoPath
+if (-not (Test-Command "cargo")) {
+  Install-Winget "Rustlang.Rustup"
+  Add-CargoPath
+}
+if (-not (Test-Command "rustup") -and -not (Test-Command "cargo")) {
+  throw "No encuentro Rust tras instalarlo. Cierra y abre VS Code y repite la tarea (o instala desde https://rustup.rs)."
+}
+if (Test-Command "rustup") {
+  # Idempotente: asegura el toolchain estable (MSVC) que usa CMake para compilar mcschemora
+  & rustup toolchain install stable --profile minimal
+  if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install stable falló" }
+}
+Ok "Rust: $((cargo --version))"
 
 # --- 5. DLSS-RR y OptiX ----------------------------------------------------------------------
 $cmakeOpts = @()
@@ -161,7 +170,7 @@ if ((Test-Path $cache) -and -not (Select-String -Path $cache -SimpleMatch "CMAKE
   Write-Host "    build\ se configuró con otro generador: se borra"
   Remove-Item -Recurse -Force (Join-Path $root "build")
 }
-& cmake -S . -B build -G $generator -A x64 -Wno-dev @cmakeOpts
+& cmake -S . -B build -G $generator -A x64 @cmakeOpts
 if ($LASTEXITCODE -ne 0) { throw "La configuración de CMake falló (revisa el mensaje de arriba)" }
 
 Write-Host "`nListo. Ahora ejecuta la tarea 'Build' (Ctrl+Shift+B) para compilar y abrir mcrt." -ForegroundColor Green

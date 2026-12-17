@@ -186,10 +186,6 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::TextUnformatted(st.convertLog.c_str());
     if (st.converting) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
-    static char py[256] = {};
-    if (py[0] == 0 && !s.pythonExe.empty()) std::snprintf(py, sizeof(py), "%s", s.pythonExe.c_str());
-    if (ImGui::InputText("Python", py, sizeof(py))) s.pythonExe = py;
-    help("Intérprete con mcschemora instalado (pip install mcschemora). Vacío = python/python3 del PATH.");
     ImGui::Checkbox("mcschemora --offline", &s.offlineConversion);
   }
   ImGui::End();

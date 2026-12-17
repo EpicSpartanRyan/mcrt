@@ -3,11 +3,9 @@
 #include "convert/Process.h"
 #include "scene/GltfLoader.h"
 
-#include <json.hpp>
-
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
-#include <functional>
 
 namespace fs = std::filesystem;
 
@@ -18,9 +16,8 @@ Converter::~Converter() {
   if (worker_.joinable()) worker_.join();
 }
 
-void Converter::configure(const std::string& toolsDir, const std::string& python, bool offline) {
-  toolsDir_ = toolsDir;
-  python_ = python.empty() ? defaultPython() : python;
+void Converter::configure(const std::string& exeDir, bool offline) {
+  exeDir_ = exeDir;
   offline_ = offline;
 }
 
@@ -31,7 +28,15 @@ std::string Converter::cacheDir() {
   return pathToUtf8(p);
 }
 
-static std::string cachedGlbName(const std::string& input, const std::string& extra) {
+std::string Converter::mcschemoraPath() const {
+#ifdef _WIN32
+  return pathToUtf8(u8path(exeDir_) / "mcschemora.exe");
+#else
+  return pathToUtf8(u8path(exeDir_) / "mcschemora");
+#endif
+}
+
+static std::string cachedName(const std::string& input, const std::string& extra, const char* ext) {
   std::error_code ec;
   auto t = fs::last_write_time(u8path(input), ec);
   uint64_t h = 1469598103934665603ull;
@@ -40,13 +45,14 @@ static std::string cachedGlbName(const std::string& input, const std::string& ex
   for (char c : key) h = (h ^ uint8_t(c)) * 1099511628211ull;
   char buf[32];
   std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)h);
-  return pathToUtf8(u8path(Converter::cacheDir()) / (pathToUtf8(u8path(input).stem()) + "_" + buf + ".glb"));
+  return pathToUtf8(u8path(Converter::cacheDir()) / (pathToUtf8(u8path(input).stem()) + "_" + buf + ext));
 }
 
-std::string Converter::schematicCommand(const std::string& in, const std::string& out) const {
-  std::string cmd = python_ + " \"" + pathToUtf8(u8path(toolsDir_) / "mcrt_convert.py") + "\" \"" + in + "\" \"" + out + "\"";
-  if (offline_) cmd += " --offline";
-  return cmd;
+std::vector<std::string> Converter::renderCommand(const std::string& in, const std::string& out) const {
+  std::vector<std::string> args = {mcschemoraPath()};
+  if (offline_) args.push_back("--offline");
+  args.insert(args.end(), {"render", in, out, "--force"});
+  return args;
 }
 
 void Converter::appendLog(const std::string& s) {
@@ -66,6 +72,67 @@ std::string Converter::log() const {
 std::string Converter::stage() const {
   std::lock_guard<std::mutex> lk(mutex_);
   return stage_;
+}
+
+bool Converter::runMcschemora(const std::string& in, const std::string& out, std::string& err) {
+  if (!fs::exists(u8path(mcschemoraPath()))) {
+    err = "No encuentro " + mcschemoraPath() + " (debe estar junto a mcrt; se compila con el proyecto)";
+    return false;
+  }
+  auto args = renderCommand(in, out);
+  std::string cmdline;
+  for (auto& a : args) cmdline += (cmdline.empty() ? "" : " ") + (a.find(' ') != std::string::npos ? "\"" + a + "\"" : a);
+  appendLog("$ " + cmdline);
+  // mcschemora avisa una vez por bloque con tinte; se resumen para no inundar el log
+  size_t warnings = 0;
+  std::string output;
+  auto t0 = std::chrono::steady_clock::now();
+  int code = runProcess(args, output, [&](const std::string& l) {
+    if (l.rfind("Warning:", 0) == 0) {
+      if (++warnings <= 5) appendLog(l);
+      return;
+    }
+    appendLog(l);
+  });
+  if (warnings > 5) appendLog("  (+" + std::to_string(warnings - 5) + " avisos más de mcschemora)");
+  if (code != 0 || !fs::exists(u8path(out))) {
+    err = "mcschemora falló (código " + std::to_string(code) + "). Revisa el log de conversión.";
+    if (output.find("UnknownIssuer") != std::string::npos || output.find("certificate") != std::string::npos)
+      err += " Un proxy TLS bloquea la descarga de texturas de Minecraft (ver README).";
+    return false;
+  }
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "GLB listo (%.2f MB) en %.2f s", double(fs::file_size(u8path(out))) / 1e6,
+                std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count());
+  appendLog(buf);
+  return true;
+}
+
+bool Converter::schematicToGlb(const std::string& in, std::string& glb, std::string& err) {
+  glb = cachedName(in, "schem", ".glb");
+  if (fs::exists(u8path(glb))) {
+    appendLog("Usando GLB en caché: " + glb);
+    return true;
+  }
+  setStage("Convirtiendo con mcschemora...");
+  return runMcschemora(in, glb, err);
+}
+
+bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std::string& glb, std::string& err) {
+  std::string extra = "world:" + std::to_string(s.centerX) + "," + std::to_string(s.centerZ) + "," +
+                      std::to_string(s.radius) + "," + std::to_string(s.minY) + "," + std::to_string(s.maxY) + "," +
+                      s.dimension;
+  glb = cachedName(zip, extra, ".glb");
+  if (fs::exists(u8path(glb))) {
+    appendLog("Usando GLB en caché: " + glb);
+    return true;
+  }
+  setStage("Leyendo regiones Anvil...");
+  std::string schem = cachedName(zip, extra, ".schem");
+  size_t blocks = 0;
+  if (!exportWorldZone(zip, s, schem, [this](const std::string& l) { appendLog(l); }, blocks, err)) return false;
+  setStage("Convirtiendo la zona con mcschemora...");
+  return runMcschemora(schem, glb, err);
 }
 
 void Converter::runJob(std::function<bool(std::string&, std::string&)> produceGlb) {
@@ -104,53 +171,11 @@ void Converter::runJob(std::function<bool(std::string&, std::string&)> produceGl
 }
 
 void Converter::startSchematic(const std::string& path) {
-  runJob([this, path](std::string& glb, std::string& err) {
-    glb = cachedGlbName(path, "schem");
-    if (fs::exists(u8path(glb))) {
-      appendLog("Usando GLB en caché: " + glb);
-      return true;
-    }
-    setStage("Convirtiendo con mcschemora...");
-    std::vector<std::string> args = {python_, pathToUtf8(u8path(toolsDir_) / "mcrt_convert.py"), path, glb};
-    if (offline_) args.push_back("--offline");
-    appendLog("$ " + schematicCommand(path, glb));
-    std::string out;
-    int code = runProcess(args, out, [this](const std::string& l) { appendLog(l); });
-    if (code != 0 || !fs::exists(u8path(glb))) {
-      err = "La conversión falló (código " + std::to_string(code) + "). Revisa el log de conversión.";
-      return false;
-    }
-    return true;
-  });
+  runJob([this, path](std::string& glb, std::string& err) { return schematicToGlb(path, glb, err); });
 }
 
 void Converter::startWorld(const std::string& zip, const WorldSelection& s) {
-  runJob([this, zip, s](std::string& glb, std::string& err) {
-    std::string extra = "world:" + std::to_string(s.centerX) + "," + std::to_string(s.centerZ) + "," +
-                        std::to_string(s.radius) + "," + std::to_string(s.minY) + "," + std::to_string(s.maxY) + "," +
-                        s.dimension;
-    glb = cachedGlbName(zip, extra);
-    if (fs::exists(u8path(glb))) {
-      appendLog("Usando GLB en caché: " + glb);
-      return true;
-    }
-    setStage("Leyendo regiones Anvil y convirtiendo...");
-    std::vector<std::string> args = {python_, pathToUtf8(u8path(toolsDir_) / "mcrt_world.py"), "convert", zip, glb,
-                                     "--center", std::to_string(s.centerX), std::to_string(s.centerZ),
-                                     "--radius", std::to_string(s.radius), "--ymin", std::to_string(s.minY),
-                                     "--ymax", std::to_string(s.maxY), "--dimension", s.dimension};
-    if (offline_) args.push_back("--offline");
-    std::string cmdline;
-    for (auto& a : args) cmdline += (cmdline.empty() ? "" : " ") + a;
-    appendLog("$ " + cmdline);
-    std::string out;
-    int code = runProcess(args, out, [this](const std::string& l) { appendLog(l); });
-    if (code != 0 || !fs::exists(u8path(glb))) {
-      err = "La conversión del mundo falló (código " + std::to_string(code) + "). Revisa el log.";
-      return false;
-    }
-    return true;
-  });
+  runJob([this, zip, s](std::string& glb, std::string& err) { return worldToGlb(zip, s, glb, err); });
 }
 
 void Converter::startGlb(const std::string& path) {
@@ -169,34 +194,6 @@ Converter::Result Converter::poll(SceneData& out, std::string& message) {
   pendingScene_.reset();
   pending_ = Result::None;
   return r;
-}
-
-WorldInfo Converter::queryWorld(const std::string& zip) {
-  WorldInfo info;
-  std::string out;
-  int code = runProcess({python_, pathToUtf8(u8path(toolsDir_) / "mcrt_world.py"), "info", zip}, out);
-  auto pos = out.find('{');
-  if (code != 0 || pos == std::string::npos) {
-    info.error = out.empty() ? "mcrt_world.py info falló" : out;
-    return info;
-  }
-  auto j = nlohmann::json::parse(out.substr(pos), nullptr, false);
-  if (j.is_discarded()) {
-    info.error = "Respuesta inválida de mcrt_world.py: " + out;
-    return info;
-  }
-  info.ok = true;
-  info.name = j.value("name", "");
-  info.version = j.value("version", "");
-  info.spawnX = j.value("spawnX", 0);
-  info.spawnY = j.value("spawnY", 64);
-  info.spawnZ = j.value("spawnZ", 0);
-  info.regionCount = j.value("regionCount", 0);
-  info.minRegionX = j.value("minRegionX", 0);
-  info.maxRegionX = j.value("maxRegionX", 0);
-  info.minRegionZ = j.value("minRegionZ", 0);
-  info.maxRegionZ = j.value("maxRegionZ", 0);
-  return info;
 }
 
 }  // namespace mcrt
