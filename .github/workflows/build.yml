@@ -89,6 +89,16 @@ jobs:
             Write-Host "$exe -> $($deps -join ', ')"
             if ($deps -match "(?i)vcruntime|msvcp|api-ms-win-crt") { throw "$exe depende del runtime de Visual C++" }
           }
+          # Licencias y avisos de terceros dentro del paquete
+          $required = "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses\mcschemora\NOTICE", "licenses\mcschemora\LICENSE",
+                      "licenses\mcschemora\block-models\LICENSE", "licenses\mcschemora\wiki-sprites\ATTRIBUTION.json",
+                      "licenses\mcschemora\entity-models\ATTRIBUTION.json", "licenses\mcschemora-rust-crates.txt",
+                      "licenses\nvidia-dlss-sdk.txt", "licenses\nvidia-optix.txt", "licenses\glfw-zlib.txt",
+                      "licenses\dear-imgui-MIT.txt", "licenses\tinygltf-MIT.txt", "licenses\stb.txt",
+                      "licenses\nlohmann-json.txt", "licenses\glm-MIT.txt", "licenses\miniz-MIT.txt", "nvngx_dlssd.dll"
+          $missing = $required | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) }
+          if ($missing) { throw "Faltan en el paquete: $($missing -join ', ')" }
+          Write-Host "Licencias OK ($($required.Count) archivos)"
           # El portable convierte por sí solo
           & (Join-Path $dir.FullName "mcrt.exe") --convert portable_house.glb --input (Join-Path $dir.FullName "samples\demo_house.schem")
           if ($LASTEXITCODE -ne 0) { throw "el ZIP portable no convierte" }
