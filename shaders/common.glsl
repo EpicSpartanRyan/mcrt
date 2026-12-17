@@ -62,19 +62,16 @@ float fresnelDielectric(float cosI, float eta /* n_i / n_t */) {
   return 0.5 * (rs * rs + rp * rp);
 }
 
-// Desplazamiento robusto del origen (Wächter & Binder, Ray Tracing Gems cap. 6)
-vec3 offsetRay(vec3 p, vec3 n) {
-  const float origin = 1.0 / 32.0, floatScale = 1.0 / 65536.0, intScale = 256.0;
-  ivec3 of = ivec3(intScale * n);
-  vec3 pI = vec3(intBitsToFloat(floatBitsToInt(p.x) + ((p.x < 0.0) ? -of.x : of.x)),
-                 intBitsToFloat(floatBitsToInt(p.y) + ((p.y < 0.0) ? -of.y : of.y)),
-                 intBitsToFloat(floatBitsToInt(p.z) + ((p.z < 0.0) ? -of.z : of.z)));
-  return vec3(abs(p.x) < origin ? p.x + floatScale * n.x : pI.x,
-              abs(p.y) < origin ? p.y + floatScale * n.y : pI.y,
-              abs(p.z) < origin ? p.z + floatScale * n.z : pI.z);
-}
-
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 float maxComp(vec3 c) { return max(c.x, max(c.y, c.z)); }
+
+// Origen de un rayo secundario: se desplaza a lo largo de la normal para no volver a chocar
+// con la superficie de partida. La precisión de float32 es relativa (~1.2e-7 * |p|), así que
+// el margen es ~32 ulp de la coordenada mayor más un mínimo absoluto. La escena se centra en
+// el origen al cargarla (GltfLoader), por lo que |p| se mantiene pequeño.
+vec3 offsetRay(vec3 p, vec3 n) {
+  float scale = max(maxComp(abs(p)), 1.0);
+  return p + n * (scale * 4.0e-6 + 1.0e-4);
+}
 
 #endif
