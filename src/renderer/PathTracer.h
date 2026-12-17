@@ -1,0 +1,84 @@
+#pragma once
+// Path tracer por compute + ray query, post-proceso y objetivos de render (viewport / exportación).
+#include "renderer/AccelStructure.h"
+#include "renderer/Resources.h"
+#include "scene/SceneData.h"
+
+#include <string>
+#include <vector>
+
+namespace mcrt {
+
+enum class PostSource : int { Accumulated = 0, Dlss = 1, Optix = 2 };
+
+// Conjunto de imágenes de un "lienzo" de render. El viewport tiene uno y cada exportación PNG otro.
+struct RenderTarget {
+  VkExtent2D renderSize{};   // resolución interna del path tracer
+  VkExtent2D outputSize{};   // resolución de salida (ventana o PNG)
+  Image accum, color, albedo, normal, depth, motion, specAlbedo;  // tamaño de render
+  Image dlssOut;     // tamaño de salida (DLSS-RR)
+  Image optixOut;    // tamaño de render (OptiX denoiser)
+  Image ldr;         // RGBA8 final, tamaño de salida
+  Buffer uniforms;   // FrameUniforms (host visible)
+  VkDescriptorSet traceSet = VK_NULL_HANDLE;
+  VkDescriptorSet postSets[3] = {};
+  VkDescriptorSet packSet = VK_NULL_HANDLE;
+  uint64_t sceneVersion = 0;
+  uint32_t accumulated = 0;  // muestras acumuladas por píxel
+  uint32_t frameIndex = 0;
+  bool     valid() const { return accum.image != VK_NULL_HANDLE; }
+};
+
+class PathTracer {
+public:
+  bool init(VulkanContext& ctx, const std::string& shaderDir, std::string& error);
+  void destroy();
+
+  void setScene(const SceneData& scene);   // sube geometría/texturas y construye BLAS/TLAS
+  void clearScene();
+  bool hasScene() const { return sceneLoaded_; }
+  const SceneData& sceneInfo() const { return sceneCopyLite_; }
+
+  void createTarget(RenderTarget& t, VkExtent2D renderSize, VkExtent2D outputSize);
+  void destroyTarget(RenderTarget& t);
+
+  // Graba el pase de path tracing. 'fu' ya trae cámara/sol; se completan los campos de escena.
+  void recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu);
+  void recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src);
+  // Empaqueta color/albedo/normal en buffers lineales para OptiX.
+  void recordOptixPack(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& view, const Buffer& color,
+                       const Buffer& albedo, const Buffer& normal);
+  void recordCopyOptixOutput(VkCommandBuffer cmd, RenderTarget& t, const Buffer& output);
+  // Copia un texel de profundidad (para enfoque con click) a un buffer legible desde CPU.
+  void recordPick(VkCommandBuffer cmd, RenderTarget& t, uint32_t x, uint32_t y);
+  float pickResult() const;
+
+  // Timestamps GPU del pase de trazado
+  void  recordTimestamp(VkCommandBuffer cmd, uint32_t index);
+  float lastTraceMs();
+
+private:
+  void writeTraceDescriptors(RenderTarget& t);
+  VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout);
+
+  VulkanContext* ctx_ = nullptr;
+  VkDescriptorSetLayout traceLayout_ = VK_NULL_HANDLE, postLayout_ = VK_NULL_HANDLE, packLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout tracePipeLayout_ = VK_NULL_HANDLE, postPipeLayout_ = VK_NULL_HANDLE, packPipeLayout_ = VK_NULL_HANDLE;
+  VkPipeline tracePipe_ = VK_NULL_HANDLE, postPipe_ = VK_NULL_HANDLE, packPipe_ = VK_NULL_HANDLE;
+  VkDescriptorPool pool_ = VK_NULL_HANDLE;
+  VkSampler nearestSampler_ = VK_NULL_HANDLE, linearSampler_ = VK_NULL_HANDLE;
+  VkQueryPool queryPool_ = VK_NULL_HANDLE;
+  float timestampPeriod_ = 1.0f;
+  Buffer pickBuffer_;
+
+  // Escena en GPU
+  bool sceneLoaded_ = false;
+  uint64_t sceneVersion_ = 1;
+  SceneData sceneCopyLite_;  // solo metadatos (sin geometría) para la UI
+  Buffer vertices_, indices_, triMaterial_, materials_, lights_, triLightPdf_;
+  std::vector<Image> textures_;
+  SceneAccel accel_;
+  uint32_t lightCount_ = 0;
+};
+
+}  // namespace mcrt

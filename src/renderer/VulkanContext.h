@@ -1,0 +1,83 @@
+#pragma once
+// Instancia, dispositivo, cola y swapchain de Vulkan. Requiere VK_KHR_acceleration_structure
+// + VK_KHR_ray_query (RT cores en NVIDIA RTX; también funciona en Mesa lavapipe por software).
+#include <vulkan/vulkan.h>
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#define VK_CHECK(x)                                                                         \
+  do {                                                                                      \
+    VkResult r_ = (x);                                                                      \
+    if (r_ != VK_SUCCESS) ::mcrt::vkFail(r_, #x, __FILE__, __LINE__);                        \
+  } while (0)
+
+namespace mcrt {
+
+[[noreturn]] void vkFail(VkResult r, const char* expr, const char* file, int line);
+const char* vkResultName(VkResult r);
+
+// Punteros de extensión cargados tras crear el dispositivo.
+struct VkExt {
+  PFN_vkCreateAccelerationStructureKHR              createAS = nullptr;
+  PFN_vkDestroyAccelerationStructureKHR             destroyAS = nullptr;
+  PFN_vkGetAccelerationStructureBuildSizesKHR       getASBuildSizes = nullptr;
+  PFN_vkCmdBuildAccelerationStructuresKHR           cmdBuildAS = nullptr;
+  PFN_vkGetAccelerationStructureDeviceAddressKHR    getASAddress = nullptr;
+#ifdef _WIN32
+  PFN_vkGetMemoryWin32HandleKHR                     getMemoryWin32Handle = nullptr;
+#else
+  PFN_vkGetMemoryFdKHR                              getMemoryFd = nullptr;
+#endif
+};
+extern VkExt vkx;
+
+struct ContextCreateInfo {
+  std::vector<const char*> instanceExtensions;   // p.ej. las que pide GLFW
+  bool                     swapchain = false;
+  bool                     validation = false;
+  bool                     requestDlssExtensions = false;   // pedir a NGX sus extensiones
+  bool                     requestExternalMemory = false;   // interop CUDA para OptiX
+  std::string              preferredDevice;                 // subcadena del nombre (opcional)
+};
+
+class VulkanContext {
+public:
+  bool init(const ContextCreateInfo& info, std::string& error);
+  void destroy();
+
+  uint32_t        findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags flags) const;
+  VkCommandBuffer beginOneTime() const;
+  void            endOneTime(VkCommandBuffer cmd) const;   // submit + wait
+
+  VkInstance                       instance = VK_NULL_HANDLE;
+  VkDebugUtilsMessengerEXT         messenger = VK_NULL_HANDLE;
+  VkPhysicalDevice                 physical = VK_NULL_HANDLE;
+  VkDevice                         device = VK_NULL_HANDLE;
+  VkQueue                          queue = VK_NULL_HANDLE;
+  uint32_t                         queueFamily = 0;
+  VkCommandPool                    commandPool = VK_NULL_HANDLE;
+  VkPhysicalDeviceProperties       props{};
+  VkPhysicalDeviceMemoryProperties memProps{};
+  uint32_t                         asScratchAlignment = 256;
+  std::string                      deviceName;
+  bool                             isNvidia = false;
+  bool                             externalMemoryEnabled = false;
+  bool                             dlssExtensionsEnabled = false;
+  std::vector<std::string>         enabledDeviceExtensions;
+};
+
+struct Swapchain {
+  bool create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width, uint32_t height, bool vsync);
+  void destroy(VulkanContext& ctx);
+
+  VkSwapchainKHR           handle = VK_NULL_HANDLE;
+  VkFormat                 format = VK_FORMAT_B8G8R8A8_UNORM;
+  VkExtent2D               extent{};
+  std::vector<VkImage>     images;
+  std::vector<VkImageView> views;
+  std::vector<VkSemaphore> renderDone;   // una por imagen (evita reutilizar semáforos en present)
+};
+
+}  // namespace mcrt

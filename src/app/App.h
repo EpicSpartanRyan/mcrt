@@ -1,0 +1,104 @@
+#pragma once
+// Aplicación interactiva: ventana GLFW, bucle de render, input, UI y trabajos (conversión/exportación).
+#include "convert/Converter.h"
+#include "renderer/DlssRR.h"
+#include "renderer/OptixDenoiser.h"
+#include "renderer/PathTracer.h"
+#include "scene/Camera.h"
+#include "ui/Settings.h"
+#include "ui/SettingsPanel.h"
+
+#include <string>
+
+struct GLFWwindow;
+
+namespace mcrt {
+
+struct AppOptions {
+  std::string inputFile;      // abrir al iniciar
+  std::string presetFile;
+  bool        validation = false;
+  bool        vsync = true;
+  int         width = 1600, height = 900;
+  // Automatización (pruebas): capturar la ventana tras N frames y salir
+  std::string autoScreenshot;
+  int         autoFrames = 0;
+  std::string autoExport;      // exportar PNG (ruta de la UI) en cuanto haya escena
+  std::string autoSavePreset;  // guardar preset (ruta de la UI) al salir
+};
+
+class App {
+public:
+  int run(const AppOptions& opts);
+
+  void onDrop(const std::string& path);
+  void onScroll(double dy);
+
+private:
+  bool initWindowAndVulkan(std::string& error);
+  void initImGui();
+  void shutdown();
+  bool recreateSwapchain();
+  void openFile(const std::string& path);
+  void handleInput(float dt);
+  void processUiRequests();
+  void renderFrame();
+  void finishExport();
+  void startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
+  void resetAccumulation() { needReset_ = true; }
+
+  AppOptions      opts_;
+  GLFWwindow*     window_ = nullptr;
+  VulkanContext   ctx_;
+  VkSurfaceKHR    surface_ = VK_NULL_HANDLE;
+  Swapchain       swap_;
+  VkCommandBuffer cmdTrace_ = VK_NULL_HANDLE, cmdPresent_ = VK_NULL_HANDLE;
+  VkFence         frameFence_ = VK_NULL_HANDLE;
+  VkSemaphore     acquireSem_ = VK_NULL_HANDLE;
+  bool            swapDirty_ = false;
+  bool            showUi_ = true;   // Tab oculta/muestra el panel
+
+  PathTracer      tracer_;
+  RenderTarget    view_;
+  DlssRR          dlss_;
+  OptixDenoiser   optix_;
+  Converter       converter_;
+  Camera          camera_;
+  RenderSettings  settings_;
+  UiRequests      requests_;
+  UiStats         stats_;
+  WorldDialog     worldDialog_;
+
+  // Estado de acumulación / denoise
+  uint64_t  lastHash_ = 0;
+  Camera    lastCamera_;
+  bool      needReset_ = true;
+  glm::mat4 prevViewProj_{1.0f};
+  bool      optixValid_ = false;
+  uint32_t  optixLastSamples_ = 0;
+  bool      dlssWasActive_ = false;
+
+  // Input
+  double    lastX_ = 0, lastY_ = 0, pressX_ = 0, pressY_ = 0;
+  bool      dragging_ = false, leftDown_ = false;
+  bool      pickRequested_ = false, pickPending_ = false;
+  uint32_t  pickX_ = 0, pickY_ = 0;
+  float     scrollAccum_ = 0.0f;
+
+  // Exportación PNG progresiva
+  struct ExportJob {
+    bool         active = false;
+    RenderTarget target;
+    uint32_t     samplesDone = 0, total = 0;
+    std::string  path;
+  } export_;
+  std::string pendingQuickShot_;
+  bool        autoExportStarted_ = false;
+
+  // Tiempos
+  double lastTime_ = 0;
+  float  frameMs_ = 0;
+  int    frameCounter_ = 0;
+};
+
+}  // namespace mcrt

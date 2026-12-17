@@ -1,0 +1,238 @@
+#include "ui/SettingsPanel.h"
+
+#include "convert/Process.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+
+namespace mcrt {
+
+namespace {
+void help(const char* text) {
+  ImGui::SameLine();
+  ImGui::TextDisabled("(?)");
+  if (ImGui::BeginItemTooltip()) {
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+  }
+}
+
+void statusLine(const char* name, bool compiled, bool available, bool active, const std::string& status) {
+  ImVec4 col = active ? ImVec4(0.4f, 1.0f, 0.4f, 1.0f)
+             : available ? ImVec4(0.9f, 0.9f, 0.5f, 1.0f)
+                         : ImVec4(1.0f, 0.5f, 0.4f, 1.0f);
+  ImGui::TextColored(col, "%s: %s", name, active ? "ACTIVO" : available ? "disponible" : compiled ? "no disponible" : "no compilado");
+  ImGui::PushTextWrapPos(0.0f);
+  ImGui::TextDisabled("%s", status.c_str());
+  ImGui::PopTextWrapPos();
+}
+}  // namespace
+
+void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequests& req, WorldDialog& world) {
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  const float width = std::min(380.0f, vp->WorkSize.x * 0.45f);
+  ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - width, vp->WorkPos.y), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(width, vp->WorkSize.y), ImGuiCond_Always);
+  ImGui::Begin("mcrt", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse);
+
+  // --- Estado -----------------------------------------------------------------
+  ImGui::Text("%s", st.gpu.c_str());
+  if (st.hasScene) {
+    ImGui::Text("Muestras: %u%s   %.1f ms/frame (trazado %.1f ms)", st.samples,
+                (st.maxSamples && st.samples >= st.maxSamples) ? " (convergido)" : "", st.frameMs, st.traceMs);
+    ImGui::Text("Render %ux%u -> salida %ux%u", st.renderW, st.renderH, st.outputW, st.outputH);
+  } else {
+    ImGui::TextWrapped("Arrastra un .schem (o .litematic/.nbt/.glb/.zip de mundo) a la ventana, o usa Abrir.");
+  }
+  if (ImGui::Button("Abrir... (Ctrl+O)")) req.openFile = true;
+  ImGui::SameLine();
+  if (ImGui::Button("Encuadrar (F)")) req.frameScene = true;
+  ImGui::SameLine();
+  if (ImGui::Button("Reiniciar")) req.resetAccumulation = true;
+  if (st.converting) {
+    ImGui::TextColored(ImVec4(1, 0.85f, 0.3f, 1), "%s", st.convertStage.c_str());
+  }
+  if (!st.message.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s", st.message.c_str());
+    ImGui::PopTextWrapPos();
+  }
+  ImGui::Separator();
+
+  // --- Sol y cielo ----------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Sol y cielo", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderFloat("Hora del día", &s.timeOfDay, 0.0f, 24.0f, "%.2f h");
+    ImGui::SliderFloat("Azimut del sol", &s.sunAzimuth, 0.0f, 360.0f, "%.0f°");
+    ImGui::SliderFloat("Intensidad sol", &s.sunIntensity, 0.0f, 12.0f);
+    ImGui::ColorEdit3("Color sol", &s.sunColor.x, ImGuiColorEditFlags_Float);
+    ImGui::Checkbox("Teñir según la hora", &s.sunColorByTime);
+    help("Amanecer/atardecer anaranjados y noche oscura según la altura del sol.");
+    ImGui::SliderFloat("Tamaño sol", &s.sunSize, 0.05f, 5.0f, "%.2f°");
+    help("Diámetro angular: más grande = penumbras más suaves.");
+    ImGui::Checkbox("Cielo", &s.skyEnabled);
+    ImGui::SliderFloat("Intensidad cielo", &s.skyIntensity, 0.0f, 4.0f);
+    ImGui::ColorEdit3("Cénit", &s.skyZenith.x, ImGuiColorEditFlags_Float);
+    ImGui::ColorEdit3("Horizonte", &s.skyHorizon.x, ImGuiColorEditFlags_Float);
+  }
+
+  // --- Imagen (post) --------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Imagen (post-proceso)", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderFloat("Exposición", &s.exposure, -6.0f, 6.0f, "%.2f EV");
+    ImGui::SliderFloat("Contraste", &s.contrast, 0.5f, 1.8f);
+    ImGui::SliderFloat("Saturación", &s.saturation, 0.0f, 2.0f);
+    ImGui::SliderFloat("Vibrance", &s.vibrance, -1.0f, 1.5f);
+    help("Satura más los colores apagados que los ya intensos (equivalente a RTX/Digital Vibrance).");
+    ImGui::SliderFloat("Gamma", &s.gamma, 1.0f, 3.0f);
+    const char* tms[] = {"Lineal (recorte)", "ACES", "Curva HDR ajustable", "Reinhard extendido"};
+    int tm = int(s.tonemapper);
+    if (ImGui::Combo("Tonemapper", &tm, tms, 4)) s.tonemapper = Tonemapper(tm);
+    if (s.tonemapper == Tonemapper::HDRCurve || s.tonemapper == Tonemapper::Reinhard) {
+      ImGui::SliderFloat("Peak / blanco", &s.hdrPeak, 1.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+      help("Valor HDR que se mapea al blanco. Más alto = más detalle en luces fuertes.");
+    }
+    if (s.tonemapper == Tonemapper::HDRCurve) {
+      ImGui::SliderFloat("Hombro", &s.hdrShoulder, 0.8f, 1.2f);
+      ImGui::SliderFloat("Contraste curva", &s.hdrContrast, 1.0f, 2.0f);
+      help("Curva de Lottes (GDC 2016): mapeo HDR->SDR configurable, comparable al panel RTX HDR.");
+    }
+  }
+
+  // --- Niebla ----------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Niebla")) {
+    ImGui::Checkbox("Niebla volumétrica", &s.fogEnabled);
+    ImGui::SliderFloat("Densidad", &s.fogDensity, 0.0005f, 0.1f, "%.4f", ImGuiSliderFlags_Logarithmic);
+    ImGui::ColorEdit3("Color niebla", &s.fogColor.x, ImGuiColorEditFlags_Float);
+    help("Medio homogéneo con dispersión: produce rayos de luz (god rays) en las sombras.");
+  }
+
+  // --- Trazado ---------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Trazado", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::SliderInt("Rebotes de luz", &s.maxBounces, 1, 8);
+    ImGui::SliderInt("Muestras por frame", &s.samplesPerFrame, 1, 16);
+    ImGui::SliderInt("Límite de muestras", &s.maxSamples, 0, 16384, s.maxSamples ? "%d" : "sin límite");
+    ImGui::SliderFloat("Resolución interna", &s.renderScale, 0.25f, 1.0f, "%.2fx");
+    help("Escala de la resolución del path tracer respecto a la ventana. Con DLSS-RR es la resolución de entrada.");
+    ImGui::Checkbox("Emisivos (glowstone, lava, linternas)", &s.emissivesEnabled);
+    ImGui::SliderFloat("Fuerza emisiva", &s.emissiveScale, 0.0f, 8.0f);
+    ImGui::Checkbox("Agua reflectiva / refractiva", &s.waterReflective);
+    help("Activado: el agua es un dieléctrico (IOR 1.33) con Fresnel, refracción y absorción.\n"
+         "Desactivado: lámina semitransparente teñida.");
+  }
+
+  // --- Denoisers -------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Denoisers", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::BeginDisabled(!st.dlssAvailable);
+    ImGui::Checkbox("DLSS Ray Reconstruction", &s.dlssRR);
+    ImGui::EndDisabled();
+    statusLine("DLSS-RR", st.dlssCompiled, st.dlssAvailable, st.dlssActive, st.dlssStatus);
+    ImGui::BeginDisabled(!st.optixAvailable);
+    ImGui::Checkbox("Denoiser OptiX", &s.optixDenoiser);
+    ImGui::SliderInt("Denoise cada N muestras", &s.optixEveryNFrames, 1, 64);
+    ImGui::EndDisabled();
+    statusLine("OptiX", st.optixCompiled, st.optixAvailable, st.optixActive, st.optixStatus);
+    if (st.optixActive) ImGui::Text("OptiX: %.1f ms", st.optixMs);
+  }
+
+  // --- Cámara ----------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Cámara")) {
+    ImGui::SliderFloat("FOV", &s.fov, 10.0f, 120.0f, "%.0f°");
+    ImGui::SliderFloat("Apertura (DOF)", &s.aperture, 0.0f, 1.0f, "%.3f");
+    ImGui::SliderFloat("Distancia de enfoque", &s.focusDistance, 0.5f, 500.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+    help("Haz click (sin arrastrar) sobre la imagen para enfocar ese punto.");
+    ImGui::SliderFloat("Velocidad WASD", &s.moveSpeed, 0.1f, 10.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+    ImGui::DragFloat3("Pivote", &cam.target.x, 0.1f);
+    ImGui::DragFloat("Distancia", &cam.distance, 0.1f, 0.5f, 4000.0f);
+    ImGui::TextDisabled("Izq: orbitar/enfocar  Der/Medio: desplazar\nRueda: zoom  WASD/QE: mover  Shift: rápido\nTab: ocultar panel  P: captura  F: encuadrar");
+  }
+
+  // --- Exportar / presets --------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Exportar y presets", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const char* res[] = {"1280x720", "1920x1080", "2560x1440", "3840x2160 (4K)", "Ventana"};
+    static int resIdx = 1;
+    if (ImGui::Combo("Resolución PNG", &resIdx, res, 5)) {
+      const int w[] = {1280, 1920, 2560, 3840, 0}, h[] = {720, 1080, 1440, 2160, 0};
+      s.exportWidth = w[resIdx];
+      s.exportHeight = h[resIdx];
+    }
+    ImGui::InputInt("Ancho", &s.exportWidth);
+    ImGui::InputInt("Alto", &s.exportHeight);
+    s.exportWidth = std::clamp(s.exportWidth, 0, 3840);
+    s.exportHeight = std::clamp(s.exportHeight, 0, 2160);
+    ImGui::SliderInt("Muestras PNG", &s.exportSamples, 16, 8192, "%d", ImGuiSliderFlags_Logarithmic);
+    ImGui::BeginDisabled(!st.hasScene || st.exporting);
+    if (ImGui::Button("Exportar PNG...")) req.exportPng = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Captura rápida (P)")) req.quickScreenshot = true;
+    ImGui::EndDisabled();
+    if (st.exporting) ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), "Exportando...");
+    if (ImGui::Button("Guardar preset...")) req.savePreset = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Cargar preset...")) req.loadPreset = true;
+  }
+
+  if (ImGui::CollapsingHeader("Escena y conversión")) {
+    if (st.hasScene) {
+      ImGui::TextWrapped("%s", st.scenePath.c_str());
+      ImGui::Text("%zu bloques, %zu triángulos", st.blocks, st.triangles);
+      ImGui::Text("%zu bloques emisivos, %zu triángulos de luz", st.emissiveBlocks, st.emissiveTris);
+    }
+    ImGui::TextDisabled("Log de conversión:");
+    ImGui::BeginChild("convlog", ImVec2(0, 160), ImGuiChildFlags_Borders);
+    ImGui::TextUnformatted(st.convertLog.c_str());
+    if (st.converting) ImGui::SetScrollHereY(1.0f);
+    ImGui::EndChild();
+    static char py[256] = {};
+    if (py[0] == 0 && !s.pythonExe.empty()) std::snprintf(py, sizeof(py), "%s", s.pythonExe.c_str());
+    if (ImGui::InputText("Python", py, sizeof(py))) s.pythonExe = py;
+    help("Intérprete con mcschemora instalado (pip install mcschemora). Vacío = python/python3 del PATH.");
+    ImGui::Checkbox("mcschemora --offline", &s.offlineConversion);
+  }
+  ImGui::End();
+
+  // --- Diálogo de mundo (fase 2) -----------------------------------------------------
+  if (world.open) {
+    ImGui::OpenPopup("Mundo Java (.zip)");
+    world.open = false;
+  }
+  ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_Appearing);
+  if (ImGui::BeginPopupModal("Mundo Java (.zip)", nullptr)) {
+    ImGui::TextWrapped("%s", pathToUtf8(u8path(world.zipPath).filename()).c_str());
+    if (world.info.ok) {
+      ImGui::Text("Nivel: %s  (versión %s)", world.info.name.c_str(), world.info.version.c_str());
+      ImGui::Text("Spawn: %d %d %d   regiones: %d", world.info.spawnX, world.info.spawnY, world.info.spawnZ,
+                  world.info.regionCount);
+      ImGui::Text("Regiones X [%d..%d]  Z [%d..%d]", world.info.minRegionX, world.info.maxRegionX,
+                  world.info.minRegionZ, world.info.maxRegionZ);
+    } else {
+      ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", world.info.error.c_str());
+    }
+    ImGui::InputInt("Centro X", &world.selection.centerX);
+    ImGui::InputInt("Centro Z", &world.selection.centerZ);
+    ImGui::SliderInt("Radio (bloques)", &world.selection.radius, 8, 256);
+    ImGui::DragIntRange2("Altura Y", &world.selection.minY, &world.selection.maxY, 1.0f, -64, 320);
+    const char* dims[] = {"overworld", "nether", "end"};
+    int d = world.selection.dimension == "nether" ? 1 : world.selection.dimension == "end" ? 2 : 0;
+    if (ImGui::Combo("Dimensión", &d, dims, 3)) world.selection.dimension = dims[d];
+    if (ImGui::Button("Usar spawn")) {
+      world.selection.centerX = world.info.spawnX;
+      world.selection.centerZ = world.info.spawnZ;
+    }
+    int side = world.selection.radius * 2 + 1;
+    ImGui::Text("Zona: %dx%d bloques, %d de alto", side, side, world.selection.maxY - world.selection.minY + 1);
+    ImGui::Separator();
+    if (ImGui::Button("Renderizar zona")) {
+      world.confirmed = true;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+}
+
+}  // namespace mcrt

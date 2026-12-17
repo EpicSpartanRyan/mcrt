@@ -1,0 +1,84 @@
+#pragma once
+// Todos los ajustes ajustables desde la UI. Se guardan/cargan como presets JSON.
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <string>
+
+namespace mcrt {
+
+enum class Tonemapper : int { Linear = 0, ACES = 1, HDRCurve = 2, Reinhard = 3 };
+
+struct RenderSettings {
+  // --- Sol y cielo (reinician la acumulación) ---
+  float     timeOfDay = 10.5f;     // horas 0-24
+  float     sunAzimuth = 140.0f;   // grados desde el norte (-Z) hacia el este (+X)
+  bool      sunColorByTime = true; // tiñe el sol/cielo según la altura (amanecer/atardecer)
+  glm::vec3 sunColor{1.0f, 0.96f, 0.9f};
+  float     sunIntensity = 3.2f;
+  float     sunSize = 0.53f;       // diámetro angular en grados
+  float     skyIntensity = 1.0f;
+  glm::vec3 skyZenith{0.20f, 0.38f, 0.85f};
+  glm::vec3 skyHorizon{0.72f, 0.82f, 0.95f};
+  glm::vec3 groundColor{0.30f, 0.31f, 0.33f};
+  bool      skyEnabled = true;
+
+  // --- Niebla ---
+  bool      fogEnabled = false;
+  float     fogDensity = 0.004f;
+  glm::vec3 fogColor{0.85f, 0.88f, 0.95f};
+
+  // --- Integrador ---
+  int   maxBounces = 4;            // 1-8
+  int   samplesPerFrame = 1;
+  int   maxSamples = 4096;         // 0 = sin límite
+  float renderScale = 1.0f;        // resolución interna relativa a la ventana
+  bool  emissivesEnabled = true;
+  float emissiveScale = 1.0f;
+  bool  waterReflective = true;
+
+  // --- Denoisers ---
+  bool  dlssRR = false;
+  bool  optixDenoiser = false;
+  int   optixEveryNFrames = 4;
+
+  // --- Cámara ---
+  float fov = 60.0f;
+  float aperture = 0.0f;          // radio de lente (bloques); 0 = sin DOF
+  float focusDistance = 20.0f;
+  float moveSpeed = 1.0f;
+
+  // --- Post (no reinician la acumulación) ---
+  float      exposure = 0.0f;     // EV
+  float      contrast = 1.0f;
+  float      saturation = 1.0f;
+  float      vibrance = 0.15f;
+  float      gamma = 2.2f;
+  Tonemapper tonemapper = Tonemapper::HDRCurve;
+  float      hdrPeak = 16.0f;
+  float      hdrShoulder = 0.97f;
+  float      hdrContrast = 1.35f;
+
+  // --- Exportación ---
+  int exportWidth = 1920, exportHeight = 1080, exportSamples = 512;
+
+  // --- Conversión ---
+  std::string pythonExe;          // vacío = "python" (Windows) / "python3"
+  bool        offlineConversion = false;
+
+  // Hash de los ajustes que afectan al path tracing (si cambia -> reiniciar acumulación)
+  uint64_t renderHash() const;
+};
+
+bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error);
+bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error);
+
+// Sol a partir de la hora: dirección (hacia el sol) e irradiancia/colores de cielo resultantes.
+struct SunSky {
+  glm::vec3 sunDir;
+  glm::vec3 sunIrradiance;
+  glm::vec3 zenith, horizon, ground;
+};
+SunSky computeSunSky(const RenderSettings& s);
+
+}  // namespace mcrt

@@ -1,0 +1,72 @@
+#include "app/FrameSetup.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mcrt {
+
+static float halton(uint32_t i, uint32_t b) {
+  float f = 1.0f, r = 0.0f;
+  while (i > 0) {
+    f /= float(b);
+    r += f * float(i % b);
+    i /= b;
+  }
+  return r;
+}
+
+glm::vec2 haltonJitter(uint32_t frame) {
+  uint32_t i = (frame % 32u) + 1u;
+  return {halton(i, 2) - 0.5f, halton(i, 3) - 0.5f};
+}
+
+gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
+  const RenderSettings& s = *in.settings;
+  Camera cam = in.camera;
+  cam.fovY = s.fov;
+  glm::mat4 view = cam.view();
+  glm::mat4 proj = cam.projection(in.aspect);
+
+  gpu::FrameUniforms fu{};
+  fu.viewInverse = glm::inverse(view);
+  fu.projInverse = glm::inverse(proj);
+  fu.viewProj = proj * view;
+  fu.prevViewProj = in.prevViewProj;
+  fu.camPos = glm::vec4(cam.position(), s.aperture);
+
+  SunSky sky = computeSunSky(s);
+  float halfAngle = glm::radians(std::max(0.01f, s.sunSize) * 0.5f);
+  float cosMax = std::cos(halfAngle);
+  float solidAngle = 2.0f * 3.14159265f * (1.0f - cosMax);
+  fu.sunDir = glm::vec4(sky.sunDir, cosMax);
+  fu.sunRadiance = glm::vec4(sky.sunIrradiance, solidAngle);
+  fu.skyZenith = glm::vec4(sky.zenith, 0.0f);
+  fu.skyHorizon = glm::vec4(sky.horizon, 0.0f);
+  fu.groundColor = glm::vec4(sky.ground, 0.0f);
+  fu.fog = glm::vec4(s.fogColor, s.fogDensity);
+  fu.params = glm::vec4(s.focusDistance, s.emissiveScale, s.skyIntensity, 0.0f);
+  fu.jitter = in.jitter;
+  fu.samplesPerFrame = uint32_t(std::max(1, in.samplesPerFrame));
+  fu.maxBounces = uint32_t(std::clamp(s.maxBounces, 1, 8));
+  fu.flags = (s.skyEnabled ? FLAG_SKY : 0u) | (s.emissivesEnabled ? FLAG_EMISSIVES : 0u) |
+             (s.waterReflective ? FLAG_WATER_REFL : 0u) | (s.fogEnabled ? FLAG_FOG : 0u) |
+             (in.accumulate ? FLAG_ACCUMULATE : 0u) | (in.useJitter ? FLAG_JITTER : 0u);
+  return fu;
+}
+
+gpu::PostParams makePostParams(const RenderSettings& s, PostSource src) {
+  gpu::PostParams pp{};
+  pp.exposure = s.exposure;
+  pp.contrast = s.contrast;
+  pp.saturation = s.saturation;
+  pp.vibrance = s.vibrance;
+  pp.gamma = s.gamma;
+  pp.tonemapper = uint32_t(s.tonemapper);
+  pp.hdrPeak = s.hdrPeak;
+  pp.hdrShoulder = s.hdrShoulder;
+  pp.hdrContrast = s.hdrContrast;
+  pp.inputScale = src == PostSource::Accumulated ? 0.0f : 1.0f;  // 0 => dividir por el nº de muestras (alfa)
+  return pp;
+}
+
+}  // namespace mcrt

@@ -1,0 +1,5 @@
+build*/
+external/
+*.glb
+mcrt_captura_*.png
+mcrt_render_*.png

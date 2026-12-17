@@ -1,0 +1,107 @@
+// Estructuras compartidas entre C++ y GLSL. Todo con layout std430/std140 compatible:
+// vec3 siempre seguido de un escalar de 4 bytes, vec4/mat4 alineados a 16.
+#ifndef MCRT_SHARED_H
+#define MCRT_SHARED_H
+
+#ifdef __cplusplus
+#include <cstdint>
+#include <glm/glm.hpp>
+namespace gpu {
+using vec2  = glm::vec2;
+using vec3  = glm::vec3;
+using vec4  = glm::vec4;
+using mat4  = glm::mat4;
+using uvec2 = glm::uvec2;
+using ivec2 = glm::ivec2;
+using uint  = uint32_t;
+#endif
+
+// Tipos de material (Material::type)
+#define MAT_OPAQUE 0u  // difuso opaco
+#define MAT_CUTOUT 1u  // alpha test (hojas, plantas, cristal claro)
+#define MAT_GLASS  2u  // translúcido fino (cristal tintado, hielo, slime)
+#define MAT_WATER  3u  // dieléctrico con refracción y absorción
+
+// Emisión (Material::emitMode)
+#define EMIT_NONE   0u
+#define EMIT_FULL   1u  // todo el bloque emite (glowstone, lava, sea lantern)
+#define EMIT_MASKED 2u  // solo los texels brillantes (linternas, antorchas)
+
+// FrameUniforms::flags
+#define FLAG_SKY          1u
+#define FLAG_EMISSIVES    2u
+#define FLAG_WATER_REFL   4u
+#define FLAG_FOG          8u
+#define FLAG_ACCUMULATE   16u  // false en modo DLSS-RR (señal por frame, sin acumular)
+#define FLAG_JITTER       32u
+
+#define MAX_TEXTURES 16
+
+struct Vertex {
+  vec3  pos;
+  float u;
+  vec3  normal;
+  float v;
+};
+
+struct Material {
+  vec4  baseColor;   // factor lineal (incluye tinte de bioma) * alpha
+  vec3  emission;    // radiancia multiplicadora (0 si no emite)
+  uint  emitMode;
+  uint  texture;     // índice en el array de texturas
+  uint  type;        // MAT_*
+  float alphaCutoff;
+  float ior;
+};
+
+struct LightTri {    // triángulo emisivo para next-event estimation
+  uint  tri;         // índice global del triángulo
+  float cdf;         // CDF acumulada por potencia (último = 1)
+  float pdfSelect;   // probabilidad de elegir este triángulo
+  float area;
+};
+
+struct FrameUniforms {
+  mat4  viewInverse;
+  mat4  projInverse;
+  mat4  viewProj;
+  mat4  prevViewProj;
+  vec4  camPos;       // xyz, w = radio de lente (DOF)
+  vec4  sunDir;       // xyz hacia el sol, w = cos(radio angular)
+  vec4  sunRadiance;  // rgb = irradiancia del sol (color*intensidad), w = ángulo sólido del disco
+  vec4  skyZenith;    // rgb * intensidad del cielo
+  vec4  skyHorizon;   // rgb * intensidad del cielo
+  vec4  groundColor;  // rgb
+  vec4  fog;          // rgb = albedo del medio, w = densidad
+  vec4  params;       // x = distancia de enfoque, y = escala emisiva, z = intensidad de cielo, w = exposición previa (no usado)
+  vec2  jitter;       // en píxeles
+  uvec2 renderSize;
+  uint  frameIndex;
+  uint  accumulated;  // muestras ya acumuladas antes de este frame
+  uint  samplesPerFrame;
+  uint  maxBounces;
+  uint  lightCount;
+  uint  flags;
+  uint  geomOffset0;  // primer triángulo de la geometría 0 del BLAS
+  uint  geomOffset1;  // primer triángulo de la geometría 1 del BLAS
+};
+
+struct PostParams {   // push constants del pase de post
+  float exposure;     // EV
+  float contrast;
+  float saturation;
+  float vibrance;
+  float gamma;
+  uint  tonemapper;   // 0 lineal, 1 ACES, 2 curva HDR (Lottes), 3 Reinhard
+  float hdrPeak;      // blanco/peak de la curva
+  float hdrShoulder;  // hombro de la curva HDR
+  float hdrContrast;  // contraste de la curva HDR
+  float inputScale;   // 1/N para la imagen acumulada
+  uint  outWidth;
+  uint  outHeight;
+};
+
+#ifdef __cplusplus
+}  // namespace gpu
+#endif
+#endif

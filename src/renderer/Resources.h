@@ -1,0 +1,53 @@
+#pragma once
+// Buffers e imágenes con memoria dedicada (escenas de tamaño moderado: no hace falta VMA).
+#include "renderer/VulkanContext.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace mcrt {
+
+struct Buffer {
+  VkBuffer        buffer = VK_NULL_HANDLE;
+  VkDeviceMemory  memory = VK_NULL_HANDLE;
+  VkDeviceSize    size = 0;
+  VkDeviceAddress address = 0;
+  void*           mapped = nullptr;
+  bool            exportable = false;
+};
+
+struct Image {
+  VkImage        image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView    view = VK_NULL_HANDLE;
+  VkFormat       format = VK_FORMAT_UNDEFINED;
+  VkExtent2D     extent{};
+  VkImageLayout  layout = VK_IMAGE_LAYOUT_UNDEFINED;
+};
+
+enum class MemoryUsage { GpuOnly, CpuToGpu, GpuToCpu };
+
+Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFlags usage, MemoryUsage mem,
+                    bool exportable = false);
+void   destroyBuffer(const VulkanContext& ctx, Buffer& b);
+// Sube datos a un buffer GPU-only mediante staging (síncrono).
+Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+
+Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage);
+void  destroyImage(const VulkanContext& ctx, Image& img);
+Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb);
+
+// Barrera de imagen (synchronization2) con transición de layout; actualiza img.layout.
+void transition(VkCommandBuffer cmd, Image& img, VkImageLayout newLayout,
+                VkPipelineStageFlags2 srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                VkPipelineStageFlags2 dstStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+void transitionRaw(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout);
+void memoryBarrier(VkCommandBuffer cmd);  // barrera global completa (simple y correcta)
+
+#ifdef _WIN32
+void* exportMemoryWin32(const VulkanContext& ctx, const Buffer& b);
+#else
+int exportMemoryFd(const VulkanContext& ctx, const Buffer& b);
+#endif
+
+}  // namespace mcrt

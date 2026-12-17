@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "sun": {
+    "timeOfDay": 7.6,
+    "azimuth": 100,
+    "intensity": 3.5
+  },
+  "fog": {
+    "enabled": true,
+    "density": 0.012,
+    "color": [
+      0.85,
+      0.88,
+      0.95
+    ]
+  },
+  "post": {
+    "exposure": 0.3,
+    "tonemapper": 2
+  }
+}

@@ -1,0 +1,37 @@
+#pragma once
+// Escena aplanada lista para subir a la GPU: un solo buffer de vértices/índices en espacio
+// mundo, material por triángulo, texturas RGBA8 y lista de triángulos emisivos (NEE).
+#include "../../shaders/shared.h"
+
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace mcrt {
+
+struct TextureData {
+  uint32_t             width = 0, height = 0;
+  std::vector<uint8_t> rgba;
+};
+
+struct SceneData {
+  std::vector<gpu::Vertex>   vertices;
+  std::vector<uint32_t>      indices;
+  std::vector<uint32_t>      triMaterial;     // material por triángulo
+  uint32_t                   opaqueTriCount = 0;  // los triángulos opacos van primero
+  std::vector<gpu::Material> materials;
+  std::vector<std::string>   materialNames;   // para la UI / depuración
+  std::vector<TextureData>   textures;
+  std::vector<gpu::LightTri> lights;
+  std::vector<float>         triLightPdf;     // pdf de selección por triángulo (0 = no es luz)
+  glm::vec3                  boundsMin{0.0f}, boundsMax{0.0f};
+  std::string                sourcePath;
+  size_t                     blockCount = 0;
+  size_t                     emissiveBlockCount = 0;
+
+  uint32_t triangleCount() const { return uint32_t(indices.size() / 3); }
+};
+
+}  // namespace mcrt

@@ -1,0 +1,407 @@
+#include "renderer/PathTracer.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace mcrt {
+
+namespace {
+std::vector<uint32_t> readSpirv(const std::string& path) {
+  std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary | std::ios::ate);
+  if (!f) return {};
+  size_t size = size_t(f.tellg());
+  std::vector<uint32_t> code(size / 4);
+  f.seekg(0);
+  f.read(reinterpret_cast<char*>(code.data()), std::streamsize(size));
+  return code;
+}
+
+VkDescriptorSetLayout makeLayout(VkDevice dev, const std::vector<VkDescriptorSetLayoutBinding>& b) {
+  VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  ci.bindingCount = uint32_t(b.size());
+  ci.pBindings = b.data();
+  VkDescriptorSetLayout l;
+  VK_CHECK(vkCreateDescriptorSetLayout(dev, &ci, nullptr, &l));
+  return l;
+}
+
+VkPipelineLayout makePipeLayout(VkDevice dev, VkDescriptorSetLayout set, uint32_t pushSize) {
+  VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushSize};
+  VkPipelineLayoutCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  ci.setLayoutCount = 1;
+  ci.pSetLayouts = &set;
+  ci.pushConstantRangeCount = pushSize ? 1 : 0;
+  ci.pPushConstantRanges = &pcr;
+  VkPipelineLayout l;
+  VK_CHECK(vkCreatePipelineLayout(dev, &ci, nullptr, &l));
+  return l;
+}
+
+VkDescriptorSetLayoutBinding bind(uint32_t i, VkDescriptorType t, uint32_t count = 1) {
+  return {i, t, count, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+}
+
+constexpr VkImageUsageFlags kStorage =
+    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+}  // namespace
+
+VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipelineLayout layout) {
+  auto code = readSpirv(spvPath);
+  if (code.empty()) return VK_NULL_HANDLE;
+  VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  smci.codeSize = code.size() * 4;
+  smci.pCode = code.data();
+  VkShaderModule mod;
+  VK_CHECK(vkCreateShaderModule(ctx_->device, &smci, nullptr, &mod));
+  VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+  ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+  ci.stage.module = mod;
+  ci.stage.pName = "main";
+  ci.layout = layout;
+  VkPipeline pipe;
+  VK_CHECK(vkCreateComputePipelines(ctx_->device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe));
+  vkDestroyShaderModule(ctx_->device, mod, nullptr);
+  return pipe;
+}
+
+bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::string& error) {
+  ctx_ = &ctx;
+  VkDevice dev = ctx.device;
+
+  traceLayout_ = makeLayout(dev, {
+      bind(0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+      bind(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+      bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+      bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+      bind(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_TEXTURES),
+      bind(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
+      bind(9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+      bind(11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+      bind(13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+      bind(15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
+  postLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
+  packLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+                                 bind(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+                                 bind(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)});
+  tracePipeLayout_ = makePipeLayout(dev, traceLayout_, 0);
+  postPipeLayout_ = makePipeLayout(dev, postLayout_, sizeof(gpu::PostParams));
+  packPipeLayout_ = makePipeLayout(dev, packLayout_, sizeof(glm::mat4) + sizeof(glm::uvec2));
+
+  tracePipe_ = createComputePipeline(shaderDir + "/pathtrace.comp.spv", tracePipeLayout_);
+  postPipe_ = createComputePipeline(shaderDir + "/post.comp.spv", postPipeLayout_);
+  packPipe_ = createComputePipeline(shaderDir + "/optix_pack.comp.spv", packPipeLayout_);
+  if (!tracePipe_ || !postPipe_ || !packPipe_) {
+    error = "No se encontraron los shaders SPIR-V en " + shaderDir + " (¿se compiló el target mcrt_shaders?)";
+    return false;
+  }
+
+  const uint32_t maxTargets = 8;
+  VkDescriptorPoolSize sizes[] = {
+      {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, maxTargets},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxTargets * 9},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxTargets * (MAX_TEXTURES + 3)},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxTargets},
+      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, maxTargets * 14}};
+  VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  pci.maxSets = maxTargets * 5;
+  pci.poolSizeCount = uint32_t(std::size(sizes));
+  pci.pPoolSizes = sizes;
+  VK_CHECK(vkCreateDescriptorPool(dev, &pci, nullptr, &pool_));
+
+  VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;   // texturas pixeladas de Minecraft
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  sci.maxLod = 0.0f;
+  VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &nearestSampler_));
+  sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &linearSampler_));
+
+  VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  qci.queryCount = 2;
+  VK_CHECK(vkCreateQueryPool(dev, &qci, nullptr, &queryPool_));
+  timestampPeriod_ = ctx.props.limits.timestampPeriod;
+
+  pickBuffer_ = createBuffer(ctx, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuToCpu);
+  return true;
+}
+
+void PathTracer::destroy() {
+  if (!ctx_) return;
+  VkDevice dev = ctx_->device;
+  vkDeviceWaitIdle(dev);
+  clearScene();
+  destroyBuffer(*ctx_, pickBuffer_);
+  vkDestroyQueryPool(dev, queryPool_, nullptr);
+  vkDestroySampler(dev, nearestSampler_, nullptr);
+  vkDestroySampler(dev, linearSampler_, nullptr);
+  vkDestroyDescriptorPool(dev, pool_, nullptr);
+  for (auto p : {tracePipe_, postPipe_, packPipe_}) vkDestroyPipeline(dev, p, nullptr);
+  for (auto l : {tracePipeLayout_, postPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
+  for (auto l : {traceLayout_, postLayout_, packLayout_}) vkDestroyDescriptorSetLayout(dev, l, nullptr);
+  ctx_ = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+void PathTracer::clearScene() {
+  if (!ctx_) return;
+  vkDeviceWaitIdle(ctx_->device);
+  accel_.destroy(*ctx_);
+  for (Buffer* b : {&vertices_, &indices_, &triMaterial_, &materials_, &lights_, &triLightPdf_}) destroyBuffer(*ctx_, *b);
+  for (auto& t : textures_) destroyImage(*ctx_, t);
+  textures_.clear();
+  sceneLoaded_ = false;
+  ++sceneVersion_;
+}
+
+void PathTracer::setScene(const SceneData& s) {
+  clearScene();
+  const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                       VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  vertices_ = createDeviceBuffer(*ctx_, s.vertices.data(), s.vertices.size() * sizeof(gpu::Vertex), geomUsage);
+  indices_ = createDeviceBuffer(*ctx_, s.indices.data(), s.indices.size() * sizeof(uint32_t), geomUsage);
+  triMaterial_ = createDeviceBuffer(*ctx_, s.triMaterial.data(), s.triMaterial.size() * sizeof(uint32_t),
+                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  materials_ = createDeviceBuffer(*ctx_, s.materials.data(), s.materials.size() * sizeof(gpu::Material),
+                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  lights_ = createDeviceBuffer(*ctx_, s.lights.empty() ? nullptr : s.lights.data(),
+                               s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  triLightPdf_ = createDeviceBuffer(*ctx_, s.triLightPdf.data(), s.triLightPdf.size() * sizeof(float),
+                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
+  accel_.build(*ctx_, vertices_, uint32_t(s.vertices.size()), sizeof(gpu::Vertex), indices_, s.triangleCount(),
+               s.opaqueTriCount);
+  lightCount_ = uint32_t(s.lights.size());
+
+  sceneCopyLite_ = SceneData{};
+  sceneCopyLite_.boundsMin = s.boundsMin;
+  sceneCopyLite_.boundsMax = s.boundsMax;
+  sceneCopyLite_.sourcePath = s.sourcePath;
+  sceneCopyLite_.blockCount = s.blockCount;
+  sceneCopyLite_.emissiveBlockCount = s.emissiveBlockCount;
+  sceneCopyLite_.materialNames = s.materialNames;
+  sceneCopyLite_.opaqueTriCount = s.opaqueTriCount;
+  sceneCopyLite_.lights.resize(s.lights.size());
+  sceneCopyLite_.indices.resize(s.indices.size());  // solo para contar triángulos (sin datos útiles)
+  sceneLoaded_ = true;
+  ++sceneVersion_;
+}
+
+// ---------------------------------------------------------------------------
+void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os) {
+  destroyTarget(t);
+  rs.width = std::max(1u, rs.width);
+  rs.height = std::max(1u, rs.height);
+  t.renderSize = rs;
+  t.outputSize = os;
+  t.accum = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32G32B32A32_SFLOAT, kStorage);
+  t.color = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
+  t.albedo = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
+  t.normal = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
+  t.depth = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32_SFLOAT, kStorage);
+  t.motion = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16_SFLOAT, kStorage);
+  t.specAlbedo = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
+  t.dlssOut = createImage2D(*ctx_, os.width, os.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
+  t.optixOut = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32G32B32A32_SFLOAT, kStorage);
+  t.ldr = createImage2D(*ctx_, os.width, os.height, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+  t.uniforms = createBuffer(*ctx_, sizeof(gpu::FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, MemoryUsage::CpuToGpu);
+
+  VkCommandBuffer cmd = ctx_->beginOneTime();
+  for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr}) {
+    transition(cmd, *img, VK_IMAGE_LAYOUT_GENERAL);
+    if (img != &t.ldr) {
+      VkClearColorValue zero{};
+      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    }
+  }
+  ctx_->endOneTime(cmd);
+
+  VkDescriptorSetLayout layouts[5] = {traceLayout_, postLayout_, postLayout_, postLayout_, packLayout_};
+  VkDescriptorSet sets[5];
+  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  ai.descriptorPool = pool_;
+  ai.descriptorSetCount = 5;
+  ai.pSetLayouts = layouts;
+  VK_CHECK(vkAllocateDescriptorSets(ctx_->device, &ai, sets));
+  t.traceSet = sets[0];
+  t.postSets[0] = sets[1];
+  t.postSets[1] = sets[2];
+  t.postSets[2] = sets[3];
+  t.packSet = sets[4];
+
+  // Sets de post: entrada (acumulada / DLSS / OptiX) -> salida LDR
+  Image* inputs[3] = {&t.accum, &t.dlssOut, &t.optixOut};
+  for (int i = 0; i < 3; ++i) {
+    VkDescriptorImageInfo in{linearSampler_, inputs[i]->view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo out{VK_NULL_HANDLE, t.ldr.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    w[0].dstSet = w[1].dstSet = t.postSets[i];
+    w[0].dstBinding = 0; w[0].descriptorCount = 1; w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = &in;
+    w[1].dstBinding = 1; w[1].descriptorCount = 1; w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; w[1].pImageInfo = &out;
+    vkUpdateDescriptorSets(ctx_->device, 2, w, 0, nullptr);
+  }
+  t.sceneVersion = 0;
+  t.accumulated = 0;
+  t.frameIndex = 0;
+}
+
+void PathTracer::destroyTarget(RenderTarget& t) {
+  if (!t.valid() || !ctx_) return;
+  vkDeviceWaitIdle(ctx_->device);
+  VkDescriptorSet sets[5] = {t.traceSet, t.postSets[0], t.postSets[1], t.postSets[2], t.packSet};
+  vkFreeDescriptorSets(ctx_->device, pool_, 5, sets);
+  for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr})
+    destroyImage(*ctx_, *img);
+  destroyBuffer(*ctx_, t.uniforms);
+  t = RenderTarget{};
+}
+
+void PathTracer::writeTraceDescriptors(RenderTarget& t) {
+  VkWriteDescriptorSetAccelerationStructureKHR asw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+  asw.accelerationStructureCount = 1;
+  asw.pAccelerationStructures = &accel_.tlas.handle;
+  VkDescriptorBufferInfo bufs[6] = {{vertices_.buffer, 0, VK_WHOLE_SIZE}, {indices_.buffer, 0, VK_WHOLE_SIZE},
+                                    {triMaterial_.buffer, 0, VK_WHOLE_SIZE}, {materials_.buffer, 0, VK_WHOLE_SIZE},
+                                    {lights_.buffer, 0, VK_WHOLE_SIZE}, {triLightPdf_.buffer, 0, VK_WHOLE_SIZE}};
+  VkDescriptorImageInfo texInfos[MAX_TEXTURES];
+  for (uint32_t i = 0; i < MAX_TEXTURES; ++i)
+    texInfos[i] = {nearestSampler_, textures_[std::min<size_t>(i, textures_.size() - 1)].view,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorBufferInfo ubo{t.uniforms.buffer, 0, sizeof(gpu::FrameUniforms)};
+  Image* imgs[7] = {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo};
+  VkDescriptorImageInfo imgInfos[7];
+  for (int i = 0; i < 7; ++i) imgInfos[i] = {VK_NULL_HANDLE, imgs[i]->view, VK_IMAGE_LAYOUT_GENERAL};
+
+  std::vector<VkWriteDescriptorSet> w;
+  auto add = [&](uint32_t binding, VkDescriptorType type, uint32_t count) -> VkWriteDescriptorSet& {
+    VkWriteDescriptorSet x{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    x.dstSet = t.traceSet;
+    x.dstBinding = binding;
+    x.descriptorCount = count;
+    x.descriptorType = type;
+    w.push_back(x);
+    return w.back();
+  };
+  add(0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1).pNext = &asw;
+  for (uint32_t i = 0; i < 6; ++i) add(1 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1).pBufferInfo = &bufs[i];
+  add(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_TEXTURES).pImageInfo = texInfos;
+  add(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1).pBufferInfo = &ubo;
+  for (uint32_t i = 0; i < 7; ++i) add(9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1).pImageInfo = &imgInfos[i];
+  vkUpdateDescriptorSets(ctx_->device, uint32_t(w.size()), w.data(), 0, nullptr);
+  t.sceneVersion = sceneVersion_;
+}
+
+// ---------------------------------------------------------------------------
+void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu) {
+  if (!sceneLoaded_) return;
+  if (t.sceneVersion != sceneVersion_) {
+    writeTraceDescriptors(t);
+    t.accumulated = 0;
+  }
+  fu.renderSize = {t.renderSize.width, t.renderSize.height};
+  fu.frameIndex = t.frameIndex;
+  fu.accumulated = (fu.flags & FLAG_ACCUMULATE) ? t.accumulated : 0;
+  fu.lightCount = lightCount_;
+  fu.geomOffset0 = accel_.geomOffset[0];
+  fu.geomOffset1 = accel_.geomOffset[1];
+  std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
+
+  memoryBarrier(cmd);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipe_);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
+  vkCmdDispatch(cmd, (t.renderSize.width + 7) / 8, (t.renderSize.height + 7) / 8, 1);
+  memoryBarrier(cmd);
+
+  ++t.frameIndex;
+  if (fu.flags & FLAG_ACCUMULATE) t.accumulated += std::max(1u, fu.samplesPerFrame);
+  else t.accumulated = std::max(1u, fu.samplesPerFrame);
+}
+
+void PathTracer::recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& ppIn, PostSource src) {
+  gpu::PostParams pp = ppIn;
+  pp.outWidth = t.outputSize.width;
+  pp.outHeight = t.outputSize.height;
+  if (t.ldr.layout != VK_IMAGE_LAYOUT_GENERAL) transition(cmd, t.ldr, VK_IMAGE_LAYOUT_GENERAL);
+  memoryBarrier(cmd);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, postPipe_);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, postPipeLayout_, 0, 1, &t.postSets[int(src)], 0, nullptr);
+  vkCmdPushConstants(cmd, postPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pp), &pp);
+  vkCmdDispatch(cmd, (t.outputSize.width + 7) / 8, (t.outputSize.height + 7) / 8, 1);
+  memoryBarrier(cmd);
+}
+
+void PathTracer::recordOptixPack(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& view, const Buffer& color,
+                                 const Buffer& albedo, const Buffer& normal) {
+  VkDescriptorImageInfo imgs[3] = {{VK_NULL_HANDLE, t.accum.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, t.albedo.view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, t.normal.view, VK_IMAGE_LAYOUT_GENERAL}};
+  VkDescriptorBufferInfo bufs[3] = {{color.buffer, 0, VK_WHOLE_SIZE}, {albedo.buffer, 0, VK_WHOLE_SIZE},
+                                    {normal.buffer, 0, VK_WHOLE_SIZE}};
+  VkWriteDescriptorSet w[6];
+  for (int i = 0; i < 6; ++i) {
+    w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[i].dstSet = t.packSet;
+    w[i].dstBinding = uint32_t(i);
+    w[i].descriptorCount = 1;
+    w[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    if (i < 3) w[i].pImageInfo = &imgs[i];
+    else w[i].pBufferInfo = &bufs[i - 3];
+  }
+  vkUpdateDescriptorSets(ctx_->device, 6, w, 0, nullptr);
+  struct { glm::mat4 view; glm::uvec2 size; } push{view, {t.renderSize.width, t.renderSize.height}};
+  memoryBarrier(cmd);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, packPipe_);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, packPipeLayout_, 0, 1, &t.packSet, 0, nullptr);
+  vkCmdPushConstants(cmd, packPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+  vkCmdDispatch(cmd, (t.renderSize.width + 7) / 8, (t.renderSize.height + 7) / 8, 1);
+  memoryBarrier(cmd);
+}
+
+void PathTracer::recordCopyOptixOutput(VkCommandBuffer cmd, RenderTarget& t, const Buffer& output) {
+  memoryBarrier(cmd);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {t.renderSize.width, t.renderSize.height, 1};
+  vkCmdCopyBufferToImage(cmd, output.buffer, t.optixOut.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+  memoryBarrier(cmd);
+}
+
+void PathTracer::recordPick(VkCommandBuffer cmd, RenderTarget& t, uint32_t x, uint32_t y) {
+  memoryBarrier(cmd);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageOffset = {int32_t(std::min(x, t.renderSize.width - 1)), int32_t(std::min(y, t.renderSize.height - 1)), 0};
+  region.imageExtent = {1, 1, 1};
+  vkCmdCopyImageToBuffer(cmd, t.depth.image, VK_IMAGE_LAYOUT_GENERAL, pickBuffer_.buffer, 1, &region);
+  memoryBarrier(cmd);
+}
+
+float PathTracer::pickResult() const {
+  float d = 0.0f;
+  std::memcpy(&d, pickBuffer_.mapped, sizeof(float));
+  return d;
+}
+
+void PathTracer::recordTimestamp(VkCommandBuffer cmd, uint32_t index) {
+  if (index == 0) vkCmdResetQueryPool(cmd, queryPool_, 0, 2);
+  vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPool_, index);
+}
+
+float PathTracer::lastTraceMs() {
+  uint64_t ts[2] = {0, 0};
+  if (vkGetQueryPoolResults(ctx_->device, queryPool_, 0, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+    return -1.0f;
+  return float(double(ts[1] - ts[0]) * timestampPeriod_ * 1e-6);
+}
+
+}  // namespace mcrt

@@ -1,0 +1,163 @@
+#include "ui/Settings.h"
+
+#include <json.hpp>  // nlohmann/json (incluido con tinygltf)
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace mcrt {
+
+using nlohmann::json;
+
+namespace {
+uint64_t fnv(uint64_t h, const void* data, size_t n) {
+  auto* p = static_cast<const uint8_t*>(data);
+  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+  return h;
+}
+template <typename T>
+uint64_t mix(uint64_t h, const T& v) { return fnv(h, &v, sizeof(T)); }
+
+json vec(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
+void getVec(const json& j, const char* k, glm::vec3& v) {
+  if (j.contains(k) && j[k].is_array() && j[k].size() == 3) v = {j[k][0].get<float>(), j[k][1].get<float>(), j[k][2].get<float>()};
+}
+template <typename T>
+void get(const json& j, const char* k, T& v) {
+  if (j.contains(k) && !j[k].is_null()) v = j[k].get<T>();
+}
+float smooth(float a, float b, float x) {
+  float t = std::fmin(std::fmax((x - a) / (b - a), 0.0f), 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+}  // namespace
+
+uint64_t RenderSettings::renderHash() const {
+  uint64_t h = 1469598103934665603ull;
+  h = mix(h, timeOfDay); h = mix(h, sunAzimuth); h = mix(h, sunColorByTime); h = mix(h, sunColor);
+  h = mix(h, sunIntensity); h = mix(h, sunSize); h = mix(h, skyIntensity); h = mix(h, skyZenith);
+  h = mix(h, skyHorizon); h = mix(h, groundColor); h = mix(h, skyEnabled); h = mix(h, fogEnabled);
+  h = mix(h, fogDensity); h = mix(h, fogColor); h = mix(h, maxBounces); h = mix(h, renderScale);
+  h = mix(h, emissivesEnabled); h = mix(h, emissiveScale); h = mix(h, waterReflective); h = mix(h, dlssRR);
+  h = mix(h, fov); h = mix(h, aperture); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
+  return h;
+}
+
+bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error) {
+  json j;
+  j["version"] = 1;
+  j["sun"] = {{"timeOfDay", s.timeOfDay}, {"azimuth", s.sunAzimuth}, {"colorByTime", s.sunColorByTime},
+              {"color", vec(s.sunColor)}, {"intensity", s.sunIntensity}, {"size", s.sunSize}};
+  j["sky"] = {{"enabled", s.skyEnabled}, {"intensity", s.skyIntensity}, {"zenith", vec(s.skyZenith)},
+              {"horizon", vec(s.skyHorizon)}, {"ground", vec(s.groundColor)}};
+  j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)}};
+  j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
+                     {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
+                     {"reflectiveWater", s.waterReflective}};
+  j["denoise"] = {{"dlssRR", s.dlssRR}, {"optix", s.optixDenoiser}, {"optixEveryNFrames", s.optixEveryNFrames}};
+  j["camera"] = {{"fov", s.fov}, {"aperture", s.aperture}, {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
+  j["post"] = {{"exposure", s.exposure}, {"contrast", s.contrast}, {"saturation", s.saturation},
+               {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
+               {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast}};
+  j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples}};
+  std::ofstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
+  if (!f) {
+    error = "No se puede escribir " + path;
+    return false;
+  }
+  f << j.dump(2);
+  return true;
+}
+
+bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error) {
+  std::ifstream f(std::filesystem::path(std::u8string(path.begin(), path.end())));
+  if (!f) {
+    error = "No se puede abrir " + path;
+    return false;
+  }
+  json j = json::parse(f, nullptr, false);
+  if (j.is_discarded()) {
+    error = "JSON inválido: " + path;
+    return false;
+  }
+  try {
+    if (j.contains("sun")) {
+      auto& o = j["sun"];
+      get(o, "timeOfDay", s.timeOfDay); get(o, "azimuth", s.sunAzimuth); get(o, "colorByTime", s.sunColorByTime);
+      getVec(o, "color", s.sunColor); get(o, "intensity", s.sunIntensity); get(o, "size", s.sunSize);
+    }
+    if (j.contains("sky")) {
+      auto& o = j["sky"];
+      get(o, "enabled", s.skyEnabled); get(o, "intensity", s.skyIntensity); getVec(o, "zenith", s.skyZenith);
+      getVec(o, "horizon", s.skyHorizon); getVec(o, "ground", s.groundColor);
+    }
+    if (j.contains("fog")) {
+      auto& o = j["fog"];
+      get(o, "enabled", s.fogEnabled); get(o, "density", s.fogDensity); getVec(o, "color", s.fogColor);
+    }
+    if (j.contains("integrator")) {
+      auto& o = j["integrator"];
+      get(o, "maxBounces", s.maxBounces); get(o, "samplesPerFrame", s.samplesPerFrame); get(o, "maxSamples", s.maxSamples);
+      get(o, "renderScale", s.renderScale); get(o, "emissives", s.emissivesEnabled);
+      get(o, "emissiveScale", s.emissiveScale); get(o, "reflectiveWater", s.waterReflective);
+    }
+    if (j.contains("denoise")) {
+      auto& o = j["denoise"];
+      get(o, "dlssRR", s.dlssRR); get(o, "optix", s.optixDenoiser); get(o, "optixEveryNFrames", s.optixEveryNFrames);
+    }
+    if (j.contains("camera")) {
+      auto& o = j["camera"];
+      get(o, "fov", s.fov); get(o, "aperture", s.aperture); get(o, "focusDistance", s.focusDistance);
+      get(o, "moveSpeed", s.moveSpeed);
+    }
+    if (j.contains("post")) {
+      auto& o = j["post"];
+      int tm = int(s.tonemapper);
+      get(o, "exposure", s.exposure); get(o, "contrast", s.contrast); get(o, "saturation", s.saturation);
+      get(o, "vibrance", s.vibrance); get(o, "gamma", s.gamma); get(o, "tonemapper", tm);
+      get(o, "hdrPeak", s.hdrPeak); get(o, "hdrShoulder", s.hdrShoulder); get(o, "hdrContrast", s.hdrContrast);
+      s.tonemapper = Tonemapper(std::clamp(tm, 0, 3));
+    }
+    if (j.contains("export")) {
+      auto& o = j["export"];
+      get(o, "width", s.exportWidth); get(o, "height", s.exportHeight); get(o, "samples", s.exportSamples);
+    }
+  } catch (const std::exception& e) {
+    error = std::string("Preset con tipos inválidos: ") + e.what();
+    return false;
+  }
+  s.maxBounces = std::clamp(s.maxBounces, 1, 8);
+  s.renderScale = std::clamp(s.renderScale, 0.25f, 2.0f);
+  return true;
+}
+
+SunSky computeSunSky(const RenderSettings& s) {
+  SunSky out;
+  const float pi = 3.14159265f;
+  float elevDeg = 68.0f * std::sin((s.timeOfDay - 6.0f) / 12.0f * pi);
+  float azDeg = s.sunAzimuth + (s.timeOfDay - 12.0f) * 12.0f;
+  float el = elevDeg * pi / 180.0f, az = azDeg * pi / 180.0f;
+  out.sunDir = glm::normalize(glm::vec3(std::sin(az) * std::cos(el), std::sin(el), -std::cos(az) * std::cos(el)));
+
+  glm::vec3 sunTint(1.0f), horizonTint(1.0f);
+  float day = 1.0f, skyDay = 1.0f;
+  if (s.sunColorByTime) {
+    float h = smooth(0.0f, 25.0f, elevDeg);                       // 0 en el horizonte, 1 a 25°
+    sunTint = glm::mix(glm::vec3(1.0f, 0.42f, 0.14f), glm::vec3(1.0f), h);
+    horizonTint = glm::mix(glm::vec3(1.0f, 0.62f, 0.42f), glm::vec3(1.0f), smooth(-4.0f, 18.0f, elevDeg));
+    day = smooth(-1.5f, 4.0f, elevDeg);                           // el sol se apaga bajo el horizonte
+    skyDay = glm::mix(0.015f, 1.0f, smooth(-10.0f, 8.0f, elevDeg));  // noche: cielo casi negro
+  } else if (elevDeg < -1.0f) {
+    day = 0.0f;
+  }
+  out.sunIrradiance = s.sunColor * sunTint * (s.sunIntensity * day);
+  out.zenith = s.skyZenith * (s.skyIntensity * skyDay);
+  out.horizon = s.skyHorizon * horizonTint * (s.skyIntensity * skyDay);
+  out.ground = s.groundColor * (s.skyIntensity * skyDay);
+  return out;
+}
+
+}  // namespace mcrt

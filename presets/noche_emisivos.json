@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "sun": {
+    "timeOfDay": 22.5,
+    "intensity": 0.0
+  },
+  "sky": {
+    "intensity": 0.6
+  },
+  "integrator": {
+    "emissiveScale": 1.6,
+    "maxBounces": 6
+  },
+  "post": {
+    "exposure": 2.0,
+    "tonemapper": 2,
+    "hdrPeak": 32
+  }
+}

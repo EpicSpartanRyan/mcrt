@@ -1,0 +1,691 @@
+#include "app/App.h"
+
+#include "app/FileDialog.h"
+#include "app/FrameSetup.h"
+#include "convert/Process.h"
+#include "renderer/ImageExport.h"
+
+#define GLFW_INCLUDE_NONE
+#define GLFW_INCLUDE_VULKAN
+#include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+#include <stb_image_write.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+
+namespace fs = std::filesystem;
+
+namespace mcrt {
+
+namespace {
+std::string lowerExt(const std::string& path) {
+  std::string e = pathToUtf8(u8path(path).extension());
+  std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+  return e;
+}
+std::string timestampName(const char* prefix) {
+  std::time_t t = std::time(nullptr);
+  char buf[64];
+  std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", std::localtime(&t));
+  return std::string(prefix) + buf + ".png";
+}
+void checkVk(VkResult r) {
+  if (r != VK_SUCCESS) std::fprintf(stderr, "[imgui] VkResult %d\n", int(r));
+}
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------
+int App::run(const AppOptions& opts) {
+  opts_ = opts;
+  std::string error;
+  if (!initWindowAndVulkan(error)) {
+    std::fprintf(stderr, "ERROR: %s\n", error.c_str());
+    shutdown();
+    return 1;
+  }
+  initImGui();
+  if (!opts.presetFile.empty()) {
+    if (!loadSettingsJson(settings_, opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
+  }
+  converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+  if (!opts.inputFile.empty()) openFile(opts.inputFile);
+
+  lastTime_ = glfwGetTime();
+  while (!glfwWindowShouldClose(window_)) {
+    glfwPollEvents();
+    double now = glfwGetTime();
+    float dt = float(now - lastTime_);
+    lastTime_ = now;
+    frameMs_ = frameMs_ * 0.9f + dt * 1000.0f * 0.1f;
+
+    int fbw = 0, fbh = 0;
+    glfwGetFramebufferSize(window_, &fbw, &fbh);
+    if (fbw == 0 || fbh == 0) {
+      glfwWaitEvents();
+      continue;
+    }
+    if (swapDirty_ || uint32_t(fbw) != swap_.extent.width || uint32_t(fbh) != swap_.extent.height) {
+      if (!recreateSwapchain()) continue;
+    }
+
+    // Resultado de la conversión en segundo plano
+    SceneData scene;
+    std::string msg;
+    auto res = converter_.poll(scene, msg);
+    if (res == Converter::Result::Ready) {
+      tracer_.setScene(scene);
+      camera_.frame(scene.boundsMin, scene.boundsMax);
+      settings_.focusDistance = camera_.distance;
+      stats_.message = msg;
+      needReset_ = true;
+    } else if (res == Converter::Result::Failed) {
+      stats_.message = "ERROR: " + msg;
+    }
+
+    handleInput(dt);
+
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    // Estadísticas para la UI
+    const auto& si = tracer_.sceneInfo();
+    stats_.gpu = ctx_.deviceName;
+    stats_.hasScene = tracer_.hasScene();
+    stats_.scenePath = si.sourcePath;
+    stats_.blocks = si.blockCount;
+    stats_.triangles = si.indices.size() / 3;
+    stats_.emissiveTris = si.lights.size();
+    stats_.emissiveBlocks = si.emissiveBlockCount;
+    stats_.samples = view_.accumulated;
+    stats_.maxSamples = uint32_t(std::max(0, settings_.maxSamples));
+    stats_.frameMs = frameMs_;
+    stats_.renderW = view_.renderSize.width;
+    stats_.renderH = view_.renderSize.height;
+    stats_.outputW = view_.outputSize.width;
+    stats_.outputH = view_.outputSize.height;
+    stats_.dlssCompiled = DlssRR::compiledIn();
+    stats_.dlssAvailable = dlss_.available();
+    stats_.dlssStatus = dlss_.status();
+    stats_.optixCompiled = OptixDenoiser::compiledIn();
+    stats_.optixAvailable = optix_.available();
+    stats_.optixStatus = optix_.status();
+    stats_.optixMs = optix_.lastMs();
+    stats_.converting = converter_.busy();
+    stats_.convertStage = converter_.stage();
+    stats_.convertLog = converter_.log();
+    stats_.exporting = export_.active;
+    stats_.exportProgress = export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f;
+    if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
+    if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_, worldDialog_);
+    ImGui::Render();
+
+    processUiRequests();
+    renderFrame();
+
+    char title[256];
+    std::snprintf(title, sizeof(title), "mcrt - %s - %u muestras - %.1f ms",
+                  stats_.hasScene ? pathToUtf8(u8path(stats_.scenePath).filename()).c_str() : "sin escena",
+                  view_.accumulated, frameMs_);
+    glfwSetWindowTitle(window_, title);
+    ++frameCounter_;
+    if (!opts_.autoExport.empty() && !autoExportStarted_ && tracer_.hasScene()) {
+      startExport(opts_.autoExport, uint32_t(std::max(16, settings_.exportWidth)),
+                  uint32_t(std::max(16, settings_.exportHeight)), uint32_t(settings_.exportSamples));
+      autoExportStarted_ = true;
+    }
+    bool autoDone = opts_.autoExport.empty() || (autoExportStarted_ && !export_.active);
+    if (opts_.autoFrames > 0 && frameCounter_ > opts_.autoFrames + 2 && !converter_.busy() && autoDone) break;
+  }
+  if (!opts_.autoSavePreset.empty()) {
+    std::string err;
+    std::printf("[auto] preset %s: %s\n", opts_.autoSavePreset.c_str(),
+                saveSettingsJson(settings_, opts_.autoSavePreset, err) ? "guardado" : err.c_str());
+  }
+  shutdown();
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+bool App::initWindowAndVulkan(std::string& error) {
+  if (!glfwInit()) {
+    error = "glfwInit falló";
+    return false;
+  }
+  if (!glfwVulkanSupported()) {
+    error = "GLFW no encuentra un loader Vulkan";
+    return false;
+  }
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  window_ = glfwCreateWindow(opts_.width, opts_.height, "mcrt", nullptr, nullptr);
+  if (!window_) {
+    error = "No se pudo crear la ventana";
+    return false;
+  }
+  glfwSetWindowUserPointer(window_, this);
+  glfwSetDropCallback(window_, [](GLFWwindow* w, int count, const char** paths) {
+    auto* app = static_cast<App*>(glfwGetWindowUserPointer(w));
+    if (count > 0) app->onDrop(paths[0]);
+  });
+  glfwSetScrollCallback(window_, [](GLFWwindow* w, double, double dy) {
+    static_cast<App*>(glfwGetWindowUserPointer(w))->onScroll(dy);
+  });
+
+  uint32_t n = 0;
+  const char** exts = glfwGetRequiredInstanceExtensions(&n);
+  ContextCreateInfo ci;
+  ci.instanceExtensions.assign(exts, exts + n);
+  ci.swapchain = true;
+  ci.validation = opts_.validation;
+  ci.requestDlssExtensions = DlssRR::compiledIn();
+  ci.requestExternalMemory = OptixDenoiser::compiledIn();
+  if (const char* dev = std::getenv("MCRT_DEVICE")) ci.preferredDevice = dev;
+  if (!ctx_.init(ci, error)) return false;
+  if (glfwCreateWindowSurface(ctx_.instance, window_, nullptr, &surface_) != VK_SUCCESS) {
+    error = "glfwCreateWindowSurface falló";
+    return false;
+  }
+  int w, h;
+  glfwGetFramebufferSize(window_, &w, &h);
+  if (!swap_.create(ctx_, surface_, uint32_t(w), uint32_t(h), opts_.vsync)) {
+    error = "No se pudo crear el swapchain";
+    return false;
+  }
+
+  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = ctx_.commandPool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &ai, &cmdTrace_));
+  VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &ai, &cmdPresent_));
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+  VK_CHECK(vkCreateFence(ctx_.device, &fci, nullptr, &frameFence_));
+  VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  VK_CHECK(vkCreateSemaphore(ctx_.device, &sci, nullptr, &acquireSem_));
+
+  if (!tracer_.init(ctx_, pathToUtf8(u8path(executableDir()) / "shaders"), error)) return false;
+  dlss_.init(ctx_);
+  optix_.init(ctx_);
+  std::printf("[dlss] %s\n[optix] %s\n", dlss_.status().c_str(), optix_.status().c_str());
+  return true;
+}
+
+void App::initImGui() {
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.IniFilename = nullptr;
+  ImGui::StyleColorsDark();
+  ImGui::GetStyle().WindowRounding = 0.0f;
+  ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w = 0.92f;
+  ImGui_ImplGlfw_InitForVulkan(window_, true);
+  ImGui_ImplVulkan_InitInfo ii{};
+  ii.ApiVersion = VK_API_VERSION_1_3;
+  ii.Instance = ctx_.instance;
+  ii.PhysicalDevice = ctx_.physical;
+  ii.Device = ctx_.device;
+  ii.QueueFamily = ctx_.queueFamily;
+  ii.Queue = ctx_.queue;
+  ii.DescriptorPoolSize = 64;
+  ii.MinImageCount = 2;
+  ii.ImageCount = uint32_t(swap_.images.size());
+  ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+  ii.UseDynamicRendering = true;
+  ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
+  ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+  ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swap_.format;
+  ii.CheckVkResultFn = checkVk;
+  ImGui_ImplVulkan_Init(&ii);
+}
+
+void App::shutdown() {
+  if (ctx_.device) vkDeviceWaitIdle(ctx_.device);
+  if (ImGui::GetCurrentContext()) {
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+  }
+  if (export_.target.valid()) tracer_.destroyTarget(export_.target);
+  tracer_.destroyTarget(view_);
+  optix_.destroy();
+  dlss_.destroy();
+  tracer_.destroy();
+  if (ctx_.device) {
+    if (frameFence_) vkDestroyFence(ctx_.device, frameFence_, nullptr);
+    if (acquireSem_) vkDestroySemaphore(ctx_.device, acquireSem_, nullptr);
+    swap_.destroy(ctx_);
+  }
+  if (surface_) vkDestroySurfaceKHR(ctx_.instance, surface_, nullptr);
+  ctx_.destroy();
+  if (window_) glfwDestroyWindow(window_);
+  glfwTerminate();
+}
+
+bool App::recreateSwapchain() {
+  vkDeviceWaitIdle(ctx_.device);
+  int w, h;
+  glfwGetFramebufferSize(window_, &w, &h);
+  if (!swap_.create(ctx_, surface_, uint32_t(w), uint32_t(h), opts_.vsync)) return false;
+  // El semáforo de adquisición pudo quedar señalado si el acquire falló: recrearlo.
+  vkDestroySemaphore(ctx_.device, acquireSem_, nullptr);
+  VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  VK_CHECK(vkCreateSemaphore(ctx_.device, &sci, nullptr, &acquireSem_));
+  ImGui_ImplVulkan_SetMinImageCount(2);
+  swapDirty_ = false;
+  needReset_ = true;
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+void App::onDrop(const std::string& path) { openFile(path); }
+
+void App::onScroll(double dy) {
+  if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) return;
+  scrollAccum_ += float(dy);
+}
+
+void App::openFile(const std::string& path) {
+  std::string ext = lowerExt(path);
+  converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+  if (ext == ".json") {
+    std::string err;
+    stats_.message = loadSettingsJson(settings_, path, err) ? "Preset cargado: " + path : "ERROR: " + err;
+    return;
+  }
+  if (converter_.busy()) {
+    stats_.message = "Ya hay una conversión en curso";
+    return;
+  }
+  if (ext == ".glb" || ext == ".gltf") {
+    converter_.startGlb(path);
+  } else if (ext == ".zip") {
+    worldDialog_.zipPath = path;
+    worldDialog_.info = converter_.queryWorld(path);
+    if (worldDialog_.info.ok) {
+      worldDialog_.selection.centerX = worldDialog_.info.spawnX;
+      worldDialog_.selection.centerZ = worldDialog_.info.spawnZ;
+      // Rango Y por defecto alrededor del spawn: evita convertir la columna entera (-64..320)
+      worldDialog_.selection.minY = std::max(-64, worldDialog_.info.spawnY - 40);
+      worldDialog_.selection.maxY = std::min(320, worldDialog_.info.spawnY + 60);
+    }
+    worldDialog_.open = true;
+  } else if (ext == ".schem" || ext == ".schematic" || ext == ".litematic" || ext == ".nbt" || ext == ".mcstructure") {
+    converter_.startSchematic(path);
+  } else {
+    stats_.message = "Formato no soportado: " + ext;
+    return;
+  }
+  stats_.message = "Abriendo " + pathToUtf8(u8path(path).filename()) + "...";
+}
+
+void App::handleInput(float dt) {
+  ImGuiIO& io = ImGui::GetIO();
+  double x, y;
+  glfwGetCursorPos(window_, &x, &y);
+  int ww, wh, fw, fh;
+  glfwGetWindowSize(window_, &ww, &wh);
+  glfwGetFramebufferSize(window_, &fw, &fh);
+  double dx = x - lastX_, dy = y - lastY_;
+  lastX_ = x;
+  lastY_ = y;
+  float radius = tracer_.hasScene()
+                     ? glm::length(tracer_.sceneInfo().boundsMax - tracer_.sceneInfo().boundsMin) * 0.5f
+                     : 10.0f;
+
+  if (!io.WantCaptureMouse) {
+    bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS ||
+                 glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+    if (left && !leftDown_) {
+      pressX_ = x;
+      pressY_ = y;
+      dragging_ = false;
+    }
+    if (left && (std::abs(x - pressX_) + std::abs(y - pressY_) > 4.0)) dragging_ = true;
+    if (left && dragging_) camera_.orbit(float(dx) * 0.3f, float(dy) * 0.3f);
+    if (!left && leftDown_ && !dragging_ && view_.valid()) {
+      // Click sin arrastrar: enfocar en ese punto (lee la profundidad en GPU)
+      double sx = x * fw / std::max(1, ww), sy = y * fh / std::max(1, wh);
+      pickX_ = uint32_t(sx * view_.renderSize.width / std::max(1u, view_.outputSize.width));
+      pickY_ = uint32_t(sy * view_.renderSize.height / std::max(1u, view_.outputSize.height));
+      pickRequested_ = true;
+    }
+    leftDown_ = left;
+    if (right) camera_.pan(float(dx) / float(std::max(1, wh)), float(dy) / float(std::max(1, wh)));
+    if (scrollAccum_ != 0.0f) camera_.zoom(scrollAccum_);
+  } else {
+    leftDown_ = false;
+  }
+  scrollAccum_ = 0.0f;
+
+  if (!io.WantCaptureKeyboard) {
+    float speed = settings_.moveSpeed * std::max(2.0f, radius * 0.6f) * dt;
+    if (glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) speed *= 4.0f;
+    glm::vec3 m(0.0f);
+    if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
+    if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
+    if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
+    if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
+    if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
+    if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
+    if (m != glm::vec3(0.0f)) camera_.move(m * speed);
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) requests_.frameScene = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_P, false)) requests_.quickScreenshot = true;
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) requests_.openFile = true;
+  }
+}
+
+void App::processUiRequests() {
+  UiRequests r = requests_;
+  requests_ = UiRequests{};
+  if (r.openFile) {
+    std::string p = openFileDialog(FileKind::Scene);
+    if (!p.empty()) openFile(p);
+  }
+  if (r.frameScene && tracer_.hasScene()) camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
+  if (r.resetAccumulation) needReset_ = true;
+  if (r.savePreset) {
+    std::string p = saveFileDialog(FileKind::Preset, "preset.json");
+    std::string err;
+    if (!p.empty()) stats_.message = saveSettingsJson(settings_, p, err) ? "Preset guardado: " + p : "ERROR: " + err;
+  }
+  if (r.loadPreset) {
+    std::string p = openFileDialog(FileKind::Preset);
+    std::string err;
+    if (!p.empty()) stats_.message = loadSettingsJson(settings_, p, err) ? "Preset cargado: " + p : "ERROR: " + err;
+  }
+  if (r.quickScreenshot && tracer_.hasScene()) pendingQuickShot_ = timestampName("mcrt_captura_");
+  if (r.exportPng && tracer_.hasScene() && !export_.active) {
+    std::string p = saveFileDialog(FileKind::Png, timestampName("mcrt_render_"));
+    uint32_t w = settings_.exportWidth > 0 ? uint32_t(settings_.exportWidth) : view_.outputSize.width;
+    uint32_t h = settings_.exportHeight > 0 ? uint32_t(settings_.exportHeight) : view_.outputSize.height;
+    if (!p.empty()) startExport(p, w, h, uint32_t(settings_.exportSamples));
+  }
+  if (worldDialog_.confirmed) {
+    worldDialog_.confirmed = false;
+    converter_.configure(pathToUtf8(u8path(executableDir()) / "tools"), settings_.pythonExe, settings_.offlineConversion);
+    converter_.startWorld(worldDialog_.zipPath, worldDialog_.selection);
+    stats_.message = "Convirtiendo zona del mundo...";
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+void App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
+  w = std::clamp(w, 16u, 3840u);
+  h = std::clamp(h, 16u, 2160u);
+  tracer_.createTarget(export_.target, {w, h}, {w, h});
+  export_.active = true;
+  export_.samplesDone = 0;
+  export_.total = std::max(1u, samples);
+  export_.path = path;
+  stats_.message = "Exportando " + std::to_string(w) + "x" + std::to_string(h) + " a " + std::to_string(samples) + " spp...";
+}
+
+void App::finishExport() {
+  RenderTarget& t = export_.target;
+  PostSource src = PostSource::Accumulated;
+  if (settings_.optixDenoiser && optix_.available() && optix_.ensureSize(t.renderSize)) {
+    Camera cam = camera_;
+    cam.fovY = settings_.fov;
+    VkCommandBuffer cmd = ctx_.beginOneTime();
+    tracer_.recordOptixPack(cmd, t, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
+    ctx_.endOneTime(cmd);
+    if (optix_.denoise()) {
+      cmd = ctx_.beginOneTime();
+      tracer_.recordCopyOptixOutput(cmd, t, optix_.outputBuffer());
+      ctx_.endOneTime(cmd);
+      src = PostSource::Optix;
+    }
+    optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
+  }
+  VkCommandBuffer cmd = ctx_.beginOneTime();
+  tracer_.recordPost(cmd, t, makePostParams(settings_, src), src);
+  ctx_.endOneTime(cmd);
+  std::string err;
+  stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err)
+                       ? "PNG exportado (" + std::to_string(t.accumulated) + " spp" +
+                             (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path
+                       : "ERROR: " + err;
+  std::printf("%s\n", stats_.message.c_str());
+  tracer_.destroyTarget(t);
+  export_.active = false;
+}
+
+void App::renderFrame() {
+  VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+
+  // Resultados del frame anterior
+  if (pickPending_) {
+    float d = tracer_.pickResult();
+    if (d > 0.01f && d < 1e4f) {
+      settings_.focusDistance = d;
+      stats_.message = "Enfoque a " + std::to_string(d).substr(0, 6) + " bloques";
+    }
+    pickPending_ = false;
+  }
+  if (!pendingQuickShot_.empty() && view_.valid()) {
+    std::string err;
+    stats_.message = saveImagePng(ctx_, view_.ldr, pendingQuickShot_, err) ? "Captura: " + pendingQuickShot_ : err;
+    pendingQuickShot_.clear();
+  }
+
+  uint32_t imageIndex = 0;
+  VkResult ar = vkAcquireNextImageKHR(ctx_.device, swap_.handle, UINT64_MAX, acquireSem_, VK_NULL_HANDLE, &imageIndex);
+  if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
+    swapDirty_ = true;
+    return;
+  }
+  VK_CHECK(vkResetFences(ctx_.device, 1, &frameFence_));
+
+  // Tamaños: salida = ventana, render = ventana * escala
+  VkExtent2D os = swap_.extent;
+  float scale = std::clamp(settings_.renderScale, 0.25f, 1.0f);
+  VkExtent2D rs = {std::max(1u, uint32_t(os.width * scale)), std::max(1u, uint32_t(os.height * scale))};
+  if (!view_.valid() || view_.renderSize.width != rs.width || view_.renderSize.height != rs.height ||
+      view_.outputSize.width != os.width || view_.outputSize.height != os.height) {
+    tracer_.createTarget(view_, rs, os);
+    needReset_ = true;
+  }
+
+  bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os);
+  bool optixActive = !dlssActive && settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
+                     optix_.ensureSize(rs);
+  stats_.dlssActive = dlssActive;
+  stats_.optixActive = optixActive;
+
+  uint64_t h = settings_.renderHash();
+  if (h != lastHash_ || !(camera_ == lastCamera_)) needReset_ = true;
+  bool dlssReset = needReset_ && (dlssActive != dlssWasActive_ || h != lastHash_);
+  if (needReset_) {
+    view_.accumulated = 0;
+    optixValid_ = false;
+    optixLastSamples_ = 0;
+  }
+
+  Camera cam = camera_;
+  cam.fovY = settings_.fov;
+  FrameInputs fi;
+  fi.settings = &settings_;
+  fi.camera = camera_;
+  fi.aspect = float(os.width) / float(os.height);
+  fi.accumulate = !dlssActive;
+  fi.useJitter = dlssActive;
+  fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
+  fi.samplesPerFrame = settings_.samplesPerFrame;
+  fi.prevViewProj = prevViewProj_;
+  gpu::FrameUniforms fu = makeFrameUniforms(fi);
+  if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
+
+  const bool exporting = export_.active;
+  const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
+  const bool traceView = !exporting && tracer_.hasScene() && (dlssActive || maxS == 0 || view_.accumulated < maxS);
+
+  // ---- Fase 1: trazado (+ empaquetado OptiX) ----
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  VK_CHECK(vkResetCommandBuffer(cmdTrace_, 0));
+  VK_CHECK(vkBeginCommandBuffer(cmdTrace_, &bi));
+  if (traceView) {
+    tracer_.recordTimestamp(cmdTrace_, 0);
+    tracer_.recordTrace(cmdTrace_, view_, fu);
+    tracer_.recordTimestamp(cmdTrace_, 1);
+  }
+  if (exporting) {
+    FrameInputs fe = fi;
+    fe.aspect = float(export_.target.outputSize.width) / float(export_.target.outputSize.height);
+    fe.accumulate = true;
+    fe.useJitter = false;
+    fe.jitter = glm::vec2(0.0f);
+    uint32_t remaining = export_.total - export_.samplesDone;
+    // Lotes pequeños: evita superar el TDR de Windows (~2 s) en resoluciones 4K
+    uint32_t batch = std::min(remaining, std::max(1u, uint32_t(settings_.samplesPerFrame) * 2u));
+    fe.samplesPerFrame = int(batch);
+    gpu::FrameUniforms fue = makeFrameUniforms(fe);
+    fue.prevViewProj = fue.viewProj;
+    tracer_.recordTimestamp(cmdTrace_, 0);
+    tracer_.recordTrace(cmdTrace_, export_.target, fue);
+    tracer_.recordTimestamp(cmdTrace_, 1);
+    export_.samplesDone += batch;
+  }
+  bool optixDue = optixActive && traceView &&
+                  (view_.accumulated - optixLastSamples_ >= uint32_t(std::max(1, settings_.optixEveryNFrames)) ||
+                   (maxS && view_.accumulated >= maxS) || !optixValid_);
+  if (optixDue)
+    tracer_.recordOptixPack(cmdTrace_, view_, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
+  if (pickRequested_ && tracer_.hasScene()) {
+    tracer_.recordPick(cmdTrace_, view_, pickX_, pickY_);
+    pickPending_ = true;
+    pickRequested_ = false;
+  }
+  VK_CHECK(vkEndCommandBuffer(cmdTrace_));
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmdTrace_;
+  VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si, VK_NULL_HANDLE));
+
+  bool copyOptix = false;
+  if (optixDue) {
+    VK_CHECK(vkQueueWaitIdle(ctx_.queue));
+    if (optix_.denoise()) {
+      optixValid_ = true;
+      optixLastSamples_ = view_.accumulated;
+      copyOptix = true;
+    }
+  }
+
+  // ---- Fase 2: DLSS / post / UI / presentación ----
+  VK_CHECK(vkResetCommandBuffer(cmdPresent_, 0));
+  VK_CHECK(vkBeginCommandBuffer(cmdPresent_, &bi));
+  PostSource src = PostSource::Accumulated;
+  if (dlssActive && traceView) {
+    if (dlss_.evaluate(cmdPresent_, view_, cam.view(), cam.projection(fi.aspect), fi.jitter, dlssReset, frameMs_))
+      src = PostSource::Dlss;
+  }
+  if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
+  if (optixActive && optixValid_) src = PostSource::Optix;
+  tracer_.recordPost(cmdPresent_, view_, makePostParams(settings_, src), src);
+
+  VkImage swapImg = swap_.images[imageIndex];
+  transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  if (tracer_.hasScene()) {
+    VkImageBlit blit{};
+    blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit.srcOffsets[1] = {int32_t(view_.outputSize.width), int32_t(view_.outputSize.height), 1};
+    blit.dstOffsets[1] = {int32_t(swap_.extent.width), int32_t(swap_.extent.height), 1};
+    vkCmdBlitImage(cmdPresent_, view_.ldr.image, VK_IMAGE_LAYOUT_GENERAL, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   1, &blit, VK_FILTER_NEAREST);
+  } else {
+    VkClearColorValue c{{0.08f, 0.09f, 0.11f, 1.0f}};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &range);
+  }
+  transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  VkRenderingAttachmentInfo att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  att.imageView = swap_.views[imageIndex];
+  att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea = {{0, 0}, swap_.extent};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &att;
+  vkCmdBeginRendering(cmdPresent_, &ri);
+  ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmdPresent_);
+  vkCmdEndRendering(cmdPresent_);
+
+  // Captura automática de la ventana completa (UI incluida) para pruebas
+  Buffer capture;
+  bool capturing = !opts_.autoScreenshot.empty() && frameCounter_ == opts_.autoFrames && !converter_.busy();
+  if (capturing) {
+    capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           MemoryUsage::GpuToCpu);
+    transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {swap_.extent.width, swap_.extent.height, 1};
+    vkCmdCopyImageToBuffer(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture.buffer, 1, &region);
+    transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+  } else {
+    transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+  }
+  VK_CHECK(vkEndCommandBuffer(cmdPresent_));
+
+  VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+  VkSubmitInfo si2{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si2.waitSemaphoreCount = 1;
+  si2.pWaitSemaphores = &acquireSem_;
+  si2.pWaitDstStageMask = &waitStage;
+  si2.commandBufferCount = 1;
+  si2.pCommandBuffers = &cmdPresent_;
+  si2.signalSemaphoreCount = 1;
+  si2.pSignalSemaphores = &swap_.renderDone[imageIndex];
+  VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si2, frameFence_));
+
+  VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  pi.waitSemaphoreCount = 1;
+  pi.pWaitSemaphores = &swap_.renderDone[imageIndex];
+  pi.swapchainCount = 1;
+  pi.pSwapchains = &swap_.handle;
+  pi.pImageIndices = &imageIndex;
+  VkResult pr = vkQueuePresentKHR(ctx_.queue, &pi);
+  if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) swapDirty_ = true;
+
+  if (capturing) {
+    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+    std::vector<uint8_t> px(size_t(swap_.extent.width) * swap_.extent.height * 4);
+    std::memcpy(px.data(), capture.mapped, px.size());
+    bool bgra = swap_.format == VK_FORMAT_B8G8R8A8_UNORM || swap_.format == VK_FORMAT_B8G8R8A8_SRGB;
+    for (size_t i = 0; i < px.size(); i += 4) {
+      if (bgra) std::swap(px[i], px[i + 2]);
+      px[i + 3] = 255;
+    }
+    stbi_write_png(opts_.autoScreenshot.c_str(), int(swap_.extent.width), int(swap_.extent.height), 4, px.data(),
+                   int(swap_.extent.width * 4));
+    std::printf("[auto] captura de la ventana: %s (%u muestras)\n", opts_.autoScreenshot.c_str(), view_.accumulated);
+    destroyBuffer(ctx_, capture);
+  }
+
+  if (traceView || exporting) {
+    // El tiempo del pase de trazado se lee tras completar el frame (siguiente iteración)
+    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+    float ms = tracer_.lastTraceMs();
+    if (ms >= 0) stats_.traceMs = stats_.traceMs * 0.8f + ms * 0.2f;
+  }
+
+  prevViewProj_ = fu.viewProj;
+  lastHash_ = h;
+  lastCamera_ = camera_;
+  needReset_ = false;
+  dlssWasActive_ = dlssActive;
+  if (exporting && export_.samplesDone >= export_.total) finishExport();
+}
+
+}  // namespace mcrt

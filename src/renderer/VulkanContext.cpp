@@ -1,0 +1,459 @@
+#include "renderer/VulkanContext.h"
+
+#include "renderer/DlssRR.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+
+namespace mcrt {
+
+VkExt vkx;
+
+const char* vkResultName(VkResult r) {
+  switch (r) {
+#define C(x) case x: return #x;
+    C(VK_SUCCESS) C(VK_NOT_READY) C(VK_TIMEOUT) C(VK_INCOMPLETE) C(VK_ERROR_OUT_OF_HOST_MEMORY)
+    C(VK_ERROR_OUT_OF_DEVICE_MEMORY) C(VK_ERROR_INITIALIZATION_FAILED) C(VK_ERROR_DEVICE_LOST)
+    C(VK_ERROR_MEMORY_MAP_FAILED) C(VK_ERROR_LAYER_NOT_PRESENT) C(VK_ERROR_EXTENSION_NOT_PRESENT)
+    C(VK_ERROR_FEATURE_NOT_PRESENT) C(VK_ERROR_INCOMPATIBLE_DRIVER) C(VK_ERROR_TOO_MANY_OBJECTS)
+    C(VK_ERROR_FORMAT_NOT_SUPPORTED) C(VK_ERROR_SURFACE_LOST_KHR) C(VK_SUBOPTIMAL_KHR)
+    C(VK_ERROR_OUT_OF_DATE_KHR) C(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)
+#undef C
+    default: return "VK_ERROR_?";
+  }
+}
+
+void vkFail(VkResult r, const char* expr, const char* file, int line) {
+  std::fprintf(stderr, "[vulkan] %s falló con %s (%d) en %s:%d\n", expr, vkResultName(r), int(r), file, line);
+  std::fflush(stderr);
+  std::abort();
+}
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                    VkDebugUtilsMessageTypeFlagsEXT,
+                                                    const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
+  if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+    std::fprintf(stderr, "[validation] %s\n", data->pMessage);
+  return VK_FALSE;
+}
+
+static bool hasExtension(const std::vector<VkExtensionProperties>& list, const char* name) {
+  for (auto& e : list)
+    if (std::strcmp(e.extensionName, name) == 0) return true;
+  return false;
+}
+
+bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
+  // ---------------- Instancia ----------------
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.pApplicationName = "mcrt";
+  app.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+  app.pEngineName = "mcrt";
+  app.apiVersion = VK_API_VERSION_1_3;
+
+  uint32_t count = 0;
+  vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> instAvail(count);
+  vkEnumerateInstanceExtensionProperties(nullptr, &count, instAvail.data());
+
+  std::vector<std::string> instExtStr;
+  for (auto* e : info.instanceExtensions) instExtStr.push_back(e);
+  bool validation = info.validation;
+  if (validation && hasExtension(instAvail, VK_EXT_DEBUG_UTILS_EXTENSION_NAME))
+    instExtStr.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+  else
+    validation = false;
+#ifdef MCRT_HAS_DLSS
+  if (info.requestDlssExtensions) {
+    for (auto& e : DlssRR::requiredInstanceExtensions())
+      if (hasExtension(instAvail, e.c_str())) instExtStr.push_back(e);
+  }
+#endif
+  if (info.requestExternalMemory && hasExtension(instAvail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME))
+    instExtStr.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+  std::sort(instExtStr.begin(), instExtStr.end());
+  instExtStr.erase(std::unique(instExtStr.begin(), instExtStr.end()), instExtStr.end());
+  std::vector<const char*> instExt;
+  for (auto& s : instExtStr) instExt.push_back(s.c_str());
+
+  const char* layer = "VK_LAYER_KHRONOS_validation";
+  VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ici.pApplicationInfo = &app;
+  ici.enabledExtensionCount = uint32_t(instExt.size());
+  ici.ppEnabledExtensionNames = instExt.data();
+  if (validation) {
+    uint32_t lc = 0;
+    vkEnumerateInstanceLayerProperties(&lc, nullptr);
+    std::vector<VkLayerProperties> layers(lc);
+    vkEnumerateInstanceLayerProperties(&lc, layers.data());
+    bool found = std::any_of(layers.begin(), layers.end(), [&](auto& l) { return std::strcmp(l.layerName, layer) == 0; });
+    if (found) {
+      ici.enabledLayerCount = 1;
+      ici.ppEnabledLayerNames = &layer;
+    } else {
+      std::fprintf(stderr, "[vulkan] capa de validación no instalada; continúo sin ella\n");
+    }
+  }
+  VkResult r = vkCreateInstance(&ici, nullptr, &instance);
+  if (r != VK_SUCCESS) {
+    error = std::string("vkCreateInstance: ") + vkResultName(r) + " (¿driver Vulkan 1.3 instalado?)";
+    return false;
+  }
+  if (validation) {
+    auto fn = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT");
+    VkDebugUtilsMessengerCreateInfoEXT dci{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    dci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    dci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                      VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    dci.pfnUserCallback = debugCallback;
+    if (fn) fn(instance, &dci, nullptr, &messenger);
+  }
+
+  // ---------------- Dispositivo físico ----------------
+  vkEnumeratePhysicalDevices(instance, &count, nullptr);
+  std::vector<VkPhysicalDevice> devices(count);
+  vkEnumeratePhysicalDevices(instance, &count, devices.data());
+  const char* required[] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                            VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+  int bestScore = -1;
+  std::string rejected;
+  for (auto pd : devices) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(pd, &p);
+    uint32_t ec = 0;
+    vkEnumerateDeviceExtensionProperties(pd, nullptr, &ec, nullptr);
+    std::vector<VkExtensionProperties> ext(ec);
+    vkEnumerateDeviceExtensionProperties(pd, nullptr, &ec, ext.data());
+    bool ok = p.apiVersion >= VK_API_VERSION_1_3;
+    for (auto* e : required) ok = ok && hasExtension(ext, e);
+    if (info.swapchain) ok = ok && hasExtension(ext, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (!ok) {
+      rejected += std::string(" ") + p.deviceName + " (sin ray query/AS o Vulkan<1.3);";
+      continue;
+    }
+    int score = 1;
+    if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score += 100;
+    if (p.vendorID == 0x10DE) score += 50;  // NVIDIA
+    if (!info.preferredDevice.empty() && std::string(p.deviceName).find(info.preferredDevice) != std::string::npos)
+      score += 1000;
+    if (score > bestScore) {
+      bestScore = score;
+      physical = pd;
+    }
+  }
+  if (!physical) {
+    error = "No hay GPU con Vulkan 1.3 + VK_KHR_ray_query + VK_KHR_acceleration_structure." + rejected;
+    return false;
+  }
+  vkGetPhysicalDeviceProperties(physical, &props);
+  vkGetPhysicalDeviceMemoryProperties(physical, &memProps);
+  deviceName = props.deviceName;
+  isNvidia = props.vendorID == 0x10DE;
+
+  VkPhysicalDeviceAccelerationStructurePropertiesKHR asp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+  VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  p2.pNext = &asp;
+  vkGetPhysicalDeviceProperties2(physical, &p2);
+  asScratchAlignment = std::max(1u, asp.minAccelerationStructureScratchOffsetAlignment);
+
+  // ---------------- Cola ----------------
+  vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+  std::vector<VkQueueFamilyProperties> qf(count);
+  vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, qf.data());
+  queueFamily = UINT32_MAX;
+  for (uint32_t i = 0; i < count; ++i)
+    if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+      queueFamily = i;
+      break;
+    }
+  if (queueFamily == UINT32_MAX) {
+    error = "No hay cola gráfica+compute";
+    return false;
+  }
+
+  // ---------------- Extensiones de dispositivo ----------------
+  uint32_t ec = 0;
+  vkEnumerateDeviceExtensionProperties(physical, nullptr, &ec, nullptr);
+  std::vector<VkExtensionProperties> devAvail(ec);
+  vkEnumerateDeviceExtensionProperties(physical, nullptr, &ec, devAvail.data());
+  std::vector<std::string> devExt(std::begin(required), std::end(required));
+  if (info.swapchain) devExt.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#ifdef MCRT_HAS_DLSS
+  if (info.requestDlssExtensions && isNvidia) {
+    auto ngxExt = DlssRR::requiredDeviceExtensions(instance, physical);
+    bool all = !ngxExt.empty();
+    for (auto& e : ngxExt) {
+      if (hasExtension(devAvail, e.c_str())) devExt.push_back(e);
+      else {
+        std::fprintf(stderr, "[dlss] extensión requerida por NGX no disponible: %s\n", e.c_str());
+        all = false;
+      }
+    }
+    dlssExtensionsEnabled = all;
+  }
+#endif
+  if (info.requestExternalMemory) {
+#ifdef _WIN32
+    const char* extMem = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+#else
+    const char* extMem = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+#endif
+    if (hasExtension(devAvail, extMem)) {
+      devExt.push_back(extMem);
+      externalMemoryEnabled = true;
+    }
+  }
+  std::sort(devExt.begin(), devExt.end());
+  devExt.erase(std::unique(devExt.begin(), devExt.end()), devExt.end());
+  enabledDeviceExtensions = devExt;
+  std::vector<const char*> devExtC;
+  for (auto& s : devExt) devExtC.push_back(s.c_str());
+
+  // ---------------- Features ----------------
+  VkPhysicalDeviceRayQueryFeaturesKHR rq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+  rq.rayQuery = VK_TRUE;
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+  as.accelerationStructure = VK_TRUE;
+  as.pNext = &rq;
+  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  f13.dynamicRendering = VK_TRUE;
+  f13.synchronization2 = VK_TRUE;
+  f13.maintenance4 = VK_TRUE;
+  f13.pNext = &as;
+  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  f12.bufferDeviceAddress = VK_TRUE;
+  f12.descriptorIndexing = VK_TRUE;
+  f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+  f12.runtimeDescriptorArray = VK_TRUE;
+  f12.scalarBlockLayout = VK_TRUE;
+  f12.timelineSemaphore = VK_TRUE;
+  f12.pNext = &f13;
+  VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+  f11.pNext = &f12;
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  f2.features.shaderInt64 = VK_TRUE;
+  f2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+  f2.pNext = &f11;
+
+  // Comprobar soporte real de las features pedidas
+  {
+    VkPhysicalDeviceRayQueryFeaturesKHR qrq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR qas{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    qas.pNext = &qrq;
+    VkPhysicalDeviceVulkan13Features q13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    q13.pNext = &qas;
+    VkPhysicalDeviceVulkan12Features q12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    q12.pNext = &q13;
+    VkPhysicalDeviceFeatures2 q2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    q2.pNext = &q12;
+    vkGetPhysicalDeviceFeatures2(physical, &q2);
+    std::string missing;
+    if (!qrq.rayQuery) missing += " rayQuery";
+    if (!qas.accelerationStructure) missing += " accelerationStructure";
+    if (!q13.dynamicRendering) missing += " dynamicRendering";
+    if (!q13.synchronization2) missing += " synchronization2";
+    if (!q12.bufferDeviceAddress) missing += " bufferDeviceAddress";
+    if (!q12.shaderSampledImageArrayNonUniformIndexing) missing += " nonUniformIndexing";
+    if (!missing.empty()) {
+      error = "La GPU " + deviceName + " no soporta:" + missing;
+      return false;
+    }
+    f12.scalarBlockLayout = q12.scalarBlockLayout;
+    f12.timelineSemaphore = q12.timelineSemaphore;
+    f2.features.shaderInt64 = q2.features.shaderInt64;
+    f2.features.shaderStorageImageWriteWithoutFormat = q2.features.shaderStorageImageWriteWithoutFormat;
+  }
+
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qci.queueFamilyIndex = queueFamily;
+  qci.queueCount = 1;
+  qci.pQueuePriorities = &prio;
+  VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.pNext = &f2;
+  dci.queueCreateInfoCount = 1;
+  dci.pQueueCreateInfos = &qci;
+  dci.enabledExtensionCount = uint32_t(devExtC.size());
+  dci.ppEnabledExtensionNames = devExtC.data();
+  r = vkCreateDevice(physical, &dci, nullptr, &device);
+  if (r != VK_SUCCESS) {
+    error = std::string("vkCreateDevice: ") + vkResultName(r);
+    return false;
+  }
+  vkGetDeviceQueue(device, queueFamily, 0, &queue);
+
+  vkx.createAS = (PFN_vkCreateAccelerationStructureKHR)vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR");
+  vkx.destroyAS = (PFN_vkDestroyAccelerationStructureKHR)vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR");
+  vkx.getASBuildSizes = (PFN_vkGetAccelerationStructureBuildSizesKHR)vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR");
+  vkx.cmdBuildAS = (PFN_vkCmdBuildAccelerationStructuresKHR)vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR");
+  vkx.getASAddress = (PFN_vkGetAccelerationStructureDeviceAddressKHR)vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR");
+#ifdef _WIN32
+  vkx.getMemoryWin32Handle = (PFN_vkGetMemoryWin32HandleKHR)vkGetDeviceProcAddr(device, "vkGetMemoryWin32HandleKHR");
+#else
+  vkx.getMemoryFd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR");
+#endif
+
+  VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  pci.queueFamilyIndex = queueFamily;
+  VK_CHECK(vkCreateCommandPool(device, &pci, nullptr, &commandPool));
+
+  std::printf("[vulkan] GPU: %s (driver %u.%u, API %u.%u.%u)%s\n", deviceName.c_str(),
+              VK_VERSION_MAJOR(props.driverVersion), VK_VERSION_MINOR(props.driverVersion),
+              VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+              VK_API_VERSION_PATCH(props.apiVersion), isNvidia ? " [NVIDIA]" : "");
+  return true;
+}
+
+void VulkanContext::destroy() {
+  if (device) {
+    vkDeviceWaitIdle(device);
+    if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
+    vkDestroyDevice(device, nullptr);
+  }
+  if (messenger) {
+    auto fn = (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT");
+    if (fn) fn(instance, messenger, nullptr);
+  }
+  if (instance) vkDestroyInstance(instance, nullptr);
+  device = VK_NULL_HANDLE;
+  instance = VK_NULL_HANDLE;
+}
+
+uint32_t VulkanContext::findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags flags) const {
+  for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+    if ((typeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & flags) == flags) return i;
+  // Sin coincidencia exacta: aceptar cualquier tipo compatible (p.ej. host-visible sin coherent)
+  for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i)
+    if (typeBits & (1u << i)) return i;
+  return 0;
+}
+
+VkCommandBuffer VulkanContext::beginOneTime() const {
+  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = commandPool;
+  ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = 1;
+  VkCommandBuffer cmd;
+  VK_CHECK(vkAllocateCommandBuffers(device, &ai, &cmd));
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+  return cmd;
+}
+
+void VulkanContext::endOneTime(VkCommandBuffer cmd) const {
+  VK_CHECK(vkEndCommandBuffer(cmd));
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkFence fence;
+  VK_CHECK(vkCreateFence(device, &fci, nullptr, &fence));
+  VK_CHECK(vkQueueSubmit(queue, 1, &si, fence));
+  VK_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+  vkDestroyFence(device, fence, nullptr);
+  vkFreeCommandBuffers(device, commandPool, 1, &cmd);
+}
+
+// ---------------------------------------------------------------------------
+bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width, uint32_t height, bool vsync) {
+  VkSurfaceCapabilitiesKHR caps;
+  VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx.physical, surface, &caps));
+  VkBool32 presentOk = VK_FALSE;
+  vkGetPhysicalDeviceSurfaceSupportKHR(ctx.physical, ctx.queueFamily, surface, &presentOk);
+  if (!presentOk) {
+    std::fprintf(stderr, "[vulkan] la cola elegida no puede presentar en la ventana\n");
+    return false;
+  }
+  uint32_t n = 0;
+  vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, nullptr);
+  std::vector<VkSurfaceFormatKHR> formats(n);
+  vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, formats.data());
+  // UNORM: el pase de post ya aplica la gamma de salida.
+  VkSurfaceFormatKHR chosen = formats[0];
+  for (auto f : formats)
+    if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
+        f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+      chosen = f;
+      break;
+    }
+  format = chosen.format;
+
+  vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physical, surface, &n, nullptr);
+  std::vector<VkPresentModeKHR> modes(n);
+  vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physical, surface, &n, modes.data());
+  VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+  if (!vsync)
+    for (auto m : modes)
+      if (m == VK_PRESENT_MODE_MAILBOX_KHR || m == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+        mode = m;
+        if (m == VK_PRESENT_MODE_MAILBOX_KHR) break;
+      }
+
+  extent = caps.currentExtent;
+  if (extent.width == UINT32_MAX) {
+    extent.width = std::clamp(width, caps.minImageExtent.width, caps.maxImageExtent.width);
+    extent.height = std::clamp(height, caps.minImageExtent.height, caps.maxImageExtent.height);
+  }
+  if (extent.width == 0 || extent.height == 0) return false;
+
+  uint32_t imageCount = std::max(caps.minImageCount + 1, 3u);
+  if (caps.maxImageCount) imageCount = std::min(imageCount, caps.maxImageCount);
+
+  VkSwapchainKHR old = handle;
+  VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+  sci.surface = surface;
+  sci.minImageCount = imageCount;
+  sci.imageFormat = chosen.format;
+  sci.imageColorSpace = chosen.colorSpace;
+  sci.imageExtent = extent;
+  sci.imageArrayLayers = 1;
+  sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  sci.preTransform = caps.currentTransform;
+  sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+  sci.presentMode = mode;
+  sci.clipped = VK_TRUE;
+  sci.oldSwapchain = old;
+  VK_CHECK(vkCreateSwapchainKHR(ctx.device, &sci, nullptr, &handle));
+  if (old) {
+    for (auto v : views) vkDestroyImageView(ctx.device, v, nullptr);
+    for (auto s : renderDone) vkDestroySemaphore(ctx.device, s, nullptr);
+    vkDestroySwapchainKHR(ctx.device, old, nullptr);
+  }
+
+  vkGetSwapchainImagesKHR(ctx.device, handle, &n, nullptr);
+  images.resize(n);
+  vkGetSwapchainImagesKHR(ctx.device, handle, &n, images.data());
+  views.resize(n);
+  renderDone.resize(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = images[i];
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = format;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(ctx.device, &vci, nullptr, &views[i]));
+    VkSemaphoreCreateInfo sci2{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VK_CHECK(vkCreateSemaphore(ctx.device, &sci2, nullptr, &renderDone[i]));
+  }
+  return true;
+}
+
+void Swapchain::destroy(VulkanContext& ctx) {
+  for (auto v : views) vkDestroyImageView(ctx.device, v, nullptr);
+  for (auto s : renderDone) vkDestroySemaphore(ctx.device, s, nullptr);
+  views.clear();
+  renderDone.clear();
+  images.clear();
+  if (handle) vkDestroySwapchainKHR(ctx.device, handle, nullptr);
+  handle = VK_NULL_HANDLE;
+}
+
+}  // namespace mcrt
