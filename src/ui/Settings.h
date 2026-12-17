@@ -79,6 +79,10 @@ struct RenderSettings {
 
 bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error);
 bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error);
+// Mismo formato que los presets, como texto (lo usa el servidor MCP). Aplicar acepta JSON parcial.
+std::string settingsToJsonText(const RenderSettings& s, int indent = -1);
+bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::string& error);
+void clampSettings(RenderSettings& s);  // límites seguros para valores que no vienen de la UI
 
 // Sol a partir de la hora: dirección (hacia el sol) e irradiancia/colores de cielo resultantes.
 struct SunSky {

@@ -6,11 +6,24 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 
 namespace mcrt {
+
+std::string executablePath() {
+#ifdef _WIN32
+  wchar_t buf[MAX_PATH];
+  DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  return pathToUtf8(std::filesystem::path(std::wstring(buf, n)));
+#else
+  std::error_code ec;
+  auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+  return ec ? std::string() : p.string();
+#endif
+}
 
 std::string executableDir() {
 #ifdef _WIN32
@@ -126,5 +139,47 @@ int runProcess(const std::vector<std::string>& args, std::string& output,
   return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 #endif
+
+#ifdef _WIN32
+bool spawnDetached(const std::vector<std::string>& args) {
+  std::wstring cmd;
+  for (auto& a : args) cmd += (cmd.empty() ? L"" : L" ") + quoteArg(widen(a));
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::wstring exe = widen(args.at(0));
+  if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                      nullptr, nullptr, &si, &pi))
+    return false;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+#else
+bool spawnDetached(const std::vector<std::string>& args) {
+  pid_t pid = fork();
+  if (pid < 0) return false;
+  if (pid == 0) {
+    // Doble fork: el proceso final no queda como hijo (ni zombi) del que lo lanza
+    if (fork() != 0) _exit(0);
+    setsid();
+    int devnull = open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      dup2(devnull, 0);
+      dup2(devnull, 1);
+      dup2(devnull, 2);
+    }
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    execv(argv[0], argv.data());
+    _exit(127);
+  }
+  int st = 0;
+  waitpid(pid, &st, 0);
+  return true;
+}
+#endif
+
 
 }  // namespace mcrt

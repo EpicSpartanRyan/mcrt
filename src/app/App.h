@@ -8,9 +8,12 @@
 #include "ui/Settings.h"
 #include "ui/SettingsPanel.h"
 
+#include <memory>
 #include <string>
 
 struct GLFWwindow;
+
+namespace mcrt { class McpServer; }
 
 namespace mcrt {
 
@@ -25,10 +28,15 @@ struct AppOptions {
   int         autoFrames = 0;
   std::string autoExport;      // exportar PNG (ruta de la UI) en cuanto haya escena
   std::string autoSavePreset;  // guardar preset (ruta de la UI) al salir
+  // Servidor MCP para agentes de IA (http://127.0.0.1:<puerto>/mcp)
+  bool        mcp = true;
+  int         mcpPort = 47800;
 };
 
 class App {
 public:
+  App();
+  ~App();
   int run(const AppOptions& opts);
 
   void onDrop(const std::string& path);
@@ -47,6 +55,20 @@ private:
   void startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
   void resetAccumulation() { needReset_ = true; }
   void updateEnvironment();   // carga/descarga el HDRI si cambió la selección
+
+  // Agentes de IA (AppMcp.cpp)
+  void startMcp();
+  void registerMcpTools();
+  void drawAiButtonAndPanel();
+  std::string agentPrompt() const;
+  std::string mcpClientConfig(bool stdio) const;
+  std::unique_ptr<McpServer> mcp_;
+  std::string mcpStatus_;
+  bool        showAiPanel_ = false;
+  bool        mcpEnabled_ = true;
+  uint64_t    convertSerial_ = 0;     // +1 cada vez que termina una conversión (bien o mal)
+  bool        lastConvertOk_ = false;
+  std::string lastConvertMsg_;
 
   AppOptions      opts_;
   GLFWwindow*     window_ = nullptr;

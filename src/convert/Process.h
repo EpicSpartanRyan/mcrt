@@ -12,6 +12,9 @@ int runProcess(const std::vector<std::string>& args, std::string& output,
                const std::function<void(const std::string&)>& onLine = {});
 
 std::string executableDir();   // carpeta del ejecutable actual (UTF-8)
+std::string executablePath();  // ruta completa del ejecutable actual (UTF-8)
+// Lanza un proceso independiente (sin heredar consola ni stdin/stdout). false si no se pudo.
+bool spawnDetached(const std::vector<std::string>& args);
 
 // Ruta desde un std::string UTF-8 (en MSVC, path(std::string) usaría la página de códigos ANSI
 // y rompería rutas con acentos como C:\Users\José).

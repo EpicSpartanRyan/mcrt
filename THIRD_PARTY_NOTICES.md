@@ -16,6 +16,7 @@ Minecraft is a trademark of Mojang Synergies AB. See the
 |---|---|---|---|
 | [GLFW](https://www.glfw.org) | 3.4 | zlib | `licenses/glfw-zlib.txt` |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.91.9 | MIT | `licenses/dear-imgui-MIT.txt` |
+| [cpp-httplib](https://github.com/yhirose/cpp-httplib) | 0.71.0 | MIT | `licenses/cpp-httplib-MIT.txt` |
 | [tinygltf](https://github.com/syoyo/tinygltf) | 2.9.6 | MIT | `licenses/tinygltf-MIT.txt` |
 | [stb_image / stb_image_write](https://github.com/nothings/stb) (via tinygltf) | | MIT or public domain | `licenses/stb.txt` |
 | [nlohmann/json](https://github.com/nlohmann/json) (via tinygltf) | 3.10.4 | MIT | `licenses/nlohmann-json.txt` |

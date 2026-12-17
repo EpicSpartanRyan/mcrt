@@ -69,6 +69,8 @@ set(MCRT_SOURCES
   src/renderer/ImageExport.cpp
   src/scene/GltfLoader.cpp
   src/scene/Environment.cpp
+  src/mcp/McpServer.cpp
+  src/app/AppMcp.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp
   src/ui/Settings.cpp
@@ -81,13 +83,14 @@ set(MCRT_SOURCES
 )
 add_executable(mcrt ${MCRT_SOURCES})
 add_dependencies(mcrt mcrt_shaders)
-target_include_directories(mcrt PRIVATE src)
+target_include_directories(mcrt PRIVATE src ${httplib_SOURCE_DIR})
 target_link_libraries(mcrt PRIVATE Vulkan::Vulkan glfw imgui_vk tinygltf_headers glm::glm miniz)
 target_compile_definitions(mcrt PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL
   MCRT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 if(WIN32)
   # Tipos Win32 de Vulkan (vkGetMemoryWin32HandleKHR para el interop con CUDA/OptiX)
-  target_compile_definitions(mcrt PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_definitions(mcrt PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_link_libraries(mcrt PRIVATE ws2_32)   # servidor MCP (cpp-httplib)
 endif()
 if(MSVC)
   target_compile_options(mcrt PRIVATE /W3 /utf-8 /permissive-)
@@ -232,6 +235,7 @@ endmacro()
 mcrt_install_license("${RUST_CRATES_LICENSES}" "mcschemora-rust-crates.txt")
 mcrt_install_license("${glfw_SOURCE_DIR}/LICENSE.md" "glfw-zlib.txt")
 mcrt_install_license("${imgui_SOURCE_DIR}/LICENSE.txt" "dear-imgui-MIT.txt")
+mcrt_install_license("${httplib_SOURCE_DIR}/LICENSE" "cpp-httplib-MIT.txt")
 mcrt_install_license("${tinygltf_SOURCE_DIR}/LICENSE" "tinygltf-MIT.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/stb.txt" "stb.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt" "nlohmann-json.txt")
