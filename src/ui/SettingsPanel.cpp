@@ -82,6 +82,27 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::SliderFloat("Intensidad cielo", &s.skyIntensity, 0.0f, 4.0f);
     ImGui::ColorEdit3("Cénit", &s.skyZenith.x, ImGuiColorEditFlags_Float);
     ImGui::ColorEdit3("Horizonte", &s.skyHorizon.x, ImGuiColorEditFlags_Float);
+
+    ImGui::SeparatorText("HDRI");
+    ImGui::Checkbox("Iluminar con HDRI", &s.useHdri);
+    help("Mapa de entorno .hdr (equirectangular) como cielo y fuente de luz, muestreado por importancia.\n"
+         "Por defecto reemplaza al sol y al cielo procedurales.");
+    ImGui::BeginDisabled(!s.useHdri);
+    std::string current = s.hdri.empty() ? (st.hdriNames.empty() ? std::string("(ninguno)") : st.hdriNames.front())
+                                         : pathToUtf8(u8path(s.hdri).filename());
+    if (ImGui::BeginCombo("Mapa", current.c_str())) {
+      for (const auto& name : st.hdriNames)
+        if (ImGui::Selectable(name.c_str(), name == current)) s.hdri = name;
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cargar...")) req.openHdri = true;
+    ImGui::SliderFloat("Rotación HDRI", &s.hdriRotation, -180.0f, 180.0f, "%.0f°");
+    ImGui::SliderFloat("Intensidad HDRI", &s.hdriIntensity, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+    ImGui::Checkbox("Ver HDRI de fondo", &s.hdriVisible);
+    ImGui::Checkbox("Sumar sol procedural", &s.hdriKeepSun);
+    ImGui::TextDisabled("HDRI incluidos: Poly Haven (polyhaven.com), CC0");
+    ImGui::EndDisabled();
   }
 
   // --- Imagen (post) --------------------------------------------------------------

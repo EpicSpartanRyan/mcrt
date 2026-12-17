@@ -5,6 +5,7 @@
 #include "renderer/ImageExport.h"
 #include "renderer/OptixDenoiser.h"
 #include "renderer/PathTracer.h"
+#include "scene/Environment.h"
 #include "scene/GltfLoader.h"
 
 #include <algorithm>
@@ -102,6 +103,21 @@ int runHeadless(const HeadlessOptions& o) {
     std::printf("[headless] %s (conversión+carga %.2f s)\n", msg.c_str(),
                 std::chrono::duration<float>(clock::now() - t0).count());
     tracer.setScene(scene);
+    if (!o.hdri.empty()) {
+      settings.useHdri = true;
+      settings.hdri = o.hdri;
+    }
+    if (settings.useHdri) {
+      EnvironmentData env;
+      std::string path = resolveEnvironmentPath(executableDir(), settings.hdri);
+      if (!loadEnvironmentHdr(path, env, err)) {
+        std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+        tracer.destroy();
+        ctx.destroy();
+        return 1;
+      }
+      tracer.setEnvironment(&env);
+    }
 
     Camera cam;
     cam.frame(scene.boundsMin, scene.boundsMax);
@@ -118,6 +134,8 @@ int runHeadless(const HeadlessOptions& o) {
     fi.camera = cam;
     fi.aspect = float(o.width) / float(o.height);
     fi.accumulate = true;
+    fi.envLoaded = tracer.hasEnvironment();
+    fi.envDist = tracer.environmentDistSize();
 
     auto tr = clock::now();
     float gpuMs = 0.0f;

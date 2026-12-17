@@ -2,6 +2,7 @@
 // Path tracer por compute + ray query, post-proceso y objetivos de render (viewport / exportación).
 #include "renderer/AccelStructure.h"
 #include "renderer/Resources.h"
+#include "scene/Environment.h"
 #include "scene/SceneData.h"
 
 #include <string>
@@ -36,6 +37,10 @@ public:
 
   void setScene(const SceneData& scene);   // sube geometría/texturas y construye BLAS/TLAS
   void clearScene();
+  // HDRI de iluminación (nullptr = ninguno: textura negra 1x1). Reinicia la acumulación.
+  void setEnvironment(const EnvironmentData* env);
+  bool hasEnvironment() const { return envLoaded_; }
+  glm::vec2 environmentDistSize() const { return envDist_; }
   bool hasScene() const { return sceneLoaded_; }
   const SceneData& sceneInfo() const { return sceneCopyLite_; }
 
@@ -79,6 +84,14 @@ private:
   std::vector<Image> textures_;
   SceneAccel accel_;
   uint32_t lightCount_ = 0;
+
+  // HDRI
+  Image envImage_;
+  Buffer envMarginal_, envConditional_, envPdf_;
+  bool envLoaded_ = false;
+  glm::vec2 envDist_{1.0f, 1.0f};
+  VkSampler envSampler_ = VK_NULL_HANDLE;
+  void destroyEnvironment();
 };
 
 }  // namespace mcrt

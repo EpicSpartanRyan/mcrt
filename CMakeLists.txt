@@ -68,6 +68,7 @@ set(MCRT_SOURCES
   src/renderer/OptixDenoiser.cpp
   src/renderer/ImageExport.cpp
   src/scene/GltfLoader.cpp
+  src/scene/Environment.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp
   src/ui/Settings.cpp
@@ -189,8 +190,9 @@ add_custom_target(mcrt_assets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MCSCHEMORA_BIN} $<TARGET_FILE_DIR:mcrt>/${MCSCHEMORA_NAME}
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/samples $<TARGET_FILE_DIR:mcrt>/samples
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/presets $<TARGET_FILE_DIR:mcrt>/presets
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/hdri $<TARGET_FILE_DIR:mcrt>/hdri
   DEPENDS mcrt_shaders mcrt mcschemora_cli
-  COMMENT "Copiando shaders/mcschemora/samples/presets junto al ejecutable")
+  COMMENT "Copiando shaders/mcschemora/samples/presets/hdri junto al ejecutable")
 
 # ---------------------------------------------------------------------------
 # Instalación y paquetes (cpack): ZIP portable + instalador NSIS en Windows
@@ -199,6 +201,7 @@ install(TARGETS mcrt RUNTIME DESTINATION .)
 install(PROGRAMS ${MCSCHEMORA_BIN} DESTINATION .)
 install(DIRECTORY ${SHADER_OUT_DIR}/ DESTINATION shaders FILES_MATCHING PATTERN "*.spv")
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/presets/ DESTINATION presets)
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/hdri/ DESTINATION hdri)
 install(FILES ${CMAKE_SOURCE_DIR}/samples/demo_house.schem ${CMAKE_SOURCE_DIR}/samples/demo_world.zip DESTINATION samples)
 install(FILES ${CMAKE_SOURCE_DIR}/README.md ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
         DESTINATION .)
@@ -232,6 +235,7 @@ mcrt_install_license("${imgui_SOURCE_DIR}/LICENSE.txt" "dear-imgui-MIT.txt")
 mcrt_install_license("${tinygltf_SOURCE_DIR}/LICENSE" "tinygltf-MIT.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/stb.txt" "stb.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt" "nlohmann-json.txt")
+mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/hdri-CC0.txt" "hdri-CC0.txt")
 mcrt_install_license("${glm_SOURCE_DIR}/copying.txt" "glm-MIT.txt")
 mcrt_install_license("${miniz_SOURCE_DIR}/LICENSE" "miniz-MIT.txt")
 if(MCRT_WITH_DLSS)

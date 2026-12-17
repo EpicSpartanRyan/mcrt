@@ -34,6 +34,8 @@ using uint  = uint32_t;
 #define FLAG_FOG          8u
 #define FLAG_ACCUMULATE   16u  // false en modo DLSS-RR (señal por frame, sin acumular)
 #define FLAG_JITTER       32u
+#define FLAG_ENV_HDRI     64u   // iluminación por HDRI en lugar del cielo procedural
+#define FLAG_ENV_VISIBLE  128u  // el HDRI se ve de fondo (si no, cielo procedural para la cámara)
 
 #define MAX_TEXTURES 16
 
@@ -84,6 +86,7 @@ struct FrameUniforms {
   uint  flags;
   uint  geomOffset0;  // primer triángulo de la geometría 0 del BLAS
   uint  geomOffset1;  // primer triángulo de la geometría 1 del BLAS
+  vec4  envParams;    // HDRI: x = rotación (rad), y = intensidad, z = ancho, w = alto de la distribución
 };
 
 struct PostParams {   // push constants del pase de post

@@ -46,6 +46,7 @@ private:
   void finishExport();
   void startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
   void resetAccumulation() { needReset_ = true; }
+  void updateEnvironment();   // carga/descarga el HDRI si cambió la selección
 
   AppOptions      opts_;
   GLFWwindow*     window_ = nullptr;
@@ -93,6 +94,8 @@ private:
     std::string  path;
   } export_;
   std::string pendingQuickShot_;
+  std::vector<std::string> hdriNames_;
+  std::string loadedHdri_;
   bool        autoExportStarted_ = false;
 
   // Tiempos

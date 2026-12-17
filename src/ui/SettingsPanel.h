@@ -5,6 +5,7 @@
 #include "ui/Settings.h"
 
 #include <string>
+#include <vector>
 
 namespace mcrt {
 
@@ -26,6 +27,8 @@ struct UiStats {
   bool        exporting = false;
   float       exportProgress = 0.0f;
   std::string exportCommandHint;
+  std::vector<std::string> hdriNames;   // HDRI incluidos (carpeta hdri/)
+  std::string hdriLoaded;               // ruta del HDRI cargado ("" = ninguno)
 };
 
 struct UiRequests {
@@ -36,6 +39,7 @@ struct UiRequests {
   bool frameScene = false;
   bool resetAccumulation = false;
   bool quickScreenshot = false;
+  bool openHdri = false;
 };
 
 struct WorldDialog {

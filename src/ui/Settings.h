@@ -23,6 +23,14 @@ struct RenderSettings {
   glm::vec3 groundColor{0.30f, 0.31f, 0.33f};
   bool      skyEnabled = true;
 
+  // --- HDRI (iluminación por mapa de entorno) ---
+  bool        useHdri = false;
+  std::string hdri;                // nombre de un HDRI incluido (carpeta hdri/) o ruta a un .hdr
+  float       hdriRotation = 0.0f; // grados
+  float       hdriIntensity = 1.0f;
+  bool        hdriVisible = true;  // se ve de fondo
+  bool        hdriKeepSun = false; // sumar el sol procedural al HDRI
+
   // --- Niebla ---
   bool      fogEnabled = false;
   float     fogDensity = 0.004f;

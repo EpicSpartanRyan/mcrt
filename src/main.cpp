@@ -16,7 +16,7 @@ static void usage() {
       "Uso:\n"
       "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync]\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
-      "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--optix] [--offline]\n"
+      "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
       "       [--world-center X Z --world-radius R --world-y MIN MAX]\n"
       "  mcrt --convert salida.glb --input archivo.schem|mundo.zip [--world-...] [--offline]   (sin GPU)\n"
       "Variables: MCRT_DEVICE=<parte del nombre de GPU>\n");
@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
     else if (a == "--time") hl.timeOfDay = float(std::atof(next().c_str()));
     else if (a == "--optix") hl.optix = true;
     else if (a == "--offline") hl.offline = true;
+    else if (a == "--hdri") hl.hdri = next();
     else if (a == "--convert") { hl.convertOnly = next(); headless = true; }
     else if (a == "--validation") hl.validation = app.validation = true;
     else if (a == "--no-vsync") app.vsync = false;

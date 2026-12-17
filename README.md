@@ -109,6 +109,7 @@ cmake -S . -B build && cmake --build build -j
 **Panel** (every change applies live):
 - **Sun and sky:** time of day, sun azimuth, intensity, color and size, automatic tint by time of day, sky colors.
 - **Image:** exposure, contrast, saturation, vibrance, gamma, and the tonemapper (ACES, adjustable HDR curve, Reinhard). These don't restart accumulation.
+- **HDRI:** light the scene with an `.hdr` environment map (importance sampled, with rotation, intensity, background on/off, optional procedural sun on top). Three CC0 maps from Poly Haven are included in `hdri/`; load your own with the panel's *Cargar...* button or by dropping a `.hdr` on the window.
 - **Fog:** volumetric, with light shafts.
 - **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives, reflective water.
 - **Denoisers:** DLSS-RR and OptiX.
@@ -122,6 +123,7 @@ Scenes are converted in the background by `mcschemora.exe render in.schem out.gl
 **Headless:**
 ```powershell
 mcrt.exe --headless --input house.schem --out render.png --width 3840 --height 2160 --spp 1024 --preset presets\atardecer.json
+mcrt.exe --headless --input house.schem --out sunset.png --hdri venice_sunset_1k.hdr   # bundled name or path to a .hdr
 mcrt.exe --convert house.glb --input house.schem   # conversion only, no GPU needed
 ```
 </details>
@@ -208,6 +210,7 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 
 mcrt's own code is under the [MIT license](LICENSE). Release packages also contain third-party components that keep their own terms. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) lists them, and the full texts ship in the package's `licenses/` folder:
 
+- **HDRIs** in `hdri/`: Quarry 01, Venice Sunset and Moonless Golf from [Poly Haven](https://polyhaven.com), CC0.
 - **C/C++ libraries** in `mcrt.exe`: GLFW (zlib), Dear ImGui, tinygltf, stb, nlohmann/json, GLM, miniz (MIT).
 - **mcschemora.exe:** mcschemora itself is MIT. It embeds data under other terms: block geometry (MPL-2.0), Mojang/PrismarineJS entity geometry, and Minecraft Wiki sprites. CMake rebuilds mcschemora's own notice set into `licenses/mcschemora/`, exactly as its official distribution ships it.
 - **Rust crates compiled into mcschemora.exe:** listed in `third_party/licenses/mcschemora-rust-crates.txt`, all MIT, ISC, Unicode, Apache-2.0, CDLA-Permissive-2.0 or BSD-3. After changing `MCRT_MCSCHEMORA_TAG`, regenerate the list with `tools/update_rust_licenses.ps1` (or `.sh`), which uses `cargo-about`.

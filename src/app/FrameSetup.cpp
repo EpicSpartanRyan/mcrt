@@ -38,8 +38,11 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   float halfAngle = glm::radians(std::max(0.01f, s.sunSize) * 0.5f);
   float cosMax = std::cos(halfAngle);
   float solidAngle = 2.0f * 3.14159265f * (1.0f - cosMax);
+  const bool hdri = s.useHdri && in.envLoaded;
   fu.sunDir = glm::vec4(sky.sunDir, cosMax);
-  fu.sunRadiance = glm::vec4(sky.sunIrradiance, solidAngle);
+  // Con HDRI el sol ya está en la imagen: el procedural solo se suma si se pide
+  fu.sunRadiance = glm::vec4((hdri && !s.hdriKeepSun) ? glm::vec3(0.0f) : sky.sunIrradiance, solidAngle);
+  fu.envParams = glm::vec4(glm::radians(s.hdriRotation), s.hdriIntensity, in.envDist.x, in.envDist.y);
   fu.skyZenith = glm::vec4(sky.zenith, 0.0f);
   fu.skyHorizon = glm::vec4(sky.horizon, 0.0f);
   fu.groundColor = glm::vec4(sky.ground, 0.0f);
@@ -50,7 +53,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   fu.maxBounces = uint32_t(std::clamp(s.maxBounces, 1, 8));
   fu.flags = (s.skyEnabled ? FLAG_SKY : 0u) | (s.emissivesEnabled ? FLAG_EMISSIVES : 0u) |
              (s.waterReflective ? FLAG_WATER_REFL : 0u) | (s.fogEnabled ? FLAG_FOG : 0u) |
-             (in.accumulate ? FLAG_ACCUMULATE : 0u) | (in.useJitter ? FLAG_JITTER : 0u);
+             (in.accumulate ? FLAG_ACCUMULATE : 0u) | (in.useJitter ? FLAG_JITTER : 0u) |
+             (hdri ? FLAG_ENV_HDRI : 0u) | (hdri && s.hdriVisible ? FLAG_ENV_VISIBLE : 0u);
   return fu;
 }
 

@@ -43,6 +43,8 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, fogDensity); h = mix(h, fogColor); h = mix(h, maxBounces); h = mix(h, renderScale);
   h = mix(h, emissivesEnabled); h = mix(h, emissiveScale); h = mix(h, waterReflective); h = mix(h, dlssRR);
   h = mix(h, fov); h = mix(h, aperture); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
+  h = mix(h, useHdri); h = mix(h, hdriRotation); h = mix(h, hdriIntensity); h = mix(h, hdriVisible);
+  h = mix(h, hdriKeepSun); h = fnv(h, hdri.data(), hdri.size());
   return h;
 }
 
@@ -53,6 +55,8 @@ bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::str
               {"color", vec(s.sunColor)}, {"intensity", s.sunIntensity}, {"size", s.sunSize}};
   j["sky"] = {{"enabled", s.skyEnabled}, {"intensity", s.skyIntensity}, {"zenith", vec(s.skyZenith)},
               {"horizon", vec(s.skyHorizon)}, {"ground", vec(s.groundColor)}};
+  j["hdri"] = {{"enabled", s.useHdri}, {"file", s.hdri}, {"rotation", s.hdriRotation},
+               {"intensity", s.hdriIntensity}, {"visible", s.hdriVisible}, {"keepSun", s.hdriKeepSun}};
   j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)}};
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
@@ -93,6 +97,11 @@ bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& e
       auto& o = j["sky"];
       get(o, "enabled", s.skyEnabled); get(o, "intensity", s.skyIntensity); getVec(o, "zenith", s.skyZenith);
       getVec(o, "horizon", s.skyHorizon); getVec(o, "ground", s.groundColor);
+    }
+    if (j.contains("hdri")) {
+      auto& o = j["hdri"];
+      get(o, "enabled", s.useHdri); get(o, "file", s.hdri); get(o, "rotation", s.hdriRotation);
+      get(o, "intensity", s.hdriIntensity); get(o, "visible", s.hdriVisible); get(o, "keepSun", s.hdriKeepSun);
     }
     if (j.contains("fog")) {
       auto& o = j["fog"];
