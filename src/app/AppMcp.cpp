@@ -348,7 +348,7 @@ void App::registerMcpTools() {
       {"open_file", "Abrir archivo",
        "Abre un archivo como si se arrastrara a la ventana: escenas .schem .schematic .litematic .nbt .mcstructure "
        ".glb; mundos Java .zip (se convierte una zona: world.center_x/center_z/radius/min_y/max_y, por defecto "
-       "alrededor del spawn); HDRI .hdr (activa la iluminación por HDRI); presets .json. Rutas relativas: a la carpeta "
+       "alrededor del spawn; sin límite de tamaño, las zonas grandes se convierten por baldosas); HDRI .hdr (activa la iluminación por HDRI); presets .json. Rutas relativas: a la carpeta "
        "de mcrt (p. ej. samples/demo_house.schem, presets/atardecer.json, hdri/quarry_01_1k.hdr). Con wait=true "
        "(por defecto) espera a que la escena esté lista.",
        {{"type", "object"},
@@ -361,7 +361,7 @@ void App::registerMcpTools() {
                      {"properties",
                       {{"center_x", integer("Centro X (bloques)", -30000000, 30000000)},
                        {"center_z", integer("Centro Z (bloques)", -30000000, 30000000)},
-                       {"radius", integer("Radio en bloques (UI: 8-256)", 1, 512)},
+                       {"radius", integer("Radio en bloques, sin límite fijo (zonas grandes se parten en baldosas; cuidado con RAM/VRAM)", 1, 1000000)},
                        {"min_y", integer("Y mínima", -64, 320)},
                        {"max_y", integer("Y máxima", -64, 320)},
                        {"dimension", {{"type", "string"}, {"enum", {"overworld", "nether", "end"}}}}}}}}}},
@@ -393,7 +393,7 @@ void App::registerMcpTools() {
              json w = args.value("world", json::object());
              sel.centerX = w.value("center_x", sel.centerX);
              sel.centerZ = w.value("center_z", sel.centerZ);
-             sel.radius = std::clamp(w.value("radius", sel.radius), 1, 512);
+             sel.radius = std::clamp(w.value("radius", sel.radius), 1, 1000000);
              sel.minY = std::clamp(w.value("min_y", sel.minY), -64, 320);
              sel.maxY = std::clamp(w.value("max_y", sel.maxY), sel.minY, 320);
              sel.dimension = w.value("dimension", sel.dimension);

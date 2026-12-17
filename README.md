@@ -161,6 +161,10 @@ Tested with the official MCP Python SDK over both transports.
 
 Dropping a world `.zip` opens a dialog. Pick the center X/Z, radius, Y range and dimension. A native C++ reader (`src/convert/AnvilWorld.cpp`) reads `level.dat` and the `.mca` region files straight from the zip. Supported formats: 1.18+ (`sections/block_states`) and 1.13–1.17. It writes the selected box as a Sponge v3 `.schem`, keeping world coordinates and the world's DataVersion, then converts it through the same mcschemora path as any schematic. On the sample world it produces exactly the same blocks as the earlier Python reader.
 
+There is no fixed size limit. mcschemora accepts at most ~16.7 million cells per file, so larger zones are split into column tiles (up to 512×512 blocks, sized to the Y range), converted by several mcschemora processes in parallel and merged when loading; identical texture atlases are shared. *Todo el mundo* selects every generated region. In practice the limit is RAM, VRAM and time. On the sample world a single tile and 9 small tiles render the same image. `--convert` writes `zone_1.glb`, `zone_2.glb`... when there is more than one tile.
+
+When a conversion fails, the panel shows mcschemora's own error line and a **Copiar error** button that copies it together with the conversion log.
+
 ```
 mcrt.exe --convert zone.glb --input world.zip --world-center X Z --world-radius R --world-y A B
 ```

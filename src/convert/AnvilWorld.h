@@ -25,8 +25,20 @@ struct WorldInfo {
 
 WorldInfo readWorldInfo(const std::string& zipPath);
 
-// Escribe la zona elegida como .schem (gzip, Sponge v3). Devuelve el nº de bloques no-aire.
-bool exportWorldZone(const std::string& zipPath, const WorldSelection& sel, const std::string& outSchem,
-                     const std::function<void(const std::string&)>& log, size_t& blockCount, std::string& error);
+// Una baldosa de la zona: mcschemora acepta como máximo ~16.7 M celdas por archivo, así que las
+// zonas grandes se parten en columnas de side x side bloques que se convierten por separado.
+struct WorldTile {
+  int x0 = 0, z0 = 0, width = 0, length = 0;
+  size_t blocks = 0;
+  std::string schemPath;
+};
+
+int worldTileSide(int height);  // lado de baldosa para esa altura (16..512)
+
+// Escribe la zona como .schem por baldosa (gzip, Sponge v3, Offset en coordenadas de mundo);
+// las baldosas sin bloques se omiten. blockCount = bloques no-aire en total.
+bool exportWorldTiles(const std::string& zipPath, const WorldSelection& sel, const std::string& outPrefix,
+                      const std::function<void(const std::string&)>& log, std::vector<WorldTile>& tiles,
+                      size_t& blockCount, std::string& error);
 
 }  // namespace mcrt

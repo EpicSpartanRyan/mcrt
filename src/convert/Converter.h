@@ -40,12 +40,14 @@ public:
   // Línea de comandos exacta de mcschemora para convertir 'in' en 'out' (para el log)
   std::vector<std::string> renderCommand(const std::string& in, const std::string& out) const;
 
-  // Síncrono: produce el GLB (sin cargarlo). Lo usan los hilos de fondo y --convert.
-  bool schematicToGlb(const std::string& in, std::string& glb, std::string& err);
-  bool worldToGlb(const std::string& zip, const WorldSelection& sel, std::string& glb, std::string& err);
+  // Síncrono: produce los GLB (sin cargarlos). Lo usan los hilos de fondo y --convert.
+  // Un mundo grande da un GLB por baldosa (ver exportWorldTiles), convertidas en paralelo.
+  bool schematicToGlb(const std::string& in, std::vector<std::string>& glbs, std::string& err);
+  bool worldToGlb(const std::string& zip, const WorldSelection& sel, std::vector<std::string>& glbs, std::string& err);
 
 private:
-  void runJob(std::function<bool(std::string& glb, std::string& err)> produceGlb);
+  using Producer = std::function<bool(std::vector<std::string>& glbs, std::string& err)>;
+  void runJob(Producer produce);
   bool runMcschemora(const std::string& in, const std::string& out, std::string& err);
   void appendLog(const std::string& s);
   void setStage(const std::string& s);

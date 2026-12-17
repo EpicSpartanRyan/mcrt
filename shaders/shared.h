@@ -42,7 +42,7 @@ using uint  = uint32_t;
 #define FLAG_RESTIR       1024u // ReSTIR DI para luces emisivas en el primer vértice
 #define FLAG_RESTIR_HISTORY 2048u // hay reservorios del frame anterior válidos (reuso temporal)
 
-#define MAX_TEXTURES 16
+#define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 
 struct Vertex {
   vec3  pos;
