@@ -1,4 +1,4 @@
-# Descarga el DLSS SDK (solo include/ y libs de Windows, sin los ~600 MB del repo completo)
+﻿# Descarga el DLSS SDK (solo include/ y libs de Windows, sin los ~600 MB del repo completo)
 # y los headers de OptiX en external/. Uso (PowerShell, desde la raíz del repo):
 #     powershell -ExecutionPolicy Bypass -File tools\fetch_sdks.ps1
 param([switch]$NoDlss, [switch]$NoOptix)

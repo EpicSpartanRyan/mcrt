@@ -23,14 +23,13 @@ C++20 · CMake · Vulkan 1.3 · GLFW · Dear ImGui · tinygltf · GLM · DLSS SD
 | Exposición, contraste, saturación, vibrance, curva HDR, gamma (sin reiniciar la acumulación) | ✅ funciona | Ejecutado |
 | Export PNG hasta 4K, presets JSON, modo headless | ✅ funciona | Export por la ruta de la UI a **3840×2160** (verificado), guardar preset → recargarlo en headless, render headless |
 | Fase 2: `.zip` de mundo Java → zona centro/radio → GLB | ✅ funciona con un mundo **sintético** | Mundo generado por `tools/make_sample_world.py` en formato Anvil 1.18+ real; **no probado con un mundo de Minecraft real** |
-| DLSS Ray Reconstruction (NGX) | ⚠️ **compila y enlaza, nunca se ejecutó** | Compilado contra DLSS SDK **v310.9.16** (`libnvsdk_ngx.a`). Aquí no hay GPU NVIDIA: en runtime informa *"No disponible: la GPU 'llvmpipe' no es NVIDIA RTX"* y la app sigue con acumulación |
-| Denoiser OptiX (interop Vulkan→CUDA) | ⚠️ **compila, nunca se ejecutó** | Compilado con OptiX **9.1** + `cuda.h` (CUDA 12.9). En runtime: *"No disponible: requiere GPU NVIDIA"* |
-| Build en Windows/MSVC | ⚠️ **no compilado con MSVC** | Todo el código se comprobó con MinGW-w64 (`-fsyntax-only`, rama `_WIN32`, con DLSS + OptiX activados). Esa comprobación encontró un bug real que está corregido (faltaba `VK_USE_PLATFORM_WIN32_KHR`). No hay binario de Windows probado |
+| DLSS Ray Reconstruction (NGX) | ✅ funciona | Probado en una **RTX 3060** (Windows 11, MSVC 19.44, DLSS SDK **v310.9.16**). Necesitaba el jitter con el signo invertido; ahora ese es el valor por defecto (ver [DLSS-RR y OptiX](#dlss-rr-y-optix)) |
+| Denoiser OptiX (interop Vulkan→CUDA) | ✅ funciona | Probado en la misma RTX 3060 (OptiX **9.1**, `cuda.h` del CUDA Toolkit) |
+| Build en Windows/MSVC | ✅ funciona | Visual Studio Build Tools 2022 (MSVC 19.44), Vulkan SDK 1.4.363, con DLSS-RR y OptiX activados |
 
-**Dónde se probó:** Ubuntu 24.04, sin GPU, con **Mesa lavapipe 25.2** (Vulkan por software en
-CPU, que implementa `VK_KHR_ray_query`). El mismo binario y los mismos shaders corren ahí, a unos
-150-250 ms por muestra a 480×270. En una RTX el trazado es órdenes de magnitud más rápido. **No
-se midió en hardware NVIDIA**, así que no hay cifras de rendimiento RTX.
+**Dónde se probó:**
+- **Windows 11 + NVIDIA RTX 3060**: build con MSVC, path tracing, DLSS-RR y OptiX. Rendimiento orientativo: unos **16 ms por frame a 2619×1378 con 16 muestras por frame y 8 rebotes**, y exportación PNG en 4K.
+- **Ubuntu 24.04 sin GPU**, con **Mesa lavapipe 25.2** (Vulkan por software en CPU, que implementa `VK_KHR_ray_query`): todo menos DLSS-RR y OptiX, a unos 150-250 ms por muestra a 480×270.
 
 ### Capturas (renderizadas aquí, en CPU con lavapipe)
 | | |
@@ -101,6 +100,25 @@ headers, no hace falta enlazar contra `cuda.lib`.
 
 ## Compilar en Windows
 
+### Con VS Code (recomendado)
+El repo trae dos tareas en `.vscode/tasks.json`:
+
+1. Abre la carpeta del repo en VS Code (*Archivo → Abrir carpeta…*, la que contiene `CMakeLists.txt`).
+2. *Terminal → Ejecutar tarea… →* **Initial setup**, solo la primera vez. Hace todo lo que antes era manual:
+   - instala con `winget` lo que falte: CMake, Git, Python, Vulkan SDK, Build Tools de Visual Studio con el componente de C++ y CUDA Toolkit. Si ya tienes un Visual Studio **sin** C++, le añade el componente, que `winget` por sí solo se salta;
+   - instala `mcschemora` con pip;
+   - si detecta una GPU NVIDIA, descarga el DLSS SDK y los headers de OptiX;
+   - configura CMake en `build\` con el generador de tu Visual Studio (2022 o 2026), activando DLSS-RR y OptiX si están disponibles.
+
+   Puede tardar bastante la primera vez (Build Tools y CUDA son ~3 GB cada uno). Acepta los avisos de administrador de Windows cuando aparezcan.
+3. **Ctrl+Shift+B** (tarea **Build**): compila en Release y abre `build\Release\mcrt.exe` con la escena de ejemplo. Los errores de compilación aparecen en el panel *Problemas*.
+
+Si una herramienta recién instalada no aparece, cierra y abre VS Code y repite **Initial setup**; se puede ejecutar las veces que haga falta. Las mismas tareas sin VS Code:
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1   # -NoNvidia: sin DLSS-RR/OptiX · -NoCuda: sin OptiX
+powershell -ExecutionPolicy Bypass -File tools\build_and_run.ps1   # -Scene casa.schem · -NoRun: solo compilar
+```
+
 ### Requisitos
 - Windows 10/11 x64, **Visual Studio 2022** (C++ desktop), **CMake ≥ 3.24**, **Git**.
 - **Vulkan SDK** 1.3+ ([LunarG](https://vulkan.lunarg.com)): aporta `glslangValidator` y el loader.
@@ -109,14 +127,15 @@ headers, no hace falta enlazar contra `cuda.lib`.
   un driver reciente (NGX te dirá el mínimo exacto si es antiguo). Para OptiX, el **CUDA Toolkit**
   (solo por `cuda.h`).
 
-### Opción rápida (script)
+### Opción rápida (consola, sin VS Code)
 ```powershell
-git clone <este repo> mcrt; cd mcrt
-powershell -ExecutionPolicy Bypass -File build_windows.ps1          # con DLSS-RR y OptiX
+git clone https://github.com/EpicSpartanRyan/mcrt.git; cd mcrt
+powershell -ExecutionPolicy Bypass -File build_windows.ps1          # setup + compilar, con DLSS-RR y OptiX
 powershell -ExecutionPolicy Bypass -File build_windows.ps1 -NoNvidia # solo el path tracer
 ```
 
-### Paso a paso
+### Paso a paso (manual)
+Los comandos son de PowerShell, la terminal por defecto de VS Code. Ejecútalos de uno en uno.
 ```powershell
 python -m pip install mcschemora
 
@@ -125,16 +144,16 @@ python -m pip install mcschemora
 powershell -ExecutionPolicy Bypass -File tools\fetch_sdks.ps1
 
 # 2) Configurar (las dependencias C++ se descargan solas con FetchContent desde GitHub)
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
-      -DMCRT_WITH_DLSS=ON ^
-      -DMCRT_WITH_OPTIX=ON -DMCRT_CUDA_INCLUDE="%CUDA_PATH%\include"
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMCRT_WITH_DLSS=ON -DMCRT_WITH_OPTIX=ON -DMCRT_CUDA_INCLUDE="$env:CUDA_PATH\include"
 
 # 3) Compilar
 cmake --build build --config Release --parallel
 
 # 4) Ejecutar
-build\Release\mcrt.exe build\Release\samples\demo_house.schem
+.\build\Release\mcrt.exe .\build\Release\samples\demo_house.schem
 ```
+
+Si `cmake` dice *"could not find any instance of Visual Studio"*, falta el componente de C++. En **Visual Studio Installer → Modificar** marca **"Desarrollo para el escritorio con C++"**, borra la carpeta `build` y repite la configuración. La tarea **Initial setup** lo hace sola.
 
 Opciones de CMake:
 
@@ -244,12 +263,26 @@ X/Z**, el **radio** (8-256 bloques), el **rango Y** y la **dimensión**, y pulsa
 
 ---
 
+## DLSS-RR y OptiX
+
+Ambos se activan en el panel, sección **Denoisers**. Requieren una GPU RTX y haber configurado con `-DMCRT_WITH_DLSS=ON` / `-DMCRT_WITH_OPTIX=ON` (la tarea **Initial setup** lo hace si encuentra los SDKs y `cuda.h`). Debajo de cada casilla aparece su estado; si uno no está disponible, también el motivo exacto (driver antiguo, falta `nvngx_dlssd.dll`, no compilado…). Si no está disponible, la app sigue con la acumulación normal.
+
+- **DLSS Ray Reconstruction**:
+  - **Qué hace**: trabaja con pocas muestras por frame, sin acumular, y reconstruye la imagen a partir de las guías del path tracer (albedo difuso y especular, normales con la rugosidad en `w`, profundidad lineal y vectores de movimiento). Queda limpia incluso moviendo la cámara.
+  - **Resolución**: *Resolución interna* es la resolución de entrada de DLSS; la salida es la de la ventana.
+  - **Jitter**: el valor por defecto es el signo invertido, que es el que funcionó en la RTX 3060. Si con otra GPU o driver la imagen "tiembla", prueba el signo original:
+    ```powershell
+    $env:MCRT_DLSS_JITTER_SIGN="1"; .\build\Release\mcrt.exe .\build\Release\samples\demo_house.schem
+    ```
+- **Denoiser OptiX**:
+  - **Qué hace**: limpia la imagen acumulada usando las guías de albedo y normal. *Denoise cada N muestras* controla cada cuánto se vuelve a aplicar.
+  - **Exportación**: también se aplica al exportar PNG si está activado.
+  - **CUDA**: el driver CUDA y `nvoptix` se cargan del driver de NVIDIA; no hace falta enlazar contra CUDA.
+
 ## Problemas conocidos y limitaciones
 
-- **DLSS-RR y OptiX no se ejecutaron nunca** (ver la tabla de arriba). Riesgos concretos al probarlos en una RTX:
-  - *DLSS-RR*: el signo del jitter (si la imagen "tiembla", prueba `set MCRT_DLSS_JITTER_SIGN=-1`).
-  - *DLSS-RR*: las normales van en espacio mundo; si RR las espera en espacio vista, la calidad baja.
-  - *DLSS-RR*: el ID de aplicación es el de pruebas.
+- **DLSS-RR y OptiX** solo se probaron en una RTX 3060. Detalles pendientes:
+  - *DLSS-RR*: las normales van en espacio mundo y el ID de aplicación NGX es el de pruebas (para distribuir hay que pedir uno a NVIDIA).
   - *OptiX*: la sincronización espera a que la cola Vulkan quede ociosa en cada denoise (correcto, pero no óptimo).
 - **El path tracer es difuso** (Lambert) salvo el agua y el cristal: no hay metales ni texturas PBR de resource packs (LabPBR).
 - **Sin animaciones**: agua y lava usan el primer fotograma del atlas.
@@ -262,7 +295,7 @@ X/Z**, el **radio** (8-256 bloques), el **rango Y** y la **dimensión**, y pulsa
 - Un solo frame en vuelo y una sola cola: sencillo y correcto, pero no exprime la GPU al máximo.
 
 ## Siguientes pasos
-1. Probar en RTX (Windows/MSVC) y ajustar DLSS-RR: jitter, espacio de normales, preset de RR, `InPerfQualityValue` con `NGX_DLSSD_GET_OPTIMAL_SETTINGS`.
+1. Ajustar DLSS-RR: espacio de normales, preset de RR y resolución óptima con `NGX_DLSSD_GET_OPTIMAL_SETTINGS`; probar en más GPUs RTX (20, 40, 50).
 2. Semáforos externos Vulkan↔CUDA para OptiX (quitar las esperas de cola) y modo temporal de OptiX.
 3. Materiales PBR (LabPBR: normal, specular, emisivo por textura) y metales.
 4. Animación de agua y lava, normales de olas en el agua.

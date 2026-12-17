@@ -224,12 +224,12 @@ bool DlssRR::evaluate(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& vie
   ep.pInRoughness = &normal;  // modo Packed
   ep.pInDepth = &depth;
   ep.pInMotionVectors = &motion;
-  // Convención: la muestra se toma en (píxel + 0.5 + jitter), en píxeles de render.
-  // vk_gltf_renderer pasa el jitter negado por su convención de matriz de proyección; si la
-  // imagen "tiembla" con DLSS-RR, prueba MCRT_DLSS_JITTER_SIGN=-1.
+  // Convención: la muestra se toma en (píxel + 0.5 + jitter), en píxeles de render, y NGX
+  // espera el offset con el signo contrario (igual que vk_gltf_renderer). Verificado en una
+  // RTX 3060: con el signo positivo la imagen "tiembla". MCRT_DLSS_JITTER_SIGN=1 lo revierte.
   static const float jsign = [] {
     const char* e = std::getenv("MCRT_DLSS_JITTER_SIGN");
-    return (e && std::atof(e) < 0.0) ? -1.0f : 1.0f;
+    return (e && std::atof(e) > 0.0) ? 1.0f : -1.0f;
   }();
   ep.InJitterOffsetX = jitter.x * jsign;
   ep.InJitterOffsetY = jitter.y * jsign;
