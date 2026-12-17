@@ -1,4 +1,4 @@
-"""Shared Qdrant search helpers for the MineMapas docs RAG.
+"""Shared Qdrant search helpers for the mcrt docs RAG.
 
 Dense-only search misses exact symbol and API names: the embedding of
 "world.sendMessage" is close to many scripting docs, and the right one
@@ -19,7 +19,7 @@ following qdrant/skills/search-types (hybrid-search / search-types):
 
 The MCP server never creates the index itself (it is a read-only
 server): `ensure_bm25_index` is run once by hand
-(`.rag/ensure-bm25-index.py`) or by `.rag/build-rag.sh` on a fresh
+(`.rag/ensure-bm25-index.py`) or by `.rag/build-rag.py` on a fresh
 build. Until the index exists, `search_hybrid` raises BM25IndexMissing
 and callers fall back to dense-only.
 """

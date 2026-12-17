@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""".rag/query-rag-mcp.py — MCP server exposing the MineMapas docs RAG.
+""".rag/query-rag-mcp.py — MCP server exposing the mcrt docs RAG.
 
 Two read-only tools, `query_docs` and `get_doc`: `query_docs` embeds the
 question with Ollama (nomic-embed-text, 768-dim) and searches the
@@ -20,7 +20,7 @@ Search is hybrid (.rag/rag_search.py): a dense-vector prefetch plus a
 BM25 `text` prefetch on the chunk `text` payload, fused with RRF —
 exact class and API names now match instead of only near neighbours.
 The BM25 index is created once by `.rag/ensure-bm25-index.py` (or by
-`.rag/build-rag.sh` on a fresh build); until it exists, `query_docs`
+`.rag/build-rag.py` on a fresh build); until it exists, `query_docs`
 falls back to dense-only and says so in its reply.
 """
 
@@ -80,7 +80,7 @@ _ollama_url = None
 
 
 def _resolve_ollama_url() -> str:
-    """First reachable Ollama server, same order as build-rag.sh."""
+    """First reachable Ollama server, same order as build-rag.py."""
     global _ollama_url
     if _ollama_url:
         return _ollama_url
@@ -118,7 +118,7 @@ def _backends():
 def _query_docs_impl(query: str, top: int) -> str:
     """The query_docs body, kept plain so tests can call it directly."""
     if not query or not query.strip():
-        return "ERROR: empty query — ask about something in the MineMapas stack docs."
+        return "ERROR: empty query — ask about something in the mcrt stack docs."
     top = max(1, min(int(top), 10))
     mode_note = None
     try:
@@ -135,7 +135,7 @@ def _query_docs_impl(query: str, top: int) -> str:
         return (
             f"No hits in the docs RAG (collection {COLLECTION}) for "
             f"{query!r}. The collection may not be built yet — run "
-            "bash .rag/build-rag.sh — or the question may be outside the "
+            "the \"RAG: Build\" VS Code task (.rag/build-rag.ps1) — or the question may be outside the "
             "indexed docs. Say so instead of guessing."
         )
     lines = [f"Top {len(hits)} hit(s) for {query!r} (collection {COLLECTION}):"]
@@ -159,7 +159,7 @@ def _query_docs_impl(query: str, top: int) -> str:
 # structuredContent, doubling the tokens per call; plain text is enough.
 @mcp.tool(structured_output=False)
 def query_docs(query: str, top: int = 3) -> str:
-    """Search the MineMapas stack documentation RAG for an answer.
+    """Search the mcrt stack documentation RAG for an answer.
 
     The RAG holds the official documentation for this store's stack,
     embedded and stored in Qdrant: Next.js 16 (App Router, route

@@ -12,3 +12,7 @@ mcrt_render_*.png
 .rag/docs/qdrant/
 __pycache__/
 *.py[cod]
+# Claude Code: generated MCP config (machine paths), skill links, personal settings
+.mcp.json
+.claude/skills/
+.claude/settings.local.json

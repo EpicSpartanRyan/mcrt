@@ -81,12 +81,6 @@ description: Exercise the exact build/run/CI path before handover, including smo
 
 - State the train and test sizes, the exact task name and the expected runtime and memory in the handover, matching the sizes the user last set.
 
-## Available connectors
-
-- Use `muse.connector_search` to find other connectors and `muse.skill_search` to find related skills.
-
-- If nothing here fits, look on the web for a maintained API or MCP server and set it up with [Custom Connectors and MCPs](/opt/muse/skills/custom-connector-setup/SKILL.md), or build a custom connector.
-
 ## Alternatives for better results
 
 - Wire the CI equivalent checks and the dependency smoke tests into the project task runner so the verified path is one command the user can rerun.

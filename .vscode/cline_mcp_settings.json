@@ -52,6 +52,16 @@
       "disabled": false,
       "timeout": 300
     },
+    "mcrt": {
+      "type": "streamableHttp",
+      "url": "http://127.0.0.1:47800/mcp",
+      "autoApprove": [
+        "get_state",
+        "capture_view"
+      ],
+      "disabled": false,
+      "timeout": 300
+    },
     "semble": {
       "args": [
         "--from",

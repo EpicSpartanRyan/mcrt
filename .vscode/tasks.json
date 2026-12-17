@@ -3,12 +3,12 @@
   "tasks": [
     {
       "label": "Initial setup",
-      "detail": "Todo lo recomendado la primera vez: toolchain + SDKs, skills/MCP y build del RAG de docs",
+      "detail": "Todo lo recomendado la primera vez: toolchain + SDKs, skills/MCP y build del RAG de docs (si el RAG falla solo avisa)",
       "dependsOrder": "sequence",
       "dependsOn": [
         "Setup: toolchain y SDKs",
         "Skills and MCP Servers: Install",
-        "RAG: Build"
+        "RAG: Build (optional)"
       ],
       "presentation": {
         "panel": "shared",
@@ -123,6 +123,30 @@
         "Bypass",
         "-File",
         "${workspaceFolder}\\.rag\\build-rag.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "label": "RAG: Build (optional)",
+      "detail": "Igual que RAG: Build, pero si falla (sin Ollama, sin Python) solo muestra un warning; lo usa Initial setup",
+      "hide": true,
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.rag\\build-rag.ps1",
+        "-Optional"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
