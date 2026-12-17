@@ -151,6 +151,8 @@ mcrt has a built-in [MCP](https://modelcontextprotocol.io) server, so an AI agen
 | `export_png` | Final PNG up to 3840×2160 at N samples per pixel |
 | `save_preset` | Saves the current settings as a preset |
 
+![IA panel](docs/ia_panel.jpg)
+
 Tested with the official MCP Python SDK over both transports.
 </details>
 
