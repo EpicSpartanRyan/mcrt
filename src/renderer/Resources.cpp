@@ -29,6 +29,8 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
   vkGetBufferMemoryRequirements(ctx.device, b.buffer, &req);
   VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   if (mem == MemoryUsage::CpuToGpu) flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  if (mem == MemoryUsage::GpuToCpu)
+    flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
   uint32_t typeIndex = ctx.findMemoryType(req.memoryTypeBits, flags);
   if (mem == MemoryUsage::CpuToGpu && size > (16u << 20)) {
     // Buffers de subida grandes: memoria del sistema, no la VRAM visible por CPU (ReBAR)
@@ -40,8 +42,6 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
       }
     }
   }
-  if (mem == MemoryUsage::GpuToCpu)
-    flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
   VkMemoryAllocateFlagsInfo fi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
   fi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
