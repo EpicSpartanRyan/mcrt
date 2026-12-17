@@ -187,8 +187,22 @@ Both are toggled under **Denoisers**. Each one shows its status, and the exact r
 - **DLSS-RR:**
   - Traces a few samples per frame without accumulating and reconstructs the image from the path tracer's guide buffers: diffuse and specular albedo, normals with roughness, linear depth and motion vectors.
   - *Internal resolution* is DLSS's input resolution.
+  - *Modelo RR* picks the model: **DLSS 4.5** (preset F, second-generation transformer, the default), DLSS 4 (presets E and D), or whatever the driver chooses. DLSS 4.5 needs NVIDIA driver 580 or newer.
   - The jitter sign defaults to the inverted convention, which is the one verified on the RTX 3060. If the image shimmers on other hardware, set `MCRT_DLSS_JITTER_SIGN=1`.
 - **OptiX:** denoises the accumulated image using albedo and normal guides every N samples, and also when exporting a PNG.
+</details>
+
+<details>
+<summary><b>Advanced lighting: SHaRC and ReSTIR</b></summary>
+
+Both are on by default, under **Iluminación avanzada**, and both run on any GPU with ray queries.
+
+- **SHaRC radiance cache** ([NVIDIA RTX Global Illumination SDK](https://github.com/NVIDIA-RTX/SHARC)): every frame, one path per 5×5 pixel block fills a world-space voxel hash grid with the light leaving each surface. Indirect bounces then stop at the first cached voxel, so paths are shorter and pick up the light of many more bounces. Needs 64-bit buffer atomics and float16 (any RTX card); otherwise it shows as unavailable and mcrt renders without it. Uses 160 MiB of VRAM.
+  - Measured on Linux (lavapipe), inside the sample house at 512 spp: the same image as without the cache (mean brightness 65.94 vs 65.97) in about a quarter less time. At low sample counts it barely changes the noise there, because most of it comes from the first bounce.
+- **ReSTIR DI** for emissive blocks (own implementation of Bitterli et al. 2020, biased variant with visibility reuse): each pixel picks one of 16 candidate lights by its contribution, then reuses the choices of the previous frame and of 4 neighbours. Light then comes from the lights that matter at that point (a nearby torch) instead of the brightest ones in the scene (the lava pool).
+  - Measured on the sample house at night, 4 spp: error against a 512 spp reference drops from 10.8 to 8.4 (RMSE, 8-bit), with the same average brightness.
+
+Both are approximations: SHaRC can soften indirect light in tight corners, and ReSTIR's biased reuse can slightly darken contact edges. Turn them off for a strict reference render.
 </details>
 
 <details>
@@ -229,7 +243,8 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 
 - Materials are Lambertian except water and glass. There are no metals and no LabPBR resource packs.
 - Water and lava aren't animated.
-- Lights are picked by global power, so small lights near a big lava pool stay noisy. A light tree or ReSTIR would fix this.
+- ReSTIR only covers the first visible surface; deeper bounces still pick emissive lights by global power.
+- Neural Radiance Cache (NRC) isn't integrated: its library is Windows-only and its shader code is HLSL. SHaRC fills that role.
 - The scene is a single flattened BLAS.
 - OptiX waits for the Vulkan queue to go idle before each denoise; external semaphores would remove that wait.
 - **Behind a TLS-intercepting proxy**, mcschemora can't download its data (it only trusts public CAs). A developer workaround exists: `tools/prefetch_mcschemora_cache.py` (needs Python + `pip install mcschemora`) fills the cache, then convert in offline mode (a checkbox in the UI).

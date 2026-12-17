@@ -149,10 +149,47 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "Desactivado: lámina semitransparente teñida.");
   }
 
+  // --- Iluminación avanzada (NVIDIA RTX GI / ReSTIR) ------------------------------
+  if (ImGui::CollapsingHeader("Iluminación avanzada", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::BeginDisabled(!st.sharcAvailable);
+    ImGui::Checkbox("Caché de radiancia (SHaRC)", &s.sharc);
+    ImGui::EndDisabled();
+    help("SHaRC (NVIDIA RTX Global Illumination): guarda la luz que sale de cada zona de la escena en una\n"
+         "rejilla de vóxeles y la reutiliza en los rebotes indirectos. Interiores y cuevas mucho más\n"
+         "claros y con menos ruido (rebotes casi infinitos). Es una aproximación: puede suavizar algo\n"
+         "la luz indirecta en esquinas.");
+    if (!st.sharcAvailable) ImGui::TextDisabled("SHaRC: %s", st.sharcStatus.c_str());
+    ImGui::BeginDisabled(!st.sharcAvailable || !s.sharc);
+    ImGui::SliderFloat("Detalle de la caché", &s.sharcSceneScale, 10.0f, 200.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+    help("Más alto = vóxeles más pequeños (más detalle, más ruido y memoria).");
+    ImGui::SliderInt("Frames de la caché", &s.sharcAccumFrames, 4, 256, "%d", ImGuiSliderFlags_Logarithmic);
+    help("Cuántos frames promedia cada vóxel. Más = más estable; menos = reacciona antes a cambios.");
+    ImGui::EndDisabled();
+    ImGui::Checkbox("ReSTIR (luces emisivas)", &s.restir);
+    help("ReSTIR DI: cada píxel elige la mejor de varias luces candidatas y reutiliza las elecciones de\n"
+         "sus vecinos y del frame anterior. Muchas antorchas, linternas o lava con mucho menos ruido.");
+    ImGui::BeginDisabled(!s.restir);
+    ImGui::SliderInt("Candidatos", &s.restirCandidates, 1, 64);
+    ImGui::SliderInt("Vecinos (espacial)", &s.restirSpatial, 0, 16);
+    ImGui::Checkbox("Reuso temporal", &s.restirTemporal);
+    ImGui::EndDisabled();
+  }
+
   // --- Denoisers -------------------------------------------------------------------
   if (ImGui::CollapsingHeader("Denoisers", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::BeginDisabled(!st.dlssAvailable);
     ImGui::Checkbox("DLSS Ray Reconstruction", &s.dlssRR);
+    {
+      static const int ids[] = {6, 5, 4, 0};
+      static const char* names[] = {"DLSS 4.5 (preset F, transformer 2ª gen.)", "DLSS 4 (preset E)", "DLSS 4 (preset D)",
+                                    "El que elija el driver"};
+      int cur = 0;
+      for (int i = 0; i < 4; ++i)
+        if (ids[i] == s.dlssPreset) cur = i;
+      if (ImGui::Combo("Modelo RR", &cur, names, 4)) s.dlssPreset = ids[cur];
+      help("DLSS 4.5 Ray Reconstruction usa el transformer de segunda generación: más detalle y estabilidad.\n"
+           "Necesita un driver NVIDIA 580 o superior. Cambiar el modelo recrea DLSS-RR.");
+    }
     ImGui::EndDisabled();
     statusLine("DLSS-RR", st.dlssCompiled, st.dlssAvailable, st.dlssActive, st.dlssStatus);
     ImGui::BeginDisabled(!st.optixAvailable);

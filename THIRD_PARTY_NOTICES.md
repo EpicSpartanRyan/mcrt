@@ -24,6 +24,7 @@ Minecraft is a trademark of Mojang Synergies AB. See the
 | [miniz](https://github.com/richgel999/miniz) | 3.0.2 | MIT | `licenses/miniz-MIT.txt` |
 | NVIDIA DLSS SDK (NGX static library) | 310.9.16 | NVIDIA DLSS SDK license | `licenses/nvidia-dlss-sdk.txt` |
 | NVIDIA OptiX SDK headers (compiled in; OptiX itself is loaded from the driver) | 9.1 | NVIDIA proprietary | `licenses/nvidia-optix.txt` |
+| [NVIDIA SHaRC](https://github.com/NVIDIA-RTX/SHARC) (RTX Global Illumination SDK) shader headers, compiled into `shaders/pathtrace_sharc.comp.spv` and `shaders/sharc_*.comp.spv` | 1.6.5.0 | NVIDIA RTX SDKs license | `licenses/nvidia-rtx-sdk-sharc.txt` |
 
 ## Shipped next to `mcrt.exe`
 
@@ -68,6 +69,8 @@ NVIDIA, DLSS, OptiX and RTX are trademarks of NVIDIA Corporation.
 - PCG hash for GPU random numbers: Jarzynski & Olano, *Hash Functions for GPU Rendering*, JCGT 2020.
 - Orthonormal basis: Duff et al., *Building an Orthonormal Basis, Revisited*, JCGT 2017.
 - ACES filmic approximation: K. Narkowicz, 2015.
+- ReSTIR DI: Bitterli et al., *Spatiotemporal reservoir resampling for real-time ray tracing with dynamic
+  direct lighting*, SIGGRAPH 2020. Own implementation (biased variant), not RTXDI code.
 - Tone-mapping curve: T. Lottes, *Advanced Techniques and Optimization of HDR Color Pipelines*, GDC 2016.
 - The DLSS-RR and OptiX integration follows the approach of
   [nvpro-samples/vk_gltf_renderer](https://github.com/nvpro-samples/vk_gltf_renderer) (Apache-2.0).

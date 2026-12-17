@@ -75,8 +75,18 @@ json settingsSchema() {
                               {"emissives", boolean("Bloques emisivos (glowstone, lava, linternas...) iluminan")},
                               {"emissiveScale", num("Fuerza de la luz emisiva (UI: 0-8)", 0, 100)},
                               {"reflectiveWater", boolean("Agua reflectiva y refractiva")}})},
+        {"advanced", group("Iluminación avanzada",
+                           {{"sharc", boolean("Caché de radiancia SHaRC (luz indirecta con rebotes casi infinitos, menos ruido en interiores)")},
+                            {"sharcSceneScale", num("Detalle de la caché: 1/tamaño de vóxel (UI: 10-200)", 5, 500)},
+                            {"sharcAccumFrames", integer("Frames que promedia la caché", 1, 1024)},
+                            {"restir", boolean("ReSTIR DI para luces emisivas (antorchas, lava, linternas)")},
+                            {"restirCandidates", integer("Candidatos iniciales por píxel", 1, 64)},
+                            {"restirSpatial", integer("Vecinos del reuso espacial (0 = desactivado)", 0, 16)},
+                            {"restirTemporal", boolean("Reuso temporal")}})},
         {"denoise", group("Denoisers (solo NVIDIA RTX; ver get_state.render)",
                           {{"dlssRR", boolean("DLSS Ray Reconstruction en el visor")},
+                           {"dlssPreset", {{"type", "integer"}, {"enum", {6, 5, 4, 0}},
+                                           {"description", "Modelo de RR: 6 = DLSS 4.5 (preset F), 5 = preset E, 4 = preset D, 0 = el del driver"}}},
                            {"optix", boolean("Denoiser OptiX (visor y exportación PNG)")},
                            {"optixEveryNFrames", integer("Ejecutar OptiX cada N muestras", 1, 1024)}})},
         {"camera", group("Lente (la posición se cambia con set_camera)",
@@ -259,7 +269,8 @@ void App::registerMcpTools() {
                                    {"renderSize", {view_.renderSize.width, view_.renderSize.height}},
                                    {"outputSize", {view_.outputSize.width, view_.outputSize.height}},
                                    {"dlssRR", {{"available", dlss_.available()}, {"status", dlss_.status()}}},
-                                   {"optix", {{"available", optix_.available()}, {"status", optix_.status()}}}};
+                                   {"optix", {{"available", optix_.available()}, {"status", optix_.status()}}},
+                                   {"sharc", {{"available", tracer_.sharcAvailable()}, {"status", tracer_.sharcStatus()}}}};
                    st["export"] = {{"active", export_.active},
                                    {"progress", export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f},
                                    {"path", export_.active ? export_.path : std::string()}};

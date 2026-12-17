@@ -36,7 +36,17 @@ include(cmake/Dependencies.cmake)
 set(SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(GLOB SHADER_INCLUDES ${SHADER_SRC_DIR}/*.glsl)
-set(SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace.comp ${SHADER_SRC_DIR}/post.comp ${SHADER_SRC_DIR}/optix_pack.comp)
+set(SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace.comp ${SHADER_SRC_DIR}/post.comp ${SHADER_SRC_DIR}/optix_pack.comp
+  ${SHADER_SRC_DIR}/restir_initial.comp ${SHADER_SRC_DIR}/restir_temporal.comp ${SHADER_SRC_DIR}/restir_spatial.comp)
+set(SHADER_INCLUDE_FLAGS -I${SHADER_SRC_DIR})
+if(MCRT_WITH_SHARC)
+  # Variantes con la caché SHaRC (la app las usa solo si la GPU tiene atomics de 64 bits y float16)
+  list(APPEND SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace_sharc.comp ${SHADER_SRC_DIR}/sharc_update.comp
+       ${SHADER_SRC_DIR}/sharc_resolve.comp)
+  list(APPEND SHADER_INCLUDE_FLAGS -I${sharc_SOURCE_DIR}/include)
+  file(GLOB SHARC_HEADERS ${sharc_SOURCE_DIR}/include/*.h)
+  list(APPEND SHADER_INCLUDES ${SHARC_HEADERS})
+endif()
 set(SPIRV_OUTPUTS)
 foreach(SRC ${SHADER_SOURCES})
   get_filename_component(NAME ${SRC} NAME)
@@ -44,8 +54,8 @@ foreach(SRC ${SHADER_SOURCES})
   add_custom_command(
     OUTPUT ${OUT}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_OUT_DIR}
-    COMMAND ${GLSLANG_VALIDATOR} --target-env vulkan1.3 -I${SHADER_SRC_DIR} -o ${OUT} ${SRC}
-    DEPENDS ${SRC} ${SHADER_INCLUDES}
+    COMMAND ${GLSLANG_VALIDATOR} --target-env vulkan1.3 ${SHADER_INCLUDE_FLAGS} -o ${OUT} ${SRC}
+    DEPENDS ${SRC} ${SHADER_INCLUDES} ${SHADER_SRC_DIR}/shared.h
     COMMENT "GLSL -> SPIR-V ${NAME}")
   list(APPEND SPIRV_OUTPUTS ${OUT})
 endforeach()
@@ -242,6 +252,9 @@ mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/hdri-CC0.txt" "hdri-CC0.txt")
 mcrt_install_license("${glm_SOURCE_DIR}/copying.txt" "glm-MIT.txt")
 mcrt_install_license("${miniz_SOURCE_DIR}/LICENSE" "miniz-MIT.txt")
+if(MCRT_WITH_SHARC)
+  mcrt_install_license("${sharc_SOURCE_DIR}/License.md" "nvidia-rtx-sdk-sharc.txt")
+endif()
 if(MCRT_WITH_DLSS)
   mcrt_install_license("${MCRT_DLSS_SDK_DIR}/LICENSE.txt" "nvidia-dlss-sdk.txt")
 endif()

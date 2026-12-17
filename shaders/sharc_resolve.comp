@@ -1,0 +1,14 @@
+#version 460
+// SHaRC, resolución: combina las muestras de este frame con las acumuladas y desaloja entradas viejas
+#extension GL_GOOGLE_include_directive : require
+#define SHARC_RESOLVE 1
+#include "pathtrace.glsl"
+layout(local_size_x = 256) in;
+void main() {
+  SharcResolveParameters rp;
+  rp.cameraPositionPrev = fu.prevCamPos.xyz;
+  rp.accumulationFrameNum = uint(fu.sharcParams.z);
+  rp.staleFrameNumMax = uint(fu.sharcParams.w);
+  rp.frameIndex = fu.frameIndex;
+  SharcResolveEntry(gl_GlobalInvocationID.x, sharcParams(), rp);
+}

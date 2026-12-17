@@ -29,6 +29,8 @@ struct UiStats {
   std::string exportCommandHint;
   std::vector<std::string> hdriNames;   // HDRI incluidos (carpeta hdri/)
   std::string hdriLoaded;               // ruta del HDRI cargado ("" = ninguno)
+  bool        sharcAvailable = false;
+  std::string sharcStatus;
 };
 
 struct UiRequests {

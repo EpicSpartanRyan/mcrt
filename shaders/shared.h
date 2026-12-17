@@ -12,6 +12,7 @@ using vec3  = glm::vec3;
 using vec4  = glm::vec4;
 using mat4  = glm::mat4;
 using uvec2 = glm::uvec2;
+using uvec4 = glm::uvec4;
 using ivec2 = glm::ivec2;
 using uint  = uint32_t;
 #endif
@@ -37,6 +38,9 @@ using uint  = uint32_t;
 #define FLAG_ENV_HDRI     64u   // iluminación por HDRI en lugar del cielo procedural
 #define FLAG_ENV_VISIBLE  128u  // el HDRI se ve de fondo (si no, cielo procedural para la cámara)
 #define FLAG_ENV_SUN      256u  // con HDRI, el sol procedural también ilumina
+#define FLAG_SHARC        512u  // usar la caché de radiancia SHaRC (solo pathtrace_sharc)
+#define FLAG_RESTIR       1024u // ReSTIR DI para luces emisivas en el primer vértice
+#define FLAG_RESTIR_HISTORY 2048u // hay reservorios del frame anterior válidos (reuso temporal)
 
 #define MAX_TEXTURES 16
 
@@ -88,6 +92,16 @@ struct FrameUniforms {
   uint  geomOffset0;  // primer triángulo de la geometría 0 del BLAS
   uint  geomOffset1;  // primer triángulo de la geometría 1 del BLAS
   vec4  envParams;    // HDRI: x = rotación (rad), y = intensidad, z = ancho, w = alto de la distribución
+  // SHaRC (caché de radiancia): direcciones de buffer como (lo, hi)
+  vec4  sharcParams;  // x = escala de escena (1/tamaño de vóxel), y = escala de radiancia, z = frames de acumulación, w = frames sin muestras antes de desalojar
+  uvec4 sharcAddr0;   // xy = entradas hash, zw = acumulación
+  uvec4 sharcAddr1;   // xy = resueltos, z = capacidad
+  vec4  prevCamPos;   // cámara del frame anterior
+  // ReSTIR DI
+  uvec4 restirAddr0;  // xy = reservorios iniciales, zw = tras reuso temporal
+  uvec4 restirAddr1;  // xy = finales (este frame), zw = finales del frame anterior
+  uvec4 restirAddr2;  // xy = superficie primaria (este frame), zw = (frame anterior)
+  uvec4 restirParams; // x = candidatos iniciales, y = vecinos espaciales, z = límite de M temporal, w = radio espacial (px)
 };
 
 struct PostParams {   // push constants del pase de post
