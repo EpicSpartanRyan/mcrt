@@ -35,10 +35,17 @@ Minecraft is a trademark of Mojang Synergies AB. See the
 | Data embedded in `mcschemora.exe`: Minecraft Wiki sprites | Per-file credits and terms | `licenses/mcschemora/wiki-sprites/ATTRIBUTION.json` |
 | Data embedded in `mcschemora.exe`: catalogs, recipes, material values | See the source records | `licenses/mcschemora/{catalogs,recipes,material-values,runtime-data}/SOURCE.md` |
 | Rust crates compiled into `mcschemora.exe` | MIT / Apache-2.0 / other permissive licenses | `licenses/mcschemora-rust-crates.txt` |
+| `hdri/quarry_01_1k.hdr`: [Quarry 01](https://polyhaven.com/a/quarry_01), Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
+| `hdri/venice_sunset_1k.hdr`: [Venice Sunset](https://polyhaven.com/a/venice_sunset) by Greg Zaal, Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
+| `hdri/moonless_golf_1k.hdr`: [Moonless Golf](https://polyhaven.com/a/moonless_golf), Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
 
 The `licenses/mcschemora/` folder reproduces mcschemora's own notice set, which its Python
 distribution also ships. It is generated at build time from mcschemora's source, the same way
 upstream does it.
+
+The bundled HDRIs are the 1K versions from [Poly Haven](https://polyhaven.com), whose assets are
+all CC0: they can be redistributed and used commercially, with no attribution required (credited
+here anyway).
 
 ## Not included
 

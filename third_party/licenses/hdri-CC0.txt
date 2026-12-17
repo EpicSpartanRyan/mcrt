@@ -1,0 +1,17 @@
+Bundled HDRI environment maps (folder hdri/)
+
+  quarry_01_1k.hdr       Quarry 01       https://polyhaven.com/a/quarry_01
+  venice_sunset_1k.hdr   Venice Sunset   https://polyhaven.com/a/venice_sunset   (Greg Zaal)
+  moonless_golf_1k.hdr   Moonless Golf   https://polyhaven.com/a/moonless_golf
+
+Source: Poly Haven (https://polyhaven.com). 1K Radiance .hdr versions.
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The authors have dedicated these works to the public domain by waiving all of
+their rights to the works worldwide under copyright law, including all related
+and neighboring rights, to the extent allowed by law. You can copy, modify,
+distribute and perform the works, even for commercial purposes, all without
+asking permission. Attribution is not required; it is given here as a courtesy.
+See https://polyhaven.com/license and the full legal code at the URL above.

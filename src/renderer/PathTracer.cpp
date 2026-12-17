@@ -83,7 +83,9 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
       bind(9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(10, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
       bind(11, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
       bind(13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(14, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
-      bind(15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
+      bind(15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+      bind(16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(17, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+      bind(18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)});
   postLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
   packLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
                                  bind(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -103,8 +105,8 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   const uint32_t maxTargets = 8;
   VkDescriptorPoolSize sizes[] = {
       {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, maxTargets},
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxTargets * 9},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxTargets * (MAX_TEXTURES + 3)},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxTargets * 12},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxTargets * (MAX_TEXTURES + 4)},
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxTargets},
       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, maxTargets * 14}};
   VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -123,6 +125,9 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
   sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &linearSampler_));
+  sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;  // HDRI: envuelve en longitud, recorta en latitud
+  VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &envSampler_));
+  setEnvironment(nullptr);
 
   VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
   qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -139,6 +144,8 @@ void PathTracer::destroy() {
   VkDevice dev = ctx_->device;
   vkDeviceWaitIdle(dev);
   clearScene();
+  destroyEnvironment();
+  vkDestroySampler(dev, envSampler_, nullptr);
   destroyBuffer(*ctx_, pickBuffer_);
   vkDestroyQueryPool(dev, queryPool_, nullptr);
   vkDestroySampler(dev, nearestSampler_, nullptr);
@@ -160,6 +167,60 @@ void PathTracer::clearScene() {
   textures_.clear();
   sceneLoaded_ = false;
   ++sceneVersion_;
+}
+
+void PathTracer::destroyEnvironment() {
+  destroyImage(*ctx_, envImage_);
+  for (Buffer* b : {&envMarginal_, &envConditional_, &envPdf_}) destroyBuffer(*ctx_, *b);
+  envLoaded_ = false;
+}
+
+void PathTracer::setEnvironment(const EnvironmentData* env) {
+  vkDeviceWaitIdle(ctx_->device);
+  destroyEnvironment();
+  const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  if (env && env->width && env->height) {
+    envImage_ = createImage2D(*ctx_, env->width, env->height, VK_FORMAT_R32G32B32A32_SFLOAT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    VkDeviceSize size = VkDeviceSize(env->rgba.size()) * sizeof(float);
+    Buffer staging = createBuffer(*ctx_, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
+    std::memcpy(staging.mapped, env->rgba.data(), size_t(size));
+    VkCommandBuffer cmd = ctx_->beginOneTime();
+    transition(cmd, envImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {env->width, env->height, 1};
+    vkCmdCopyBufferToImage(cmd, staging.buffer, envImage_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    transition(cmd, envImage_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ctx_->endOneTime(cmd);
+    destroyBuffer(*ctx_, staging);
+    envMarginal_ = createDeviceBuffer(*ctx_, env->marginalCdf.data(), env->marginalCdf.size() * sizeof(float), u);
+    envConditional_ = createDeviceBuffer(*ctx_, env->conditionalCdf.data(), env->conditionalCdf.size() * sizeof(float), u);
+    envPdf_ = createDeviceBuffer(*ctx_, env->pdfUV.data(), env->pdfUV.size() * sizeof(float), u);
+    envDist_ = {float(env->distW), float(env->distH)};
+    envLoaded_ = true;
+  } else {
+    const float black[4] = {0, 0, 0, 1};
+    envImage_ = createImage2D(*ctx_, 1, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    Buffer staging = createBuffer(*ctx_, sizeof(black), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
+    std::memcpy(staging.mapped, black, sizeof(black));
+    VkCommandBuffer cmd = ctx_->beginOneTime();
+    transition(cmd, envImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {1, 1, 1};
+    vkCmdCopyBufferToImage(cmd, staging.buffer, envImage_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    transition(cmd, envImage_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ctx_->endOneTime(cmd);
+    destroyBuffer(*ctx_, staging);
+    const float cdf[2] = {0.0f, 1.0f}, pdf[1] = {1.0f};
+    envMarginal_ = createDeviceBuffer(*ctx_, cdf, sizeof(cdf), u);
+    envConditional_ = createDeviceBuffer(*ctx_, cdf, sizeof(cdf), u);
+    envPdf_ = createDeviceBuffer(*ctx_, pdf, sizeof(pdf), u);
+    envDist_ = {1.0f, 1.0f};
+  }
+  ++sceneVersion_;  // reescribe descriptores y reinicia la acumulación
 }
 
 void PathTracer::setScene(const SceneData& s) {
@@ -297,6 +358,11 @@ void PathTracer::writeTraceDescriptors(RenderTarget& t) {
   add(7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_TEXTURES).pImageInfo = texInfos;
   add(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1).pBufferInfo = &ubo;
   for (uint32_t i = 0; i < 7; ++i) add(9 + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1).pImageInfo = &imgInfos[i];
+  VkDescriptorImageInfo envInfo{envSampler_, envImage_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorBufferInfo envBufs[3] = {{envMarginal_.buffer, 0, VK_WHOLE_SIZE}, {envConditional_.buffer, 0, VK_WHOLE_SIZE},
+                                       {envPdf_.buffer, 0, VK_WHOLE_SIZE}};
+  add(16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1).pImageInfo = &envInfo;
+  for (uint32_t i = 0; i < 3; ++i) add(17 + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1).pBufferInfo = &envBufs[i];
   vkUpdateDescriptorSets(ctx_->device, uint32_t(w.size()), w.data(), 0, nullptr);
   t.sceneVersion = sceneVersion_;
 }

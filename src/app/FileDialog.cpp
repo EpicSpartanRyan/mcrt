@@ -26,6 +26,7 @@ static const wchar_t* filterFor(FileKind k) {
              L"Todos los archivos\0*.*\0";
     case FileKind::Preset: return L"Preset JSON (*.json)\0*.json\0";
     case FileKind::Png: return L"Imagen PNG (*.png)\0*.png\0";
+    case FileKind::Hdri: return L"HDRI Radiance (*.hdr)\0*.hdr\0";
   }
   return L"*.*\0*.*\0";
 }
@@ -66,6 +67,7 @@ static std::string zenity(std::vector<std::string> args) {
 std::string openFileDialog(FileKind kind) {
   const char* filter = kind == FileKind::Scene ? "--file-filter=Minecraft | *.schem *.schematic *.litematic *.nbt *.zip *.glb"
                        : kind == FileKind::Preset ? "--file-filter=Preset | *.json"
+                       : kind == FileKind::Hdri   ? "--file-filter=HDRI | *.hdr"
                                                   : "--file-filter=PNG | *.png";
   return zenity({"--file-selection", "--title=Abrir", filter});
 }

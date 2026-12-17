@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "sun": {
+    "timeOfDay": 23.0,
+    "azimuth": 140,
+    "intensity": 3.2,
+    "colorByTime": true
+  },
+  "sky": {
+    "intensity": 1.0
+  },
+  "post": {
+    "exposure": 0.0,
+    "vibrance": 0.15,
+    "tonemapper": 2
+  },
+  "hdri": {
+    "enabled": true,
+    "file": "moonless_golf_1k.hdr",
+    "rotation": 0.0,
+    "intensity": 1.5,
+    "visible": false,
+    "keepSun": false
+  }
+}

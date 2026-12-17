@@ -16,6 +16,8 @@ struct FrameInputs {
   glm::vec2             jitter{0.0f};
   bool                  useJitter = false;
   int                   samplesPerFrame = 1;
+  bool                  envLoaded = false;      // hay un HDRI cargado en el path tracer
+  glm::vec2             envDist{1.0f, 1.0f};    // tamaño de su distribución de muestreo
 };
 
 gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in);

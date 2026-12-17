@@ -4,6 +4,7 @@
 #include "app/FrameSetup.h"
 #include "convert/Process.h"
 #include "renderer/ImageExport.h"
+#include "scene/Environment.h"
 
 #define GLFW_INCLUDE_NONE
 #define GLFW_INCLUDE_VULKAN
@@ -68,6 +69,7 @@ int App::run(const AppOptions& opts) {
     if (!loadSettingsJson(settings_, opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
   }
   converter_.configure(executableDir(), settings_.offlineConversion);
+  for (auto& [name, path] : bundledEnvironments(executableDir())) hdriNames_.push_back(name);
   if (!opts.inputFile.empty()) openFile(opts.inputFile);
 
   lastTime_ = glfwGetTime();
@@ -135,11 +137,14 @@ int App::run(const AppOptions& opts) {
     stats_.convertLog = converter_.log();
     stats_.exporting = export_.active;
     stats_.exportProgress = export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f;
+    stats_.hdriNames = hdriNames_;
+    stats_.hdriLoaded = loadedHdri_;
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_, worldDialog_);
     ImGui::Render();
 
     processUiRequests();
+    updateEnvironment();
     renderFrame();
 
     char title[256];
@@ -307,6 +312,12 @@ void App::onScroll(double dy) {
 void App::openFile(const std::string& path) {
   std::string ext = lowerExt(path);
   converter_.configure(executableDir(), settings_.offlineConversion);
+  if (ext == ".hdr") {
+    settings_.hdri = path;
+    settings_.useHdri = true;
+    stats_.message = "HDRI: " + pathToUtf8(u8path(path).filename());
+    return;
+  }
   if (ext == ".json") {
     std::string err;
     stats_.message = loadSettingsJson(settings_, path, err) ? "Preset cargado: " + path : "ERROR: " + err;
@@ -402,6 +413,10 @@ void App::processUiRequests() {
     std::string p = openFileDialog(FileKind::Scene);
     if (!p.empty()) openFile(p);
   }
+  if (r.openHdri) {
+    std::string p = openFileDialog(FileKind::Hdri);
+    if (!p.empty()) openFile(p);
+  }
   if (r.frameScene && tracer_.hasScene()) camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
   if (r.resetAccumulation) needReset_ = true;
   if (r.savePreset) {
@@ -430,6 +445,29 @@ void App::processUiRequests() {
 }
 
 // ---------------------------------------------------------------------------------------------
+void App::updateEnvironment() {
+  std::string want = settings_.useHdri ? resolveEnvironmentPath(executableDir(), settings_.hdri) : std::string();
+  if (want == loadedHdri_) return;
+  if (want.empty()) {
+    tracer_.setEnvironment(nullptr);
+  } else {
+    EnvironmentData env;
+    std::string err;
+    if (loadEnvironmentHdr(want, env, err)) {
+      tracer_.setEnvironment(&env);
+      stats_.message = "HDRI: " + pathToUtf8(u8path(want).filename()) + " (" + std::to_string(env.width) + "x" +
+                       std::to_string(env.height) + ")";
+    } else {
+      stats_.message = "ERROR: " + err;
+      settings_.useHdri = false;
+      tracer_.setEnvironment(nullptr);
+      want.clear();
+    }
+  }
+  loadedHdri_ = want;
+  needReset_ = true;
+}
+
 void App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
   w = std::clamp(w, 16u, 3840u);
   h = std::clamp(h, 16u, 2160u);
@@ -533,6 +571,8 @@ void App::renderFrame() {
   fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
   fi.samplesPerFrame = settings_.samplesPerFrame;
   fi.prevViewProj = prevViewProj_;
+  fi.envLoaded = tracer_.hasEnvironment();
+  fi.envDist = tracer_.environmentDistSize();
   gpu::FrameUniforms fu = makeFrameUniforms(fi);
   if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
 
