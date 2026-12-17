@@ -1,312 +1,195 @@
-# mcrt: path tracing de Minecraft en Vulkan (RT cores de NVIDIA)
+# mcrt: real-time path tracing for Minecraft
 
-`mcrt` abre schematics de Minecraft (`.schem`, `.schematic`, `.litematic`, `.nbt`) y zonas de
-mundos Java (`.zip`). Los convierte a GLB con [mcschemora](https://pypi.org/project/mcschemora/)
-y los renderiza con **path tracing progresivo en tiempo real** con Vulkan
-`VK_KHR_ray_query` + `VK_KHR_acceleration_structure` (en GPUs RTX el recorrido del BVH y la
-intersección de triángulos corren en los RT cores).
+`mcrt` opens Minecraft schematics (`.schem`, `.schematic`, `.litematic`, `.nbt`) and Java world
+zones (`.zip`), converts them to GLB with [mcschemora](https://pypi.org/project/mcschemora/), and
+renders them with **progressive path tracing** using Vulkan ray queries. On RTX GPUs this runs on
+the RT cores, with optional **DLSS Ray Reconstruction** and **OptiX denoising**.
 
-C++20 · CMake · Vulkan 1.3 · GLFW · Dear ImGui · tinygltf · GLM · DLSS SDK (NGX) y OptiX opcionales.
+C++20 · CMake · Vulkan 1.3 · GLFW · Dear ImGui · tinygltf · GLM
 
----
-
-## Estado real (léelo primero)
-
-| Pieza | Estado | Cómo se verificó |
-|---|---|---|
-| Conversión `.schem` → GLB (mcschemora como proceso externo) | ✅ funciona | Ejecutado: `samples/demo_house.schem` → GLB de 1.15 MB en 0.33 s |
-| Carga GLB (tinygltf), BLAS/TLAS, path tracer con ray query | ✅ funciona | Compilado y ejecutado; renders PNG revisados visualmente |
-| Ventana GLFW + panel ImGui + acumulación progresiva | ✅ funciona | Ejecutado en Xvfb; captura del swapchain con la UI incluida |
-| Interacción real (orbitar con el ratón, sliders en vivo) | ✅ funciona | La app en ejecución se manejó con `xdotool`: arrastre de órbita y slider "Hora del día" 10.5 → 20.9 h; la imagen pasa a noche en vivo y la acumulación se reinicia |
-| Drag & drop / diálogo de archivos | ⚠️ parcial | El callback de *drop* llama a la misma `openFile()` que el argumento de línea de comandos (probado), pero el evento DnD de X11/Win32 no se simuló. Los diálogos (Win32 `GetOpenFileNameW` / zenity) no se probaron de forma interactiva |
-| Sol con sombras RT, cielo procedural, rebotes 1-8, emisivos con NEE, agua, cristal, alpha test, niebla volumétrica | ✅ funciona | Renders de día, atardecer, noche y con niebla |
-| Exposición, contraste, saturación, vibrance, curva HDR, gamma (sin reiniciar la acumulación) | ✅ funciona | Ejecutado |
-| Export PNG hasta 4K, presets JSON, modo headless | ✅ funciona | Export por la ruta de la UI a **3840×2160** (verificado), guardar preset → recargarlo en headless, render headless |
-| Fase 2: `.zip` de mundo Java → zona centro/radio → GLB | ✅ funciona con un mundo **sintético** | Mundo generado por `tools/make_sample_world.py` en formato Anvil 1.18+ real; **no probado con un mundo de Minecraft real** |
-| DLSS Ray Reconstruction (NGX) | ✅ funciona | Probado en una **RTX 3060** (Windows 11, MSVC 19.44, DLSS SDK **v310.9.16**). Necesitaba el jitter con el signo invertido; ahora ese es el valor por defecto (ver [DLSS-RR y OptiX](#dlss-rr-y-optix)) |
-| Denoiser OptiX (interop Vulkan→CUDA) | ✅ funciona | Probado en la misma RTX 3060 (OptiX **9.1**, `cuda.h` del CUDA Toolkit) |
-| Build en Windows/MSVC | ✅ funciona | Visual Studio Build Tools 2022 (MSVC 19.44), Vulkan SDK 1.4.363, con DLSS-RR y OptiX activados |
-
-**Dónde se probó:**
-- **Windows 11 + NVIDIA RTX 3060**: build con MSVC, path tracing, DLSS-RR y OptiX. Rendimiento orientativo: unos **16 ms por frame a 2619×1378 con 16 muestras por frame y 8 rebotes**, y exportación PNG en 4K.
-- **Ubuntu 24.04 sin GPU**, con **Mesa lavapipe 25.2** (Vulkan por software en CPU, que implementa `VK_KHR_ray_query`): todo menos DLSS-RR y OptiX, a unos 150-250 ms por muestra a 480×270.
-
-### Capturas (renderizadas aquí, en CPU con lavapipe)
 | | |
 |---|---|
-| ![ventana](docs/ventana_ui.jpg) Ventana con el panel | ![día](docs/casa_dia.jpg) `demo_house.schem`, 160 spp: linternas emisivas, cristal, hojas con alpha test |
-| ![mundo](docs/mundo_atardecer.jpg) Fase 2: zona de `demo_world.zip` al atardecer | ![noche](docs/casa_noche.jpg) Noche: solo luz emisiva (linternas, glowstone, lava) |
+| ![Window](docs/ventana_ui.jpg) | ![Schematic](docs/casa_dia.jpg) |
+| ![World zone at sunset](docs/mundo_atardecer.jpg) | ![Night, emissive lighting only](docs/casa_noche.jpg) |
 
----
+## Quick start (Windows + VS Code)
 
-## Arquitectura
+1. Open the repo folder in VS Code (the one containing `CMakeLists.txt`).
+2. Run *Terminal → Run Task… →* **Initial setup**. You only need it once. It installs anything missing and configures CMake (details below).
+3. Press **Ctrl+Shift+B** (**Build**). It builds `build\Release\mcrt.exe` and opens the sample scene.
 
-```
-mcrt/
-├─ CMakeLists.txt, cmake/Dependencies.cmake   FetchContent: glfw 3.4, glm 1.0.1, imgui 1.91.9, tinygltf 2.9.6
-├─ shaders/                                   GLSL → SPIR-V con glslangValidator (en el build)
-│  ├─ shared.h          structs C++/GLSL (Vertex, Material, LightTri, FrameUniforms, PostParams)
-│  ├─ common.glsl       RNG PCG, muestreo, Fresnel, offset de rayos (Ray Tracing Gems cap. 6)
-│  ├─ pathtrace.comp    path tracer (ray query), NEE de sol y emisivos con MIS, agua, cristal, niebla
-│  ├─ post.comp         exposición, tonemapping (ACES / curva HDR de Lottes / Reinhard), grading, gamma
-│  └─ optix_pack.comp   imágenes → buffers lineales para OptiX
-├─ src/
-│  ├─ main.cpp                     CLI: modo ventana o --headless
-│  ├─ app/        App (ventana, bucle, input, export, drag&drop), FrameSetup, Headless, FileDialog
-│  ├─ renderer/   VulkanContext+Swapchain, Resources, AccelStructure (BLAS/TLAS), PathTracer,
-│  │              DlssRR (NGX), OptixDenoiser (CUDA interop), ImageExport (PNG)
-│  ├─ scene/      GltfLoader (aplanado + luces), BlockMaterials (reglas por bloque), Camera
-│  ├─ ui/         Settings (+JSON), SettingsPanel (ImGui)
-│  └─ convert/    Converter (hilo de fondo), Process (lanza Python sin consola)
-├─ tools/
-│  ├─ mcrt_convert.py              .schem → GLB (mcschemora)
-│  ├─ mcrt_world.py, anvil.py      fase 2: mundo .zip → zona → GLB
-│  ├─ make_sample_schem.py, make_sample_world.py   generan los ejemplos de samples/
-│  ├─ prefetch_mcschemora_cache.py solo para redes con proxy TLS (ver Problemas conocidos)
-│  └─ fetch_sdks.ps1 / .sh         DLSS SDK + headers OptiX
-├─ samples/   demo_house.schem, demo_world.zip
-└─ presets/   dia_soleado, atardecer, noche_emisivos, niebla_matinal (.json)
-```
+Then drag a `.schem` or a world `.zip` onto the window, or press **Ctrl+O**.
 
-### Qué se tomó de `nvpro-samples/vk_gltf_renderer` y qué es nuevo
+> Tested on Windows 11 with an **RTX 3060**: about 16 ms/frame at 2619×1378 (16 samples/frame, 8 bounces), with DLSS-RR and OptiX working.
 
-Lo revisé (commit `ec55fd4`, dic. 2026). Son unas 80 000 líneas en **Slang** sobre `nvpro_core2`,
-con editor de escenas, PBR glTF completo, Bruneton, cáusticas, OIDN, etc. **Decidí no usarlo como
-base de código** por tres motivos:
-1. Adaptar sus materiales PBR genéricos a las reglas de Minecraft (emisión por bloque, agua,
-   tintes, alpha test por texel) obligaba a tocar decenas de archivos de su framework.
-2. No se podía compilar ni verificar aquí con un esfuerzo razonable (Slang + nvpro_core2 + GPU real).
-3. Te habría dejado un fork enorme difícil de mantener.
+<details>
+<summary><b>What "Initial setup" does</b></summary>
 
-**Lo que tomé como referencia directa (sin copiar código):**
-- **DLSS-RR** (`src/dlss_wrapper.cpp` de ellos → `src/renderer/DlssRR.cpp` aquí):
-  - secuencia de NGX (consulta de extensiones Vulkan antes de crear la instancia y el dispositivo, `Init`, `GetCapabilityParameters`, comprobaciones `NeedsUpdatedDriver` / `Available` / `FeatureInitResult`);
-  - flags de creación `IsHDR | MVLowRes`, `DLUnified`, rugosidad empaquetada en `normal.w`, profundidad lineal;
-  - matrices vista y proyección en fila mayor;
-  - el conjunto de guías: albedo difuso, albedo especular, normales, profundidad y vectores de movimiento.
-- **OptiX** (`src/optix_denoiser.cpp` de ellos): modelo HDR con guías de albedo y normal, buffers
-  lineales `float4`, `optixDenoiserComputeIntensity` + `Invoke`, y sincronización simple
-  (esperar la cola Vulkan y luego `cuStreamSynchronize`).
-- Diseño general: path tracer progresivo con guías para denoisers y un pase de tonemapping separado.
+`tools/setup_windows.ps1` can be re-run safely; anything already installed is skipped.
 
-**Código nuevo:** todo lo demás: el path tracer GLSL con ray query, la geometría BLAS opaca/alpha, la
-NEE de triángulos emisivos con CDF por potencia y MIS, el agua (dieléctrico + absorción + turbidez),
-el cristal fino con sombras teñidas, la niebla volumétrica, el post (curva HDR, vibrance), las
-reglas de bloques, la UI, la conversión asíncrona, el export y la fase 2 (lector Anvil propio). A
-diferencia de vk_gltf_renderer, el driver CUDA se carga dinámicamente: para OptiX solo hacen falta
-headers, no hace falta enlazar contra `cuda.lib`.
+- Installs missing tools with `winget`: CMake, Git, Python, Vulkan SDK, Visual Studio Build Tools with the C++ workload, and the CUDA Toolkit. If Visual Studio is installed **without** C++, it adds the workload (plain `winget` would skip it).
+- Installs `mcschemora` with pip.
+- On NVIDIA GPUs, downloads the DLSS SDK (v310.9.16) and OptiX 9.1 headers into `external/`.
+- Configures CMake in `build\` for your Visual Studio version (2022 or 2026), enabling DLSS-RR and OptiX when available.
 
----
+Accept the Windows administrator prompts when they appear. The first run can take a while (Build Tools and CUDA are about 3 GB each). If a freshly installed tool isn't found, restart VS Code and run the task again.
 
-## Compilar en Windows
-
-### Con VS Code (recomendado)
-El repo trae dos tareas en `.vscode/tasks.json`:
-
-1. Abre la carpeta del repo en VS Code (*Archivo → Abrir carpeta…*, la que contiene `CMakeLists.txt`).
-2. *Terminal → Ejecutar tarea… →* **Initial setup**, solo la primera vez. Hace todo lo que antes era manual:
-   - instala con `winget` lo que falte: CMake, Git, Python, Vulkan SDK, Build Tools de Visual Studio con el componente de C++ y CUDA Toolkit. Si ya tienes un Visual Studio **sin** C++, le añade el componente, que `winget` por sí solo se salta;
-   - instala `mcschemora` con pip;
-   - si detecta una GPU NVIDIA, descarga el DLSS SDK y los headers de OptiX;
-   - configura CMake en `build\` con el generador de tu Visual Studio (2022 o 2026), activando DLSS-RR y OptiX si están disponibles.
-
-   Puede tardar bastante la primera vez (Build Tools y CUDA son ~3 GB cada uno). Acepta los avisos de administrador de Windows cuando aparezcan.
-3. **Ctrl+Shift+B** (tarea **Build**): compila en Release y abre `build\Release\mcrt.exe` con la escena de ejemplo. Los errores de compilación aparecen en el panel *Problemas*.
-
-Si una herramienta recién instalada no aparece, cierra y abre VS Code y repite **Initial setup**; se puede ejecutar las veces que haga falta. Las mismas tareas sin VS Code:
+Without VS Code:
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1   # -NoNvidia: sin DLSS-RR/OptiX · -NoCuda: sin OptiX
-powershell -ExecutionPolicy Bypass -File tools\build_and_run.ps1   # -Scene casa.schem · -NoRun: solo compilar
+powershell -ExecutionPolicy Bypass -File tools\setup_windows.ps1   # -NoNvidia (no DLSS/OptiX), -NoCuda (no OptiX)
+powershell -ExecutionPolicy Bypass -File tools\build_and_run.ps1   # -Scene file.schem, -NoRun (build only)
 ```
+</details>
 
-### Requisitos
-- Windows 10/11 x64, **Visual Studio 2022** (C++ desktop), **CMake ≥ 3.24**, **Git**.
-- **Vulkan SDK** 1.3+ ([LunarG](https://vulkan.lunarg.com)): aporta `glslangValidator` y el loader.
-- **Python 3.10+** en el PATH con `python -m pip install mcschemora` (MIT, versión probada 0.3.1).
-- GPU con `VK_KHR_ray_query` (RTX 20 o posterior; Ampere o posterior recomendado). Para DLSS-RR,
-  un driver reciente (NGX te dirá el mínimo exacto si es antiguo). Para OptiX, el **CUDA Toolkit**
-  (solo por `cuda.h`).
+<details>
+<summary><b>Manual build and CMake options</b></summary>
 
-### Opción rápida (consola, sin VS Code)
-```powershell
-git clone https://github.com/EpicSpartanRyan/mcrt.git; cd mcrt
-powershell -ExecutionPolicy Bypass -File build_windows.ps1          # setup + compilar, con DLSS-RR y OptiX
-powershell -ExecutionPolicy Bypass -File build_windows.ps1 -NoNvidia # solo el path tracer
-```
+Requirements:
+- Visual Studio 2022+ with the C++ workload, CMake ≥ 3.24, Git.
+- Vulkan SDK 1.3+.
+- Python 3.10+ with `pip install mcschemora`.
+- A GPU with `VK_KHR_ray_query` (RTX 20 series or newer).
+- For OptiX, the CUDA Toolkit (only `cuda.h` is used).
 
-### Paso a paso (manual)
-Los comandos son de PowerShell, la terminal por defecto de VS Code. Ejecútalos de uno en uno.
 ```powershell
 python -m pip install mcschemora
-
-# 1) SDKs de NVIDIA (opcional). Descarga dispersa del DLSS SDK v310.9.16 (solo include/ y libs
-#    de Windows, sin bajar todo el repo) y headers de OptiX 9.1 en external\:
-powershell -ExecutionPolicy Bypass -File tools\fetch_sdks.ps1
-
-# 2) Configurar (las dependencias C++ se descargan solas con FetchContent desde GitHub)
+powershell -ExecutionPolicy Bypass -File tools\fetch_sdks.ps1     # optional: DLSS SDK + OptiX headers
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DMCRT_WITH_DLSS=ON -DMCRT_WITH_OPTIX=ON -DMCRT_CUDA_INCLUDE="$env:CUDA_PATH\include"
-
-# 3) Compilar
 cmake --build build --config Release --parallel
-
-# 4) Ejecutar
 .\build\Release\mcrt.exe .\build\Release\samples\demo_house.schem
 ```
 
-Si `cmake` dice *"could not find any instance of Visual Studio"*, falta el componente de C++. En **Visual Studio Installer → Modificar** marca **"Desarrollo para el escritorio con C++"**, borra la carpeta `build` y repite la configuración. La tarea **Initial setup** lo hace sola.
-
-Opciones de CMake:
-
-| Opción | Por defecto | Para qué |
+| Option | Default | Purpose |
 |---|---|---|
-| `MCRT_WITH_DLSS` | OFF | Integra DLSS-RR. Enlaza `nvsdk_ngx_d.lib` y copia `nvngx_dlssd.dll` junto al .exe |
-| `MCRT_DLSS_SDK_DIR` | `external/DLSS` | Raíz del DLSS SDK |
-| `MCRT_NGX_APP_ID` | `0x12345678ABCDEF01` | ID de aplicación NGX (el de pruebas). Para distribuir, pide uno a NVIDIA |
-| `MCRT_WITH_OPTIX` | OFF | Integra el denoiser OptiX. Solo usa headers: `nvoptix` y `nvcuda.dll` vienen con el driver |
-| `MCRT_OPTIX_DIR` | `external/optix-dev` | Headers de OptiX |
-| `MCRT_CUDA_INCLUDE` | (CUDAToolkit) | Carpeta con `cuda.h` |
+| `MCRT_WITH_DLSS` | OFF | DLSS Ray Reconstruction (links `nvsdk_ngx_d.lib`, copies `nvngx_dlssd.dll`) |
+| `MCRT_DLSS_SDK_DIR` | `external/DLSS` | DLSS SDK root |
+| `MCRT_NGX_APP_ID` | `0x12345678ABCDEF01` | NGX application ID (NVIDIA's test ID; request your own to ship) |
+| `MCRT_WITH_OPTIX` | OFF | OptiX denoiser (headers only; CUDA and OptiX load from the driver) |
+| `MCRT_OPTIX_DIR` | `external/optix-dev` | OptiX headers |
+| `MCRT_CUDA_INCLUDE` | auto | Folder containing `cuda.h` |
 
-Sin los SDKs, el proyecto compila igual. En la UI, DLSS-RR y OptiX aparecen como *"no compilado"*
-con el motivo exacto.
+Without the SDKs the project still builds. The UI then shows DLSS-RR and OptiX as "not compiled", with the reason.
 
-### Linux (lo que se usó para verificar)
+**Troubleshooting:** *"could not find any instance of Visual Studio"* means the C++ workload is missing. Add it in Visual Studio Installer, delete `build\`, and configure again.
+
+**Linux:**
 ```bash
-sudo apt install cmake g++ libvulkan-dev glslang-tools libglfw3-dev libx11-dev libxrandr-dev \
-                 libxinerama-dev libxcursor-dev libxi-dev zenity mesa-vulkan-drivers
-python3 -m pip install mcschemora
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
-./build/mcrt build/samples/demo_house.schem
-# con SDKs:  tools/fetch_sdks.sh && cmake -S . -B build -DMCRT_WITH_DLSS=ON -DMCRT_WITH_OPTIX=ON -DMCRT_CUDA_INCLUDE=/usr/local/cuda/include
+sudo apt install cmake g++ libvulkan-dev glslang-tools libglfw3-dev zenity
+pip install mcschemora && cmake -S . -B build && cmake --build build -j
 ```
+</details>
 
----
+<details>
+<summary><b>Usage: controls, panel and headless mode</b></summary>
 
-## Uso
-
-### Abrir una escena
-- **Arrastra** un `.schem`, `.schematic`, `.litematic`, `.nbt`, `.glb` o `.zip` de mundo a la ventana.
-- O usa **Abrir… (Ctrl+O)**, o pásalo como argumento: `mcrt.exe casa.schem`.
-
-La conversión corre en un hilo de fondo; el log aparece en *Escena y conversión*. El GLB queda en
-caché en `%TEMP%\mcrt_cache\` (la clave es la ruta + fecha de modificación), así que reabrir un
-archivo es instantáneo.
-
-### Comando exacto de conversión
-La app ejecuta:
-```
-python <exe>\tools\mcrt_convert.py "entrada.schem" "%TEMP%\mcrt_cache\entrada_<hash>.glb" [--offline]
-```
-El script carga el schematic con `mcschemora.Schematic.load()` y escribe el GLB con
-`Schematic.export_glb()`. Es equivalente al CLI de mcschemora:
-```
-mcschemora render entrada.schem salida.glb --force
-```
-mcschemora detecta el formato, resuelve los block states de la versión del schematic y renderiza
-modelos y texturas con los assets de Java **1.21.6**. Cada bloque es un nodo llamado
-`minecraft:<id>[<estado>]` (p. ej. `minecraft:lantern[hanging=false,waterlogged=false]`), y
-mcrt usa ese nombre para los materiales. El intérprete se elige en *Escena y conversión → Python*
-(vacío = `python`).
-
-### Controles
-| Entrada | Acción |
+| Input | Action |
 |---|---|
-| Arrastrar con botón izquierdo | Orbitar |
-| **Click izquierdo sin arrastrar** | **Enfocar** en ese punto (lee la profundidad en la GPU; útil con *Apertura* > 0) |
-| Botón derecho / medio | Desplazar |
-| Rueda | Zoom |
-| W A S D / Q E (Shift = x4) | Mover el pivote (horizontal / vertical) |
-| F | Encuadrar la escena · **Tab** ocultar el panel · **P** captura rápida del viewport (PNG en la carpeta actual) |
+| Left drag | Orbit |
+| Left click (no drag) | Focus at that point (for depth of field) |
+| Right / middle drag | Pan |
+| Wheel | Zoom |
+| WASD / QE (Shift ×4) | Move the pivot |
+| F · Tab · P | Frame scene · hide panel · quick screenshot |
 
-### Panel (todo se aplica en tiempo real, sin reiniciar la app)
-- **Sol y cielo**: hora del día, azimut, intensidad, color y tamaño angular del sol (penumbra), teñido automático según la hora, cielo con cénit y horizonte e intensidad.
-- **Imagen**: exposición (EV), contraste, saturación, **vibrance** (satura más los colores apagados; equivale a RTX/Digital Vibrance), gamma y tonemapper. El tonemapper puede ser lineal, ACES, **curva HDR ajustable** (Lottes 2016: peak, hombro y contraste de curva, un mapeo HDR→SDR configurable en el espíritu de RTX HDR) o Reinhard extendido. **Estos ajustes no reinician la acumulación**: se aplican en el pase de post.
-- **Niebla**: densidad y color, con dispersión volumétrica real (rayos de luz en las sombras).
-- **Trazado**: rebotes (1-8), muestras por frame, límite de muestras, resolución interna, emisivos on/off y fuerza, agua reflectiva on/off.
-- **Denoisers**: DLSS-RR y OptiX (cada uno con su estado y el motivo si no está disponible) y "denoise cada N muestras".
-- **Cámara**: FOV, apertura y distancia de enfoque (DOF), velocidad.
-- **Exportar y presets**: PNG a 720p, 1080p, 1440p, 4K o tamaño libre (máx. 3840×2160), con N muestras. Se renderiza aparte del viewport, en lotes pequeños para no disparar el TDR de Windows, con barra de progreso. También guarda y carga presets JSON (hay ejemplos en `presets/`).
+**Panel** (every change applies live):
+- **Sun and sky:** time of day, sun azimuth, intensity, color and size, automatic tint by time of day, sky colors.
+- **Image:** exposure, contrast, saturation, vibrance, gamma, and the tonemapper (ACES, adjustable HDR curve, Reinhard). These don't restart accumulation.
+- **Fog:** volumetric, with light shafts.
+- **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives, reflective water.
+- **Denoisers:** DLSS-RR and OptiX.
+- **Camera:** FOV, aperture, focus.
+- **Export and presets:** PNG export up to 4K, JSON presets (examples in `presets/`).
 
-El contador de muestras y los ms por frame (CPU) y por pase de trazado (GPU, con timestamps)
-aparecen arriba del panel y en el título de la ventana. La acumulación se reinicia al mover la
-cámara o al cambiar cualquier ajuste que afecte al trazado.
+Accumulation restarts when the camera or any tracing setting changes.
 
-### Modo headless (sin ventana; lotes o pruebas)
-Hay flags de prueba que usan exactamente las rutas de la UI: `--auto-frames N --auto-screenshot ventana.png` (captura del swapchain con la UI), `--auto-export render.png` (exporta con los ajustes de export del preset) y `--auto-save-preset p.json`.
+Scenes are converted in the background with `python tools/mcrt_convert.py in.schem out.glb`, which is equivalent to `mcschemora render in.schem out.glb`. The GLB is cached in `%TEMP%\mcrt_cache`.
+
+**Headless:**
+```powershell
+mcrt.exe --headless --input house.schem --out render.png --width 3840 --height 2160 --spp 1024 --preset presets\atardecer.json
+```
+</details>
+
+<details>
+<summary><b>Java worlds (.zip)</b></summary>
+
+Dropping a world `.zip` opens a dialog. Pick the center X/Z, radius, Y range and dimension. `tools/anvil.py` reads `level.dat` and the `.mca` region files straight from the zip. Supported formats: 1.18+ (`sections/block_states`) and 1.13–1.17. The selected box is written into a mcschemora schematic and exported through the same GLB path as `.schem` files.
 
 ```
-mcrt.exe --headless --input casa.schem --out render.png --width 3840 --height 2160 --spp 1024 ^
-         --preset presets\atardecer.json --yaw 215 --pitch 24 --zoom 0.6 [--time 17.5] [--optix]
-mcrt.exe --headless --input mundo.zip --world-center 120 -340 --world-radius 64 --world-y 40 140 --out zona.png
+python tools/mcrt_world.py convert world.zip zone.glb --center X Z --radius R --ymin A --ymax B [--save-schem zone.schem]
 ```
 
-### Fase 2: mundos Java (.zip)
-Al soltar un `.zip` se abre un diálogo con el nombre, la versión y el spawn. Ahí eliges el **centro
-X/Z**, el **radio** (8-256 bloques), el **rango Y** y la **dimensión**, y pulsas *Renderizar zona*.
-- Equivale a: `python tools/mcrt_world.py convert mundo.zip zona.glb --center X Z --radius R --ymin A --ymax B`.
-- `tools/anvil.py` lee `level.dat` (gzip) y los region files `.mca` **directamente del zip**: cabecera de sectores, chunks zlib o gzip, paletas empaquetadas en `long`.
-- Formatos soportados: 1.18+ (`sections/block_states`) y 1.13-1.17 (`Level/Sections`, con el empaquetado anterior a 1.16).
-- Después se vuelca la caja a un `Schematic` de mcschemora con `set_many` por sección y se exporta con **la misma ruta GLB que los .schem**.
-- `--save-schem zona.schem` guarda también la zona como schematic.
+Not supported: pre-1.13 worlds, LZ4-compressed chunks, block entities. So far it has only been tested with the synthetic world in `samples/demo_world.zip`.
+</details>
 
----
+<details>
+<summary><b>Minecraft materials</b></summary>
 
-## Materiales de Minecraft
+- **Textures:** sRGB atlas with nearest filtering.
+- **Alpha test** (leaves, plants, clear glass): evaluated per texel while rays traverse the scene, including shadow rays.
+- **Stained glass, ice:** thin dielectric (Fresnel reflection or tinted pass-through), so shadows come out colored.
+- **Water:** IOR 1.333 with Fresnel, refraction and Beer–Lambert absorption, plus a turbidity term for the familiar blue look.
+- **Emissive blocks** (see `src/scene/BlockMaterials.cpp`): glowstone, lava, sea lantern, froglights and similar emit from the whole block; lanterns, torches, campfires, candles and similar emit only from their bright texels. They are sampled as real light sources (power-based next-event estimation with MIS).
+- **Biome tints:** taken from the GLB when present; otherwise the plains-biome defaults are used.
+</details>
 
-| Caso | Cómo se trata |
+<details>
+<summary><b>DLSS Ray Reconstruction and OptiX</b></summary>
+
+Both are toggled under **Denoisers**. Each one shows its status, and the exact reason when it isn't available.
+
+- **DLSS-RR:**
+  - Traces a few samples per frame without accumulating and reconstructs the image from the path tracer's guide buffers: diffuse and specular albedo, normals with roughness, linear depth and motion vectors.
+  - *Internal resolution* is DLSS's input resolution.
+  - The jitter sign defaults to the inverted convention, which is the one verified on the RTX 3060. If the image shimmers on other hardware, set `MCRT_DLSS_JITTER_SIGN=1`.
+- **OptiX:** denoises the accumulated image using albedo and normal guides every N samples, and also when exporting a PNG.
+</details>
+
+<details>
+<summary><b>Architecture</b></summary>
+
+```
+shaders/   pathtrace.comp (ray query path tracer), post.comp (tonemapping/grading), optix_pack.comp, shared.h
+src/app/       window, render loop, input, export, headless mode
+src/renderer/  Vulkan context, BLAS/TLAS, path tracer, DLSS-RR (NGX), OptiX (CUDA interop), PNG export
+src/scene/     GLB loading, Minecraft block rules, camera
+src/ui/        settings + JSON presets, ImGui panel
+src/convert/   background conversion, process launching
+tools/         mcschemora conversion, Anvil reader, setup/build/SDK scripts, sample generators
+```
+
+[`nvpro-samples/vk_gltf_renderer`](https://github.com/nvpro-samples/vk_gltf_renderer) was used as a reference for the NGX/DLSS-RR sequence, the guide buffers and the OptiX denoiser setup. No code was copied from it. Its ~80k lines of Slang on `nvpro_core2` were too heavy to adapt to Minecraft materials. Everything else is original code.
+</details>
+
+<details>
+<summary><b>Verification status</b></summary>
+
+| Area | Status |
 |---|---|
-| Texturas | Atlas sRGB del GLB, filtrado *nearest* (pixel art) |
-| Alpha test (hojas, plantas, cristal claro, rejas) | Materiales `MASK` en una geometría no opaca del BLAS. El alpha del texel se evalúa durante el recorrido (candidatos del ray query), tanto en rayos de cámara y rebote como en **rayos de sombra** |
-| Cristal tintado, hielo, slime… (`BLEND`) | Lámina fina: reflexión de Fresnel (IOR 1.5) o paso recto teñido por el texel. **Las sombras salen teñidas** |
-| Agua | Dieléctrico IOR 1.333 (Fresnel, reflexión y refracción) con absorción de Beer-Lambert usando el color del agua, más una turbidez que dispersa parte de la luz en la superficie (el azul característico). Con *Agua reflectiva* desactivada se trata como lámina teñida |
-| Emisivos | Por nombre de bloque (`src/scene/BlockMaterials.cpp`). **Bloque completo**: glowstone, lava, sea lantern, shroomlight, froglights, redstone lamp `lit=true`. **Solo los texels brillantes**: linterna, antorchas, jack o'lantern, fogata `lit=true`, end rod, velas encendidas, glow lichen, magma… Emiten luz real: se muestrean como luces (NEE, CDF por potencia) y se combinan con MIS |
-| Tintes de bioma | Si el GLB trae color (`baseColorFactor`, como el pasto y las hojas en mcschemora 0.3.1) se usa ese. Si trae `tint_index` sin color (mcschemora avisa *"tint colors are not evaluated"*, p. ej. `short_grass`, `fern`), se aplica el color por defecto del bioma *plains*: pasto `#91BD59`, follaje `#77AB2F`, abeto, abedul, agua `#3F76E4`… |
+| Conversion, path tracer, UI, PNG export (4K), presets, headless | ✅ Windows 11 + RTX 3060, and Linux (Mesa lavapipe, CPU) |
+| DLSS-RR and OptiX | ✅ RTX 3060 (Windows 11, MSVC 19.44, DLSS SDK 310.9.16, OptiX 9.1, CUDA 13.5) |
+| VS Code tasks (Initial setup / Build) | ✅ On a machine that already had every tool; the install path on a clean machine is untested |
+| Java worlds | ⚠️ Only with a synthetic world, not a real Minecraft save |
+| Drag & drop, file dialogs | ⚠️ Share code with the command-line path, but weren't tested interactively |
+</details>
 
----
+<details>
+<summary><b>Known limitations and roadmap</b></summary>
 
-## DLSS-RR y OptiX
+- Materials are Lambertian except water and glass. There are no metals and no LabPBR resource packs.
+- Water and lava aren't animated.
+- Lights are picked by global power, so small lights near a big lava pool stay noisy. A light tree or ReSTIR would fix this.
+- Big world zones convert slowly (pure Python).
+- The scene is a single flattened BLAS.
+- OptiX waits for the Vulkan queue to go idle before each denoise; external semaphores would remove that wait.
+- **Behind a TLS-intercepting proxy**, mcschemora can't download its data. Run `python tools/prefetch_mcschemora_cache.py --schem file.schem`, then convert in offline mode (a checkbox in the UI).
+</details>
 
-Ambos se activan en el panel, sección **Denoisers**. Requieren una GPU RTX y haber configurado con `-DMCRT_WITH_DLSS=ON` / `-DMCRT_WITH_OPTIX=ON` (la tarea **Initial setup** lo hace si encuentra los SDKs y `cuda.h`). Debajo de cada casilla aparece su estado; si uno no está disponible, también el motivo exacto (driver antiguo, falta `nvngx_dlssd.dll`, no compilado…). Si no está disponible, la app sigue con la acumulación normal.
+<details>
+<summary><b>Licenses</b></summary>
 
-- **DLSS Ray Reconstruction**:
-  - **Qué hace**: trabaja con pocas muestras por frame, sin acumular, y reconstruye la imagen a partir de las guías del path tracer (albedo difuso y especular, normales con la rugosidad en `w`, profundidad lineal y vectores de movimiento). Queda limpia incluso moviendo la cámara.
-  - **Resolución**: *Resolución interna* es la resolución de entrada de DLSS; la salida es la de la ventana.
-  - **Jitter**: el valor por defecto es el signo invertido, que es el que funcionó en la RTX 3060. Si con otra GPU o driver la imagen "tiembla", prueba el signo original:
-    ```powershell
-    $env:MCRT_DLSS_JITTER_SIGN="1"; .\build\Release\mcrt.exe .\build\Release\samples\demo_house.schem
-    ```
-- **Denoiser OptiX**:
-  - **Qué hace**: limpia la imagen acumulada usando las guías de albedo y normal. *Denoise cada N muestras* controla cada cuánto se vuelve a aplicar.
-  - **Exportación**: también se aplica al exportar PNG si está activado.
-  - **CUDA**: el driver CUDA y `nvoptix` se cargan del driver de NVIDIA; no hace falta enlazar contra CUDA.
-
-## Problemas conocidos y limitaciones
-
-- **DLSS-RR y OptiX** solo se probaron en una RTX 3060. Detalles pendientes:
-  - *DLSS-RR*: las normales van en espacio mundo y el ID de aplicación NGX es el de pruebas (para distribuir hay que pedir uno a NVIDIA).
-  - *OptiX*: la sincronización espera a que la cola Vulkan quede ociosa en cada denoise (correcto, pero no óptimo).
-- **El path tracer es difuso** (Lambert) salvo el agua y el cristal: no hay metales ni texturas PBR de resource packs (LabPBR).
-- **Sin animaciones**: agua y lava usan el primer fotograma del atlas.
-- **Entidades y block entities**: dependen de mcschemora (cofres, carteles, etc. salen como los modele mcschemora). La fase 2 no lee block entities del mundo.
-- **Fase 2**: probada solo con el mundo sintético `samples/demo_world.zip`.
-  - Mundos anteriores a 1.13 no se soportan (avisa del error).
-  - Los chunks comprimidos con LZ4 (opción de servidor 1.20.5+) no se leen.
-  - La conversión de zonas grandes es Python puro: radio 256 con mucha altura puede tardar minutos.
-- **Proxy TLS corporativo**: mcschemora descarga sus catálogos desde GitHub con un cliente Rust que solo confía en sus CA internas (ignora `SSL_CERT_FILE`). Detrás de un proxy que re-firma TLS falla con `UnknownIssuer`. Fue el caso del entorno de pruebas. `python tools/prefetch_mcschemora_cache.py --schem archivo.schem` llena la caché con `curl`/`git`, y luego se convierte con *mcschemora --offline* (casilla en la UI). En una red normal no hace falta.
-- Un solo frame en vuelo y una sola cola: sencillo y correcto, pero no exprime la GPU al máximo.
-
-## Siguientes pasos
-1. Ajustar DLSS-RR: espacio de normales, preset de RR y resolución óptima con `NGX_DLSSD_GET_OPTIMAL_SETTINGS`; probar en más GPUs RTX (20, 40, 50).
-2. Semáforos externos Vulkan↔CUDA para OptiX (quitar las esperas de cola) y modo temporal de OptiX.
-3. Materiales PBR (LabPBR: normal, specular, emisivo por textura) y metales.
-4. Animación de agua y lava, normales de olas en el agua.
-5. Fase 2: lector de región en C++ o multihilo, block entities, LZ4, verificación con mundos reales de 1.13 a 1.21.
-6. Compactar el BLAS por chunk e instancias para mundos grandes (hoy es un BLAS aplanado).
-7. Muestreo de luces con *light tree* o ReSTIR: hoy se eligen por potencia global, así que una piscina de lava "roba" muestras a las linternas y queda ruido cerca de luces pequeñas.
-
-## Licencias
-Código de mcrt: MIT. Dependencias:
-- mcschemora: MIT, más assets con licencias propias que descarga mcschemora.
-- GLFW: zlib · Dear ImGui: MIT · tinygltf: MIT · GLM: MIT.
-- DLSS SDK y OptiX: licencias de NVIDIA, no incluidos en el repo; se descargan con `tools/fetch_sdks.*`.
-
-El diseño de las integraciones de DLSS-RR y OptiX sigue a `nvpro-samples/vk_gltf_renderer` (Apache-2.0).
+mcrt code: MIT. Dependencies:
+- mcschemora: MIT, plus its own asset licenses.
+- GLFW: zlib. Dear ImGui, tinygltf and GLM: MIT.
+- The DLSS SDK and OptiX are under NVIDIA licenses. They are not included and are downloaded by `tools/fetch_sdks.*`.
+</details>
