@@ -97,7 +97,7 @@ private:
   bool sceneLoaded_ = false;
   uint64_t sceneVersion_ = 1;
   SceneData sceneCopyLite_;  // solo metadatos (sin geometría) para la UI
-  Buffer vertices_, indices_, triMaterial_, materials_, lights_;
+  Buffer vertices_, indices_, triMaterial_, materials_, lights_, tileRects_;
   std::vector<Image> textures_;
   SceneAccel accel_;
   uint32_t lightCount_ = 0;

@@ -79,6 +79,7 @@ set(MCRT_SOURCES
   src/renderer/ImageExport.cpp
   src/scene/GltfLoader.cpp
   src/scene/Environment.cpp
+  src/scene/GreedyMesh.cpp
   src/mcp/McpServer.cpp
   src/app/AppMcp.cpp
   src/scene/BlockMaterials.cpp

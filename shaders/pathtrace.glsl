@@ -110,12 +110,43 @@ Material triMat(uint tri) { return materials[triMaterial[tri] & TRI_MATERIAL_MAS
 float triLightPdfArea(uint tri) { return uintBitsToFloat(triMaterial[tri] & 0xFFFF0000u); }
 vec2 vertexUV(Vertex v) { return unpackUnorm2x16(v.uv); }
 
+// Caras fusionadas por el greedy meshing: los vértices guardan coordenadas enteras en "baldosas"
+// (+32768) y el triángulo su rectángulo del atlas; la textura se repite una vez por bloque.
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer TileRectBuf { vec4 r[]; };
+vec2 tileLocal(Vertex v) { return vec2(float(v.uv & 0xFFFFu), float(v.uv >> 16)) - 32768.0; }
+vec2 surfaceUV(uint tri, Vertex a, Vertex b, Vertex c, vec2 bary) {
+  float w = 1.0 - bary.x - bary.y;
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    vec2 local = tileLocal(a) * w + tileLocal(b) * bary.x + tileLocal(c) * bary.y;
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    vec2 f = fract(local);
+    if (rect.z < 0.0 || rect.w < 0.0) {
+      // Bloques con rotación aleatoria en Minecraft (hierba, tierra, piedra...): cada bloque se gira
+      // o refleja según un hash de su posición, como las variantes al azar del juego
+      ivec2 cell = ivec2(floor(local));
+      uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u;
+      h = pcg(h);
+      if (rect.w < 0.0 && (h & 4u) != 0u) f.x = 1.0 - f.x;
+      if (rect.z < 0.0) {
+        uint r = h & 3u;
+        if (r == 1u) f = vec2(f.y, 1.0 - f.x);
+        else if (r == 2u) f = 1.0 - f;
+        else if (r == 3u) f = vec2(1.0 - f.y, f.x);
+      }
+      rect.zw = abs(rect.zw);
+    }
+    return rect.xy + f * rect.zw;
+  }
+  return vertexUV(a) * w + vertexUV(b) * bary.x + vertexUV(c) * bary.y;
+}
+
 vec2 triUV(uint tri, vec2 bary) {
   Vertex a = vertices[indices[tri * 3u + 0u]];
   Vertex b = vertices[indices[tri * 3u + 1u]];
   Vertex c = vertices[indices[tri * 3u + 2u]];
-  float w = 1.0 - bary.x - bary.y;
-  return vertexUV(a) * w + vertexUV(b) * bary.x + vertexUV(c) * bary.y;
+  return surfaceUV(tri, a, b, c, bary);
 }
 
 vec4 texel(Material m, vec2 uv) {
@@ -334,7 +365,7 @@ void hitGeometry(uint tri, vec2 bary, vec3 rd, out vec3 p, out vec2 uv, out vec3
   Vertex vc = vertices[indices[tri * 3u + 2u]];
   float w0 = 1.0 - bary.x - bary.y;
   p  = va.pos * w0 + vb.pos * bary.x + vc.pos * bary.y;
-  uv = vertexUV(va) * w0 + vertexUV(vb) * bary.x + vertexUV(vc) * bary.y;
+  uv = surfaceUV(tri, va, vb, vc, bary);
   vec3 ngRaw = cross(vb.pos - va.pos, vc.pos - va.pos);
   area2 = length(ngRaw);
   ng = ngRaw / max(area2, 1e-12);

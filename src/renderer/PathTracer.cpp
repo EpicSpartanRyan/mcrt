@@ -201,7 +201,7 @@ void PathTracer::clearScene() {
   if (!ctx_) return;
   vkDeviceWaitIdle(ctx_->device);
   accel_.destroy(*ctx_);
-  for (Buffer* b : {&vertices_, &indices_, &triMaterial_, &materials_, &lights_}) destroyBuffer(*ctx_, *b);
+  for (Buffer* b : {&vertices_, &indices_, &triMaterial_, &materials_, &lights_, &tileRects_}) destroyBuffer(*ctx_, *b);
   for (auto& t : textures_) destroyImage(*ctx_, t);
   textures_.clear();
   sceneLoaded_ = false;
@@ -295,6 +295,8 @@ bool PathTracer::setScene(const SceneData& s, std::string& error) {
                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     lights_ = createDeviceBuffer(*ctx_, s.lights.empty() ? nullptr : s.lights.data(),
                                  s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
+                                    s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
     accel_.build(*ctx_, vertices_, uint32_t(s.vertices.size()), sizeof(gpu::Vertex), indices_, s.triangleCount(),
                  s.opaqueTriCount);
@@ -477,7 +479,8 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   fu.accumulated = (fu.flags & FLAG_ACCUMULATE) ? t.accumulated : 0;
   fu.lightCount = lightCount_;
   fu.instanceCount = uint32_t(accel_.blas.size());
-  fu.sceneAddr = glm::uvec4(uint32_t(accel_.instanceBase.address), uint32_t(accel_.instanceBase.address >> 32), 0u, 0u);
+  fu.sceneAddr = glm::uvec4(uint32_t(accel_.instanceBase.address), uint32_t(accel_.instanceBase.address >> 32),
+                            uint32_t(tileRects_.address), uint32_t(tileRects_.address >> 32));
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
 
   memoryBarrier(cmd);

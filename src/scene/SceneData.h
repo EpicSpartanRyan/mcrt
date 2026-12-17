@@ -24,6 +24,7 @@ struct SceneData {
   std::vector<gpu::Material> materials;
   std::vector<std::string>   materialNames;   // para la UI / depuración
   std::vector<TextureData>   textures;
+  std::vector<glm::vec4>     tileRects;       // rectángulos del atlas de las caras fusionadas (greedy meshing)
   std::vector<gpu::LightTri> lights;
   glm::vec3                  boundsMin{0.0f}, boundsMax{0.0f};
   std::string                sourcePath;
