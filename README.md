@@ -113,7 +113,8 @@ cmake -S . -B build && cmake --build build -j
 - **Image:** exposure, contrast, saturation, vibrance, gamma, and the tonemapper (ACES, adjustable HDR curve, Reinhard). These don't restart accumulation.
 - **HDRI:** light the scene with an `.hdr` environment map (importance sampled, with rotation and intensity). By default it only lights the scene and the camera keeps seeing the procedural sky; *Ver HDRI de fondo* shows the map itself, and *Sumar sol procedural* adds the procedural sun as an extra light. Three CC0 maps from Poly Haven are included in `hdri/`; load your own with the panel's *Cargar...* button or by dropping a `.hdr` on the window.
 - **Fog:** volumetric, with light shafts.
-- **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives, reflective water.
+- **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives.
+- **Water:** style (*Realista* or *Cozy / anime*), color, clarity, turbidity, wave strength and size, caustics, shore foam and star sparkles (cozy only). *Océano* adds an infinite water plane at a chosen Y that floods everything below it.
 - **Denoisers:** DLSS-RR and OptiX.
 - **Camera:** FOV, aperture, focus.
 - **Export and presets:** PNG export up to 4K, JSON presets (examples in `presets/`).
@@ -183,7 +184,7 @@ Not supported: pre-1.13 worlds, LZ4-compressed chunks, block entities. So far it
 - **Textures:** sRGB atlas with nearest filtering.
 - **Alpha test** (leaves, plants, clear glass): evaluated per texel while rays traverse the scene, including shadow rays.
 - **Stained glass, ice:** thin dielectric (Fresnel reflection or tinted pass-through), so shadows come out colored.
-- **Water:** IOR 1.333 with Fresnel, refraction and Beer–Lambert absorption, plus a turbidity term for the familiar blue look.
+- **Water:** procedural waves (24 analytic sine waves, filtered by pixel footprint) over a dielectric surface (IOR 1.333, Fresnel reflection and refraction) and a participating medium. The color is the transmittance after *Claridad* blocks; *Turbidez* is gray scattering with a Henyey–Greenstein phase and sun next-event estimation, which gives the deep blue body and light shafts underwater. Shadow rays leaving the water carry caustics: from the refraction Jacobian of the waves in the realistic style, or a warped Voronoi network in the cozy style. Shore foam is found with eight short rays just under the surface; it only runs on camera paths. The ocean is an analytic plane intersected in the same trace functions, so ReSTIR, SHaRC and the denoiser guides see it like any other water.
 - **Emissive blocks** (see `src/scene/BlockMaterials.cpp`): glowstone, lava, sea lantern, froglights and similar emit from the whole block; lanterns, torches, campfires, candles and similar emit only from their bright texels. They are sampled as real light sources (power-based next-event estimation with MIS).
 - **Biome tints:** taken from the GLB when present; otherwise the plains-biome defaults are used.
 </details>
@@ -252,6 +253,8 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 
 - Materials are Lambertian except water and glass. There are no metals and no LabPBR resource packs.
 - Water and lava aren't animated.
+- A camera under block water (not the ocean) starts outside the water medium, so it sees no absorption until a ray crosses a water surface. Under the ocean plane it works, but in a cave below the ocean's Y it also counts as underwater.
+- Volumetric water costs: on `demo_world.zip` at 1920×1080, the default view takes 4.8 ms per sample without the ocean and 13.2 ms with it (RTX 3060), mostly multiple scattering in the water. *Turbidez* at 0 brings it back to 4.8 ms.
 - ReSTIR only covers the first visible surface; deeper bounces still pick emissive lights by global power.
 - Neural Radiance Cache (NRC) isn't integrated: its library is Windows-only and its shader code is HLSL. SHaRC fills that role.
 - The scene is a single flattened BLAS.

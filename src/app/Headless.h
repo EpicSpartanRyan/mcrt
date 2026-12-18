@@ -15,6 +15,8 @@ struct HeadlessOptions {
   std::string hdri;         // --hdri nombre_incluido.hdr | ruta.hdr  // --convert salida.glb: solo convertir (sin GPU)
   int width = 1280, height = 720, samples = 256;
   float yaw = -1000.0f, pitch = -1000.0f, zoom = 1.0f, timeOfDay = -1.0f;
+  bool  hasTarget = false;
+  float target[3] = {0, 0, 0};  // punto al que mira la cámara (coordenadas de la escena)
   bool optix = false, offline = false, validation = false;
   WorldSelection world;
 };

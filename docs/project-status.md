@@ -62,6 +62,12 @@ the app is open (Reconnect it from the MCP panel after opening mcrt).
   with the denoiser setting of that moment). Leaf culling makes canopies
   slightly brighter/flatter close up (`MCRT_KEEP_LEAF_FACES=1` disables it);
   maybe a UI option.
+- Water shader (cozy/anime + realistic styles, ocean plane): verified with
+  headless renders on `demo_house.schem` and `demo_world.zip` only (not MD.zip),
+  plus OptiX headless. Not verified: DLSS-RR on screen with the new water (the
+  guides use the wave normal and roughness 0), the UI panel by hand, and the
+  look with HDRI lighting. Sparkles and foam only run on camera paths. Water
+  isn't animated (the waves would restart accumulation every frame).
 - Ideas not started: live link with the game, LabPBR textures,
   volumetric clouds, tiled export above 4K, NTC texture compression,
   geometric LOD.

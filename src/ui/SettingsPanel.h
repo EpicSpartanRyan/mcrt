@@ -17,6 +17,7 @@ struct UiStats {
   bool        hasScene = false;
   std::string scenePath;
   size_t      blocks = 0, triangles = 0, emissiveTris = 0, emissiveBlocks = 0;
+  float       sceneMinY = 0.0f, sceneMaxY = 0.0f;  // altura de la escena (rango del slider del océano)
   bool        dlssCompiled = false, dlssAvailable = false, dlssActive = false;
   std::string dlssStatus;
   bool        optixCompiled = false, optixAvailable = false, optixActive = false;

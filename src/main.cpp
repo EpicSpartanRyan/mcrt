@@ -17,7 +17,7 @@ static void usage() {
       "Uso:\n"
       "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync]\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
-      "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
+      "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0 --target x y z] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
       "       [--world-center X Z --world-radius R --world-y MIN MAX] [--zone X0 Z0 X1 Z1]\n"
       "  mcrt --mcp-stdio [--mcp-port 47800]   puente MCP stdio para agentes de IA (abre mcrt si hace falta)\n"
       "  Ventana: [--mcp-port N] [--no-mcp]    servidor MCP en http://127.0.0.1:47800/mcp\n"
@@ -50,6 +50,10 @@ int main(int argc, char** argv) {
     else if (a == "--yaw") hl.yaw = float(std::atof(next().c_str()));
     else if (a == "--pitch") hl.pitch = float(std::atof(next().c_str()));
     else if (a == "--zoom") hl.zoom = float(std::atof(next().c_str()));
+    else if (a == "--target") {
+      hl.hasTarget = true;
+      for (float& v : hl.target) v = float(std::atof(next().c_str()));
+    }
     else if (a == "--time") hl.timeOfDay = float(std::atof(next().c_str()));
     else if (a == "--optix") hl.optix = true;
     else if (a == "--offline") hl.offline = true;

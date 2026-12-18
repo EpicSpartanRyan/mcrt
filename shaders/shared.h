@@ -41,6 +41,7 @@ using uint  = uint32_t;
 #define FLAG_SHARC        512u  // usar la caché de radiancia SHaRC (solo pathtrace_sharc)
 #define FLAG_RESTIR       1024u // ReSTIR DI para luces emisivas en el primer vértice
 #define FLAG_RESTIR_HISTORY 2048u // hay reservorios del frame anterior válidos (reuso temporal)
+#define FLAG_OCEAN        4096u // plano de agua infinito a la altura waterWaves.z
 
 #define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 
@@ -116,6 +117,10 @@ struct FrameUniforms {
   uvec4 restirAddr2;  // xy = superficie primaria (este frame), zw = (frame anterior)
   uvec4 restirParams; // x = candidatos iniciales, y = vecinos espaciales, z = límite de M temporal, w = radio espacial (px)
   uvec4 sceneAddr;    // xy = primer triángulo global de cada instancia del TLAS (uint[])
+  // Agua: medio con absorción y dispersión (coeficientes por bloque) y olas procedurales
+  vec4  waterMedium;  // rgb = coeficiente de absorción, w = coeficiente de dispersión (gris)
+  vec4  waterWaves;   // x = pendiente de las olas, y = longitud de la ola dominante, z = Y del océano, w = IOR
+  vec4  waterStyle;   // x = estilo (0 realista, 1 cozy), y = espuma, z = destellos, w = cáusticas
 };
 
 struct PostParams {   // push constants del pase de post

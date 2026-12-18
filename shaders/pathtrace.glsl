@@ -175,6 +175,168 @@ vec3 emitted(Material m, vec4 tex) {
   return vec3(0.0);
 }
 
+// ---------------------------------------------------------------------------
+// Agua: superficie con olas procedurales (normales y cáusticas analíticas) sobre un medio que absorbe
+// y dispersa la luz. La misma agua sirve para los bloques y para el plano de océano infinito.
+#define OCEAN_TRI 0xFFFFFFFEu   // "triángulo" del plano de océano en traceClosest
+const int   WAVE_COUNT = 24;
+const float WATER_PHASE_G = 0.4;  // dispersión del agua hacia delante (Henyey-Greenstein)
+
+bool  oceanOn() { return (fu.flags & FLAG_OCEAN) != 0u; }
+float oceanY() { return fu.waterWaves.z; }
+float waterIor() { return fu.waterWaves.w; }
+vec3  waterAbsorption() { return fu.waterMedium.rgb; }
+float waterScattering() { return fu.waterMedium.w; }
+float waterFoamAmount() { return fu.waterStyle.y; }
+float waterSparkleAmount() { return fu.waterStyle.z; }
+float waterCaustics() { return fu.waterStyle.w; }
+
+// Suma de ondas senoidales: direcciones pseudoaleatorias ±75° alrededor del viento y longitudes en
+// progresión geométrica desde 3x la ola dominante (fu.waterWaves.y) hasta ~1/18 de ella. La pendiente
+// es máxima en la dominante; el oleaje largo es suave (rompe la repetición a lo lejos) y las ondas
+// pequeñas dan el detalle de cerca. Devuelve el gradiente de la altura y la hessiana (xx, xz, zz).
+// footprint: tamaño del píxel en la superficie; las ondas más pequeñas se apagan (sin aliasing ni ruido).
+// focusDepth > 0 (cáusticas): cada onda pesa menos pasada su distancia focal, donde su patrón ya se
+// ha mezclado con el de las demás.
+void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec3 hess) {
+  grad = vec2(0.0);
+  hess = vec3(0.0);
+  float strength = fu.waterWaves.x;
+  if (strength <= 0.0) return;
+  float dominant = fu.waterWaves.y;
+  float lambda = dominant * 3.0;
+  float bend = 1.0 - 1.0 / waterIor();
+  for (int i = 0; i < WAVE_COUNT; ++i, lambda *= 0.84) {
+    float fade = smoothstep(1.5, 3.0, lambda / max(footprint, 1e-5));
+    if (fade <= 0.0) break;
+    float k = 2.0 * PI / lambda;
+    float h1 = fract(sin(float(i) * 12.9898 + 1.3) * 43758.5453);
+    float h2 = fract(sin(float(i) * 78.233 + 4.1) * 24634.6345);
+    float ang = 0.6 + (h1 - 0.5) * 2.6;
+    vec2 dir = vec2(cos(ang), sin(ang));
+    float r = log2(lambda / dominant);
+    float sg = r > 0.0 ? 0.6 : 3.5;
+    float slope = strength * 0.15 * exp(-0.5 * r * r / (sg * sg)) * fade;  // a*k: pendiente máxima
+    float ph = k * dot(dir, x) + h2 * 2.0 * PI;
+    float w = 1.0;
+    if (focusDepth > 0.0) {
+      float f = focusDepth * bend * slope * k * 0.5;  // 1 = mitad de la distancia focal de la onda
+      w = 1.0 / (1.0 + f * f * f * f);
+      if (w < 0.02) continue;  // ya mezclada con las demás: no aporta a las cáusticas
+    }
+    float c = cos(ph), s = sin(ph);
+    grad += slope * c * dir;
+    hess += (-slope * k * s * w) * vec3(dir.x * dir.x, dir.x * dir.y, dir.y * dir.y);
+  }
+}
+
+// Normal de la superficie del agua (hacia arriba) en el punto x
+vec3 waveNormal(vec2 x, float footprint) {
+  vec2 g; vec3 h;
+  waveField(x, footprint, 0.0, g, h);
+  return normalize(vec3(-g.x, 1.0, -g.y));
+}
+
+// Cáusticas: el sol que entra por x con pendiente ∇h llega 'depth' bloques más abajo desplazado
+// depth·(1-1/η)·∇h. La intensidad es la inversa del jacobiano de esa proyección (las olas convexas
+// concentran la luz). Media ~1 sobre una zona grande; acotada para no crear fireflies.
+float physicalCaustic(vec2 x, float depth) {
+  if (fu.waterWaves.x <= 0.0 || depth <= 0.0) return 1.0;
+  vec2 g; vec3 h;
+  waveField(x, 0.0, depth, g, h);
+  float s = depth * (1.0 - 1.0 / waterIor());
+  float j = (1.0 + s * h.x) * (1.0 + s * h.z) - s * s * h.y * h.y;
+  return min(1.0 / max(abs(j), 0.2), 4.0);
+}
+
+// --- Estilo cozy / anime -------------------------------------------------------
+bool waterCozy() { return fu.waterStyle.x > 0.5; }
+
+vec2 cellHash(ivec2 c) {
+  uint st = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ 0x5bd1e995u;
+  uint a = pcg(st), b = pcg(st);
+  return vec2(float(a & 0xFFFFu), float(b & 0xFFFFu)) * (1.0 / 65535.0);
+}
+
+// Distancia al borde de la celda de Voronoi más cercana (F2 - F1): 0 en las aristas
+float voronoiEdge(vec2 x) {
+  ivec2 c = ivec2(floor(x));
+  vec2 f = fract(x);
+  float d1 = 8.0, d2 = 8.0;
+  for (int j = -1; j <= 1; ++j)
+    for (int i = -1; i <= 1; ++i) {
+      vec2 o = vec2(i, j) + 0.1 + 0.8 * cellHash(c + ivec2(i, j));
+      float d = length(o - f);
+      if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    }
+  return d2 - d1;
+}
+
+// Deformación suave y barata del dominio (las celdas no son polígonos rectos)
+vec2 cozyWarp(vec2 q) {
+  return q + 0.22 * vec2(sin(q.y * 1.9 + sin(q.x * 0.7) * 1.3), sin(q.x * 1.7 + sin(q.y * 0.9) * 1.1));
+}
+
+// Cáusticas estilizadas: red de líneas blancas (aristas de Voronoi) que se ensanchan y apagan con
+// la profundidad, como en el agua de los juegos cozy. Media cercana a 1.
+float cozyCaustic(vec2 x, float depth) {
+  float cell = max(fu.waterWaves.y * 0.45, 0.4);
+  vec2 q = cozyWarp(x / cell);
+  float e = voronoiEdge(q);
+  float width = 0.11 + depth * 0.015;
+  float line = 1.0 - smoothstep(width * 0.5, width, e);
+  float fade = exp(-depth * 0.06) * clamp(fu.waterWaves.x * 3.0, 0.0, 1.0);
+  return 0.7 + 3.5 * line * fade;
+}
+
+bool gShadowCaustics = true;  // las sombras proyectan cáusticas (se apaga en dispersiones múltiples)
+
+float causticFactor(vec2 x, float depth) {
+  float c = waterCaustics();
+  if (c <= 0.0 || !gShadowCaustics) return 1.0;
+  float f = waterCozy() ? cozyCaustic(x, depth) : physicalCaustic(x, depth);
+  return max(1.0 + c * (f - 1.0), 0.0);
+}
+
+// Henyey-Greenstein: cosT entre la dirección de propagación de entrada y la de salida
+float hgPhase(float cosT, float g) {
+  float d = 1.0 + g * g - 2.0 * g * cosT;
+  return 0.25 * INV_PI * (1.0 - g * g) / (d * sqrt(max(d, 1e-8)));
+}
+vec3 sampleHG(vec3 dir, float g, vec2 u) {
+  float cosT;
+  if (abs(g) < 1e-3) cosT = 1.0 - 2.0 * u.x;
+  else {
+    float sq = (1.0 - g * g) / (1.0 - g + 2.0 * g * u.x);
+    cosT = clamp((1.0 + g * g - sq * sq) / (2.0 * g), -1.0, 1.0);
+  }
+  float sinT = sqrt(max(0.0, 1.0 - cosT * cosT)), phi = 2.0 * PI * u.y;
+  vec3 t, b; orthoBasis(dir, t, b);
+  return normalize(t * (cos(phi) * sinT) + b * (sin(phi) * sinT) + dir * cosT);
+}
+
+// Albedo aproximado del agua profunda (guía de los denoisers)
+vec3 waterGuideAlbedo() {
+  float s = waterScattering();
+  return clamp(s / (s + waterAbsorption() + 1e-4), 0.0, 1.0) * 0.3 + 0.02;
+}
+
+// Un rayo de sombra que sale del agua en x (tras 'depth' bloques dentro) hacia d: Fresnel + cáusticas
+float waterExitTransmittance(vec3 d, vec3 x, float depth) {
+  float cosI = clamp(abs(d.y), 0.0, 1.0);
+  return (1.0 - fresnelDielectric(cosI, 1.0 / waterIor())) * causticFactor(x.xz, depth);
+}
+
+vec3 triNormalRaw(uint tri) {
+  Vertex a = vtx(indices[tri * 3u + 0u]);
+  Vertex b = vtx(indices[tri * 3u + 1u]);
+  Vertex c = vtx(indices[tri * 3u + 2u]);
+  return cross(b.pos - a.pos, c.pos - a.pos);
+}
+
+// Con océano, el agua de bloques que queda por debajo de su superficie es el mismo medio: se ignora
+bool waterUnderOcean(float y) { return oceanOn() && y < oceanY() + 0.05; }
+
 // Transmitancia de una superficie translúcida atravesada por un rayo de sombra.
 vec3 surfaceTransmittance(Material m, vec4 tex) {
   if (m.type == MAT_WATER) {
@@ -186,14 +348,15 @@ vec3 surfaceTransmittance(Material m, vec4 tex) {
 }
 
 // ¿El candidato (geometría no opaca) cuenta como impacto para el rayo de cámara/rebote?
-bool acceptCandidate(uint tri, vec2 bary) {
+bool acceptCandidate(uint tri, vec2 bary, float hitY) {
   Material m = triMat(tri);
+  if (m.type == MAT_WATER) return !waterUnderOcean(hitY);
   vec4 t = texel(m, triUV(tri, bary));
   if (m.type == MAT_CUTOUT) return t.a >= m.alphaCutoff;
-  if (m.type == MAT_GLASS) return t.a > 0.02;
-  return true;  // agua
+  return t.a > 0.02;  // cristal
 }
 
+// Impacto más cercano. Con océano activo, tri = OCEAN_TRI si lo primero que toca es su superficie.
 bool traceClosest(vec3 o, vec3 d, float tmax, out uint tri, out vec2 bary, out float t, out bool front) {
   rayQueryEXT rq;
   rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, d, tmax);
@@ -201,22 +364,36 @@ bool traceClosest(vec3 o, vec3 d, float tmax, out uint tri, out vec2 bary, out f
     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
       uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
                           uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
-      if (acceptCandidate(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false)))
+      float ty = o.y + d.y * rayQueryGetIntersectionTEXT(rq, false);
+      if (acceptCandidate(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false), ty))
         rayQueryConfirmIntersectionEXT(rq);
     }
   }
-  if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return false;
+  bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+  float tHit = hit ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
+  if (oceanOn() && abs(d.y) > 1e-8) {
+    float tp = (oceanY() - o.y) / d.y;
+    if (tp > 0.0 && tp < tHit) {
+      tri = OCEAN_TRI; bary = vec2(0.0); t = tp; front = d.y < 0.0;
+      return true;
+    }
+  }
+  if (!hit) return false;
   tri   = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)),
                     uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)));
   bary  = rayQueryGetIntersectionBarycentricsEXT(rq, true);
-  t     = rayQueryGetIntersectionTEXT(rq, true);
+  t     = tHit;
   front = rayQueryGetIntersectionFrontFaceEXT(rq, true);
   return true;
 }
 
-// Visibilidad con transmitancia: el cristal tintado y el agua colorean las sombras.
+// Visibilidad con transmitancia: el cristal tintado y el agua colorean las sombras. El agua absorbe
+// según la distancia recorrida dentro (espesor óptico: cada cara de agua que entra resta su t y cada
+// una que sale la suma, en cualquier orden) y al salir proyecta cáusticas.
 vec3 traceShadow(vec3 o, vec3 d, float tmax) {
+  const bool fullWater = (fu.flags & FLAG_WATER_REFL) != 0u;
   vec3 T = vec3(1.0);
+  float waterLen = 0.0;
   rayQueryEXT rq;
   rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, 0.0, d, tmax);
   while (rayQueryProceedEXT(rq)) {
@@ -224,17 +401,131 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
       uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
                           uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
       Material m = triMat(ct);
+      if (m.type == MAT_WATER) {
+        float tc = rayQueryGetIntersectionTEXT(rq, false);
+        vec3 x = o + d * tc;
+        if (waterUnderOcean(x.y)) continue;
+        if (fullWater) {
+          vec3 n = triNormalRaw(ct);
+          bool entering = dot(n, d) < 0.0;
+          waterLen += entering ? -tc : tc;
+          if (!entering) {
+            // Sale por la cara de arriba: cáusticas de las olas; por un lateral solo Fresnel
+            bool top = n.y > 0.9 * length(n);
+            T *= top ? waterExitTransmittance(d, x, tc) : 1.0 - fresnelDielectric(abs(dot(d, normalize(n))), 1.0 / waterIor());
+          }
+        } else {
+          T *= surfaceTransmittance(m, texel(m, triUV(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false))));
+        }
+        continue;
+      }
       vec4 tx = texel(m, triUV(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false)));
       if (m.type == MAT_CUTOUT) {
         if (tx.a >= m.alphaCutoff) rayQueryConfirmIntersectionEXT(rq);
-      } else if (m.type == MAT_WATER || tx.a > 0.02) {
+      } else if (tx.a > 0.02) {
         T *= surfaceTransmittance(m, tx);
         if (maxComp(T) < 1e-3) { T = vec3(0.0); rayQueryTerminateEXT(rq); }
       }
     }
   }
   if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
-  return T;
+  // Océano: tramo del rayo por debajo de su superficie
+  if (oceanOn()) {
+    float h = oceanY() - o.y;
+    if (h > 0.0) {             // el origen está bajo el agua
+      if (d.y <= 1e-6) return vec3(0.0);  // hacia abajo u horizontal: agua sin fondo
+      float tp = h / d.y;
+      if (tp < tmax) T *= waterExitTransmittance(d, o + d * tp, tp);
+      waterLen += min(tp, tmax);
+    } else if (d.y < -1e-6) {  // desde fuera hacia abajo (una luz bajo el agua)
+      float tp = h / d.y;
+      if (tp < tmax) {
+        T *= 1.0 - fresnelDielectric(-d.y, 1.0 / waterIor());
+        waterLen += tmax - tp;
+      }
+    }
+  }
+  return T * exp(-waterAbsorption() * max(waterLen, 0.0));
+}
+
+// Distancia a lo sólido (opaco, recortado con alpha o cristal) a lo largo de d; ignora el agua
+float probeSolid(vec3 o, vec3 d, float tmax) {
+  rayQueryEXT rq;
+  rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, d, tmax);
+  while (rayQueryProceedEXT(rq)) {
+    if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+      uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
+                          uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
+      Material m = triMat(ct);
+      if (m.type == MAT_WATER) continue;
+      if (m.type == MAT_CUTOUT) {
+        vec4 tx = texel(m, triUV(ct, rayQueryGetIntersectionBarycentricsEXT(rq, false)));
+        if (tx.a < m.alphaCutoff) continue;
+      }
+      rayQueryConfirmIntersectionEXT(rq);
+    }
+  }
+  return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT
+             ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
+}
+
+// Espuma de orilla en el punto p de la superficie (hacia arriba): distancia a lo sólido justo bajo
+// la superficie en 8 direcciones. Banda pegada a la orilla, rota con ruido celular, y una segunda
+// línea fina separada (como el oleaje que llega a la playa en el agua estilizada).
+float shoreFoam(vec3 p) {
+  float amount = waterFoamAmount();
+  if (amount <= 0.0) return 0.0;
+  const float R = 1.6;
+  vec3 o = vec3(p.x, p.y - 0.1, p.z);
+  float dist = R;
+  for (int k = 0; k < 8; ++k) {
+    float a = float(k) * (PI * 0.25);
+    dist = min(dist, probeSolid(o, vec3(cos(a), 0.0, sin(a)), dist));
+  }
+  if (dist >= R) return 0.0;
+  float n = voronoiEdge(cozyWarp(p.xz * 2.6));    // 0 en aristas -> la espuma se rompe en celdas
+  float w = 0.06 + 0.28 * amount;                 // ancho de la banda
+  float band = 1.0 - smoothstep(w * 0.8, w, dist + (0.2 - n) * 0.2);
+  float d2 = abs(dist - w * 1.8) / (0.035 + 0.035 * amount);
+  float line2 = (1.0 - smoothstep(0.6, 1.0, d2)) * step(0.12, n) * step(0.6, amount + 0.25);
+  return clamp(max(band, line2), 0.0, 1.0);
+}
+
+// Destellos en estrella (estilo cozy): puntos repartidos por la superficie que brillan donde la ola
+// refleja el sol hacia la cámara. La estrella de 4 puntas se dibuja en los ejes de la pantalla.
+vec3 waterSparkles(vec3 p) {
+  float amount = waterSparkleAmount();
+  if (amount <= 0.0 || fu.sunDir.y <= -0.02) return vec3(0.0);
+  vec3 camP = fu.camPos.xyz;
+  vec3 right = normalize(vec3(fu.viewInverse[0]));
+  vec3 up = normalize(vec3(fu.viewInverse[1]));
+  // Tamaño constante en pantalla: las celdas crecen con la distancia (potencias de 2, estables)
+  float dist = distance(p, camP);
+  float lod = max(floor(log2(max(dist * 0.05, 1.0))), 0.0);
+  float cell = 1.1 * exp2(lod);
+  ivec2 c0 = ivec2(floor(p.xz / cell));
+  float star = 0.0;
+  for (int j = -1; j <= 1; ++j)
+    for (int i = -1; i <= 1; ++i) {
+      ivec2 c = c0 + ivec2(i, j);
+      vec2 h2 = cellHash(c + ivec2(9127, 3319) + ivec2(int(lod) * 7919));
+      if (h2.x > amount * 0.32) continue;  // densidad
+      vec2 cp = (vec2(c) + 0.15 + 0.7 * cellHash(c + ivec2(int(lod) * 104729))) * cell;
+      vec3 center = vec3(cp.x, p.y, cp.y);
+      vec3 v = normalize(center - camP);
+      vec3 r = reflect(v, waveNormal(cp, cell));
+      // Más brillo donde la ola refleja el sol, pero también algunos destellos en el resto (estilizado)
+      float glint = mix(0.12, 1.0, smoothstep(0.5, 0.97, dot(r, fu.sunDir.xyz))) * step(0.35, fract(h2.y * 7.31));
+      if (glint <= 0.0) continue;
+      float size = distance(center, camP) * 0.026 * (0.45 + h2.y);
+      vec3 d = p - center;
+      vec2 uv = vec2(dot(d, right), dot(d, up)) / size;
+      vec2 a = abs(uv);
+      float arms = pow(max(1.0 - a.x, 0.0), 3.0) * exp(-a.y * 60.0) + pow(max(1.0 - a.y, 0.0), 3.0) * exp(-a.x * 60.0);
+      float core = exp(-dot(uv, uv) * 120.0);
+      star += glint * (arms + 2.0 * core);
+    }
+  return fu.sunRadiance.rgb * (star * 6.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -410,8 +701,13 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
   float lastPdf = 0.0;      // pdf (ángulo sólido) del último rebote difuso, para MIS
   bool neeDone = false;     // el vértice anterior hizo NEE de luces/HDRI: aplicar MIS al impactarlas
   bool primary = true;      // aún es el rayo de cámara (para el fondo del HDRI)
-  bool inWater = false;
+  // Dentro del agua (medio que absorbe y dispersa). Con océano, la cámara bajo su superficie ya está dentro.
+  bool inWater = oceanOn() && ro.y < oceanY();
+  bool sparkleDone = false;
+  bool scatteredInWater = false;
   uint bounce = 0u, passes = 0u;
+  // Tamaño del píxel en las superficies (filtra las olas pequeñas): crece con la distancia recorrida
+  float footW = 0.0, footA = 2.0 * abs(fu.projInverse[1][1]) / float(fu.renderSize.y);
   const bool emissivesOn = (fu.flags & FLAG_EMISSIVES) != 0u;
   const bool waterRefl = (fu.flags & FLAG_WATER_REFL) != 0u;
   // La caché SHaRC guarda radiancia de superficies: su pase de actualización ignora la niebla
@@ -426,6 +722,42 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     uint tri; vec2 bary; float t; bool front;
     bool hit = traceClosest(ro, rd, 1e30, tri, bary, t, front);
     float tHit = hit ? t : 1e30;
+
+    // Medio del agua: absorción (Beer-Lambert) y dispersión con fase Henyey-Greenstein. La distancia
+    // se muestrea con el coeficiente de dispersión (gris); la absorción por canal queda como peso.
+    if (inWater) {
+      float sigS = waterScattering();
+      float ts = (SHARC_UPDATE == 0 && sigS > 0.0) ? -log(max(1.0 - rnd(seed), 1e-7)) / sigS : 1e30;
+      if (ts < tHit) {
+        vec3 p = ro + rd * ts;
+        beta *= exp(-waterAbsorption() * ts);
+        if (sunUp()) {
+          vec3 ld = sampleCone(fu.sunDir.xyz, fu.sunDir.w, rnd2(seed));
+          // Cáusticas (rayos de luz) solo en la primera dispersión: después la luz ya está mezclada
+          gShadowCaustics = !scatteredInWater;
+          vec3 tr = traceShadow(p, ld, 1e30);
+          gShadowCaustics = true;
+          L += beta * tr * fu.sunRadiance.rgb * hgPhase(dot(rd, ld), WATER_PHASE_G);
+        }
+        scatteredInWater = true;
+        writeGuides(g, waterGuideAlbedo(), -rd, 1.0, p, vec3(0.0));
+        if (++bounce > fu.maxBounces) break;
+        vec3 nd = sampleHG(rd, WATER_PHASE_G, rnd2(seed));
+        lastPdf = hgPhase(dot(rd, nd), WATER_PHASE_G);
+        footW += footA * ts; footA = 0.1;
+        ro = p; rd = nd;
+        specular = false; neeDone = false; primary = false; afterRestir = false;
+        continue;
+      }
+      if (!hit) {
+        // Agua sin fondo en esa dirección: no llega luz
+#if SHARC_UPDATE
+        SharcUpdateMiss(sp, sstate, vec3(0.0));
+#endif
+        break;
+      }
+      beta *= exp(-waterAbsorption() * t);
+    }
 
     // Niebla: medio homogéneo con dispersión isotrópica (rayos de luz volumétricos).
     if (fogOn && !inWater) {
@@ -473,17 +805,22 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
 
     // --- Datos del impacto ---------------------------------------------------
+    const bool ocean = tri == OCEAN_TRI;
     vec3 p, ng; vec2 uv; float area2;
-    hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
-    vec3 nf = front ? ng : -ng;   // normal orientada hacia el rayo
-    Material m = triMat(tri);
-    vec4 tx = texel(m, uv);
-
-    // Absorción dentro del agua (Beer-Lambert con el color del agua)
-    if (inWater) {
-      vec3 wc = clamp(m.type == MAT_WATER ? m.baseColor.rgb : vec3(0.35, 0.55, 0.9), 0.02, 1.0);
-      beta *= exp(log(wc) * (min(t, 48.0) / 1.5));  // ~1.5 bloques -> color del agua
+    Material m;
+    vec4 tx;
+    if (ocean) {
+      p = ro + rd * t; uv = vec2(0.0); ng = vec3(0.0, 1.0, 0.0); area2 = 1.0;
+      m.baseColor = vec4(1.0); m.emission = vec3(0.0); m.emitMode = EMIT_NONE; m.texture = 0u;
+      m.type = MAT_WATER; m.alphaCutoff = 0.0; m.ior = waterIor();
+      tx = vec4(1.0);
+    } else {
+      hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
+      m = triMat(tri);
+      tx = texel(m, uv);
     }
+    vec3 nf = front ? ng : -ng;   // normal orientada hacia el rayo
+    float footprint = footW + footA * t;
 
     // --- Emisión ---------------------------------------------------------------
     vec3 emissiveHere = vec3(0.0);
@@ -503,36 +840,53 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 #endif
     }
 
-    // --- Superficies especulares (agua / cristal): no cuentan como rebote ------
-    // Turbidez del agua: parte de la luz se dispersa en la superficie con el color del agua
-    // (aprox. barata de la dispersión volumétrica; da el azul característico de Minecraft).
-    bool waterAsDiffuse = false;
-    if (m.type == MAT_WATER && front && waterRefl) {
-      float cosI = abs(dot(rd, ng));
-      float F = fresnelDielectric(cosI, 1.0 / m.ior);
-      float u = rnd(seed);
-      if (u >= F && u < F + (1.0 - F) * 0.45) waterAsDiffuse = true;
-      else if (u < F) { rd = reflect(rd, nf); ro = offsetRay(p, nf); specular = true;
-                        writeGuides(g, tx.rgb * 0.2, nf, 0.0, p, vec3(0.04)); if (++passes > 24u) break; continue; }
-      else { rd = normalize(refract(rd, nf, 1.0 / m.ior)); ro = offsetRay(p, -nf); inWater = true; specular = true;
-             writeGuides(g, tx.rgb * 0.2, nf, 0.0, p, vec3(0.04)); if (++passes > 24u) break; continue; }
+    // --- Superficie del agua: olas, Fresnel, reflexión y refracción (no cuenta como rebote) ----
+    // No cambia 'specular': tras un rebote difuso el sol ya llegó por NEE (las sombras atraviesan el
+    // agua), así que verlo además a través de ella lo contaría dos veces.
+    bool foamHere = false;
+    if (m.type == MAT_WATER && (waterRefl || ocean) && primary && front && ng.y > 0.9) {
+      // Espuma de orilla (solo en el camino de cámara: cuesta 8 rayos cortos) y destellos
+      float foam = shoreFoam(p);
+      if (foam > 0.0 && rnd(seed) < foam) {
+        foamHere = true;
+        m.type = MAT_OPAQUE;
+        tx = vec4(vec3(0.92), 1.0);
+      } else if (specular && !sparkleDone && waterCozy()) {
+        L += beta * waterSparkles(p);
+        sparkleDone = true;
+      }
     }
-    if (!waterAsDiffuse && (m.type == MAT_WATER || m.type == MAT_GLASS)) {
+    if (m.type == MAT_WATER && (waterRefl || ocean)) {
+      vec3 nw = ng;
+      if (abs(ng.y) > 0.9) {  // cara horizontal: olas
+        vec3 wn = waveNormal(p.xz, footprint);
+        nw = ng.y > 0.0 ? wn : vec3(wn.x, -wn.y, wn.z);
+      }
+      vec3 nfw = front ? nw : -nw;
+      float cosI = -dot(rd, nfw);
+      if (cosI <= 0.0) { nfw = nf; cosI = abs(dot(rd, nf)); }  // ola vista de espaldas: normal plana
+      float eta = front ? 1.0 / m.ior : m.ior;
+      float F = fresnelDielectric(cosI, eta);
+      writeGuides(g, waterGuideAlbedo(), nfw, 0.0, p, vec3(0.04));
+      if (++passes > 24u) break;
+      footW += footA * t;
+      if (rnd(seed) < F) {
+        rd = reflect(rd, nfw);
+        if (dot(rd, nf) <= 0.0) rd -= 2.0 * dot(rd, nf) * nf;  // la ola la mandó bajo la superficie
+        ro = offsetRay(p, nf);
+      } else {
+        rd = refract(rd, nfw, eta);
+        if (dot(rd, nf) >= 0.0) rd -= 2.0 * dot(rd, nf) * nf;
+        rd = normalize(rd);
+        ro = offsetRay(p, -nf);
+        inWater = front;
+      }
+      continue;
+    }
+    if (m.type == MAT_WATER || m.type == MAT_GLASS) {
       writeGuides(g, tx.rgb * 0.2, nf, 0.0, p, vec3(0.04));
       if (++passes > 24u) break;
       float cosI = abs(dot(rd, ng));
-      if (m.type == MAT_WATER && waterRefl) {
-        float eta = front ? (1.0 / m.ior) : m.ior;
-        float F = fresnelDielectric(cosI, eta);
-        if (rnd(seed) < F) {
-          rd = reflect(rd, nf); ro = offsetRay(p, nf);
-        } else {
-          rd = normalize(refract(rd, nf, eta)); ro = offsetRay(p, -nf);
-          inWater = front;
-        }
-        specular = true;
-        continue;
-      }
       // Lámina fina: reflexión de Fresnel o paso recto teñido
       float F = fresnelDielectric(cosI, 1.0 / 1.5);
       if (rnd(seed) < F) {
@@ -545,7 +899,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
 
     // --- Difuso (opaco / alpha test) -------------------------------------------
-    vec3 albedo = waterAsDiffuse ? clamp(m.baseColor.rgb * 1.6 + 0.04, 0.0, 0.9) : clamp(tx.rgb, 0.0, 0.98);
+    vec3 albedo = clamp(tx.rgb, 0.0, 0.98);
     writeGuides(g, albedo, nf, 1.0, p, vec3(0.0));
 #if SHARC_QUERY
     // Caché de radiancia: en impactos indirectos (no vistos por la cámara) con un segmento más
@@ -643,6 +997,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     // Rebote difuso (coseno)
     rd = cosineSampleHemisphere(nf, rnd2(seed));
     lastPdf = max(dot(nf, rd), 1e-6) * INV_PI;
+    footW = footprint; footA = 0.1;
     beta *= albedo;
     ro = po;
     specular = false;
@@ -723,7 +1078,7 @@ void restirInitialMain() {
   vec3 ro, rd;
   cameraRay(pix, 0u, ro, rd);
   uint tri; vec2 bary; float t; bool front;
-  if (traceClosest(ro, rd, 1e30, tri, bary, t, front)) {
+  if (traceClosest(ro, rd, 1e30, tri, bary, t, front) && tri != OCEAN_TRI) {
     vec3 p, ng; vec2 uv; float area2;
     hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
     Material m = triMat(tri);

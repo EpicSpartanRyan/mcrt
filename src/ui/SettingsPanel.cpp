@@ -5,6 +5,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 
@@ -162,9 +163,56 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     help("Escala de la resolución del path tracer respecto a la ventana. Con DLSS-RR es la resolución de entrada.");
     ImGui::Checkbox("Emisivos (glowstone, lava, linternas)", &s.emissivesEnabled);
     ImGui::SliderFloat("Fuerza emisiva", &s.emissiveScale, 0.0f, 8.0f);
-    ImGui::Checkbox("Agua reflectiva / refractiva", &s.waterReflective);
-    help("Activado: el agua es un dieléctrico (IOR 1.33) con Fresnel, refracción y absorción.\n"
-         "Desactivado: lámina semitransparente teñida.");
+  }
+
+  // --- Agua --------------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Agua", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Checkbox("Agua realista", &s.waterReflective);
+    help("Activado: superficie con olas, reflejos y refracción (Fresnel, IOR 1.33), cáusticas en el fondo\n"
+         "y un volumen que absorbe y dispersa la luz. Desactivado: lámina semitransparente teñida\n"
+         "(el océano siempre usa el agua realista).");
+    ImGui::BeginDisabled(!s.waterReflective && !s.ocean);
+    {
+      const char* styles[] = {"Realista", "Cozy / anime"};
+      int style = s.waterStyle;
+      if (ImGui::Combo("Estilo", &style, styles, 2)) applyWaterStyle(s, style);
+      help("Realista: cáusticas físicas de las olas y destellos del sol reales.\n"
+           "Cozy / anime: agua turquesa, red de cáusticas blancas, destellos en estrella y espuma en la\n"
+           "orilla. Cambiar de estilo pone sus valores por defecto en los ajustes de abajo.");
+    }
+    ImGui::ColorEdit3("Color del agua", &s.waterColor.x, ImGuiColorEditFlags_Float);
+    help("Color que toma la luz al atravesar el agua (a la distancia de 'Claridad').");
+    ImGui::SliderFloat("Claridad", &s.waterClarity, 1.0f, 64.0f, "%.1f bloques", ImGuiSliderFlags_Logarithmic);
+    help("Distancia a la que el agua toma su color. Poca = agua profunda/oscura; mucha = transparente.");
+    ImGui::SliderFloat("Turbidez", &s.waterTurbidity, 0.0f, 1.5f, "%.2f");
+    help("Luz que dispersa el propio volumen de agua: 0 = cristalina (se ve el fondo o negro si es\n"
+         "profunda); más = azul lechoso y rayos de luz bajo el agua.");
+    ImGui::SliderFloat("Olas", &s.waveStrength, 0.0f, 1.0f, "%.2f");
+    help("Pendiente de las olas. 0 = espejo. También controla la fuerza de las cáusticas.");
+    ImGui::SliderFloat("Tamaño de olas", &s.waveScale, 1.0f, 32.0f, "%.1f bloques", ImGuiSliderFlags_Logarithmic);
+    help("Longitud de las olas dominantes (hay oleaje más largo y suave, y rizos más pequeños).");
+    ImGui::SliderFloat("Cáusticas", &s.waterCaustics, 0.0f, 2.0f, "%.2f");
+    help("Luz concentrada por las olas sobre el fondo y en el agua.");
+    ImGui::SliderFloat("Espuma", &s.waterFoam, 0.0f, 1.0f, "%.2f");
+    help("Espuma blanca donde el agua toca bloques sólidos (orillas, paredes, rocas).");
+    ImGui::BeginDisabled(s.waterStyle != 1);
+    ImGui::SliderFloat("Destellos", &s.waterSparkles, 0.0f, 1.0f, "%.2f");
+    help("Destellos en estrella donde las olas reflejan el sol (solo estilo cozy).");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::Separator();
+    ImGui::Checkbox("Océano", &s.ocean);
+    help("Plano de agua infinito a la altura elegida: rellena todo lo que quede por debajo (el agua\n"
+         "de bloques por debajo de su superficie pasa a formar parte del océano).");
+    ImGui::BeginDisabled(!s.ocean);
+    {
+      // Rango: la altura de la escena cargada (con margen); sin escena, la de un mundo de Minecraft
+      float lo = st.hasScene ? std::floor(st.sceneMinY) - 8.0f : -64.0f;
+      float hi = st.hasScene ? std::ceil(st.sceneMaxY) + 8.0f : 320.0f;
+      ImGui::SliderFloat("Altura del océano (Y)", &s.oceanY, lo, hi, "%.2f");
+      help("Y de la superficie del agua. En Minecraft el mar está a Y 63 (superficie en 62.9).");
+    }
+    ImGui::EndDisabled();
   }
 
   // --- Iluminación avanzada (NVIDIA RTX GI / ReSTIR) ------------------------------

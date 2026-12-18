@@ -142,6 +142,8 @@ int App::run(const AppOptions& opts) {
     stats_.triangles = si.indices.size() / 3;
     stats_.emissiveTris = si.lights.size();
     stats_.emissiveBlocks = si.emissiveBlockCount;
+    stats_.sceneMinY = si.boundsMin.y;
+    stats_.sceneMaxY = si.boundsMax.y;
     stats_.samples = view_.accumulated;
     stats_.maxSamples = uint32_t(std::max(0, settings_.maxSamples));
     stats_.frameMs = frameMs_;

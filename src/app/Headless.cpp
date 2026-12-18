@@ -228,6 +228,9 @@ int runHeadless(const HeadlessOptions& o) {
 
     Camera cam;
     cam.frame(scene.boundsMin, scene.boundsMax);
+    std::printf("[headless] límites de la escena: (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", scene.boundsMin.x,
+                scene.boundsMin.y, scene.boundsMin.z, scene.boundsMax.x, scene.boundsMax.y, scene.boundsMax.z);
+    if (o.hasTarget) cam.target = glm::vec3(o.target[0], o.target[1], o.target[2]);
     if (o.yaw > -999.0f) cam.yaw = o.yaw;
     if (o.pitch > -999.0f) cam.pitch = o.pitch;
     cam.distance *= o.zoom;

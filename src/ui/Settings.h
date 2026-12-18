@@ -45,6 +45,20 @@ struct RenderSettings {
   float emissiveScale = 1.0f;
   bool  waterReflective = true;
 
+  // --- Agua (shader de agua: olas, Fresnel, refracción, absorción y dispersión en el volumen) ---
+  // Valores por defecto = estilo Cozy (applyWaterStyle pone los de cada estilo)
+  int       waterStyle = 1;         // 0 realista, 1 cozy/anime (cáusticas celulares y destellos en estrella)
+  glm::vec3 waterColor{0.08f, 0.70f, 0.84f};  // transmitancia (lineal) tras recorrer 'waterClarity' bloques
+  float     waterClarity = 2.5f;    // bloques: distancia a la que el agua toma su color
+  float     waterTurbidity = 1.0f;  // dispersión en el volumen (0 = agua cristalina, sin color propio)
+  float     waveStrength = 0.35f;   // pendiente de las olas (0 = espejo)
+  float     waveScale = 4.0f;       // longitud de la ola dominante en bloques
+  float     waterFoam = 0.6f;       // espuma en las orillas (0 = sin espuma)
+  float     waterSparkles = 0.5f;   // destellos en estrella (solo estilo cozy)
+  float     waterCaustics = 1.0f;   // intensidad de las cáusticas
+  bool      ocean = false;          // plano de agua infinito
+  float     oceanY = 62.9f;         // altura de su superficie (Y de la escena)
+
   // --- Iluminación avanzada ---
   bool  sharc = true;             // caché de radiancia SHaRC (luz indirecta con rebotes "infinitos")
   float sharcSceneScale = 20.0f;  // 1/tamaño de vóxel: a 30 bloques de la cámara, vóxel ~ 0.8 bloques
@@ -86,6 +100,9 @@ struct RenderSettings {
   // Hash de los ajustes que afectan al path tracing (si cambia -> reiniciar acumulación)
   uint64_t renderHash() const;
 };
+
+// Pone los valores de agua de un estilo (0 realista, 1 cozy); no toca el océano
+void applyWaterStyle(RenderSettings& s, int style);
 
 bool saveSettingsJson(const RenderSettings& s, const std::string& path, std::string& error);
 bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& error);

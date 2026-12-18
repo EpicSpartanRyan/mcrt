@@ -47,6 +47,9 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, hdriKeepSun); h = fnv(h, hdri.data(), hdri.size());
   h = mix(h, sharc); h = mix(h, sharcSceneScale); h = mix(h, sharcAccumFrames); h = mix(h, restir);
   h = mix(h, restirCandidates); h = mix(h, restirSpatial); h = mix(h, restirTemporal);
+  h = mix(h, waterColor); h = mix(h, waterClarity); h = mix(h, waterTurbidity); h = mix(h, waveStrength);
+  h = mix(h, waveScale); h = mix(h, ocean); h = mix(h, oceanY); h = mix(h, waterStyle); h = mix(h, waterFoam);
+  h = mix(h, waterSparkles); h = mix(h, waterCaustics);
   return h;
 }
 
@@ -63,6 +66,9 @@ static json settingsToJson(const RenderSettings& s) {
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
                      {"reflectiveWater", s.waterReflective}};
+  j["water"] = {{"color", vec(s.waterColor)}, {"clarity", s.waterClarity}, {"turbidity", s.waterTurbidity},
+                {"waveStrength", s.waveStrength}, {"waveScale", s.waveScale}, {"ocean", s.ocean}, {"oceanY", s.oceanY},
+                {"style", s.waterStyle}, {"foam", s.waterFoam}, {"sparkles", s.waterSparkles}, {"caustics", s.waterCaustics}};
   j["advanced"] = {{"sharc", s.sharc}, {"sharcSceneScale", s.sharcSceneScale}, {"sharcAccumFrames", s.sharcAccumFrames},
                    {"restir", s.restir}, {"restirCandidates", s.restirCandidates}, {"restirSpatial", s.restirSpatial},
                    {"restirTemporal", s.restirTemporal}};
@@ -106,6 +112,13 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "renderScale", s.renderScale); get(o, "emissives", s.emissivesEnabled);
       get(o, "emissiveScale", s.emissiveScale); get(o, "reflectiveWater", s.waterReflective);
     }
+    if (j.contains("water")) {
+      auto& o = j["water"];
+      getVec(o, "color", s.waterColor); get(o, "clarity", s.waterClarity); get(o, "turbidity", s.waterTurbidity);
+      get(o, "waveStrength", s.waveStrength); get(o, "waveScale", s.waveScale); get(o, "ocean", s.ocean);
+      get(o, "oceanY", s.oceanY); get(o, "style", s.waterStyle); get(o, "foam", s.waterFoam);
+      get(o, "sparkles", s.waterSparkles); get(o, "caustics", s.waterCaustics);
+    }
     if (j.contains("advanced")) {
       auto& o = j["advanced"];
       get(o, "sharc", s.sharc); get(o, "sharcSceneScale", s.sharcSceneScale); get(o, "sharcAccumFrames", s.sharcAccumFrames);
@@ -141,6 +154,30 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
   return true;
 }
 
+void applyWaterStyle(RenderSettings& s, int style) {
+  RenderSettings d;  // por defecto = cozy
+  s.waterStyle = style;
+  if (style == 0) {  // realista: agua más oscura y profunda, olas finas, sin espuma
+    s.waterColor = {0.04f, 0.40f, 0.66f};
+    s.waterClarity = 3.0f;
+    s.waterTurbidity = 0.6f;
+    s.waveStrength = 0.5f;
+    s.waveScale = 3.0f;
+    s.waterFoam = 0.0f;
+    s.waterSparkles = 0.0f;
+    s.waterCaustics = 1.0f;
+  } else {
+    s.waterColor = d.waterColor;
+    s.waterClarity = d.waterClarity;
+    s.waterTurbidity = d.waterTurbidity;
+    s.waveStrength = d.waveStrength;
+    s.waveScale = d.waveScale;
+    s.waterFoam = d.waterFoam;
+    s.waterSparkles = d.waterSparkles;
+    s.waterCaustics = d.waterCaustics;
+  }
+}
+
 void clampSettings(RenderSettings& s) {
   auto c3 = [](glm::vec3& v, float hi) { v = glm::clamp(v, glm::vec3(0.0f), glm::vec3(hi)); };
   s.timeOfDay = std::clamp(s.timeOfDay, 0.0f, 24.0f);
@@ -157,6 +194,16 @@ void clampSettings(RenderSettings& s) {
   s.maxSamples = std::clamp(s.maxSamples, 0, 1 << 20);
   s.renderScale = std::clamp(s.renderScale, 0.25f, 2.0f);
   s.emissiveScale = std::clamp(s.emissiveScale, 0.0f, 100.0f);
+  s.waterColor = glm::clamp(s.waterColor, glm::vec3(0.01f), glm::vec3(1.0f));
+  s.waterClarity = std::clamp(s.waterClarity, 0.25f, 1000.0f);
+  s.waterTurbidity = std::clamp(s.waterTurbidity, 0.0f, 4.0f);
+  s.waveStrength = std::clamp(s.waveStrength, 0.0f, 2.0f);
+  s.waveScale = std::clamp(s.waveScale, 0.25f, 256.0f);
+  s.oceanY = std::clamp(s.oceanY, -4096.0f, 4096.0f);
+  s.waterStyle = std::clamp(s.waterStyle, 0, 1);
+  s.waterFoam = std::clamp(s.waterFoam, 0.0f, 1.0f);
+  s.waterSparkles = std::clamp(s.waterSparkles, 0.0f, 1.0f);
+  s.waterCaustics = std::clamp(s.waterCaustics, 0.0f, 3.0f);
   s.optixEveryNFrames = std::clamp(s.optixEveryNFrames, 1, 1024);
   s.sharcSceneScale = std::clamp(s.sharcSceneScale, 5.0f, 500.0f);
   s.sharcAccumFrames = std::clamp(s.sharcAccumFrames, 1, 1024);
