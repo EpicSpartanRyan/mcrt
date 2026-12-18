@@ -81,6 +81,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   fu.skyHorizon = glm::vec4(sky.horizon, 0.0f);
   fu.groundColor = glm::vec4(sky.ground, 0.0f);
   fu.fog = glm::vec4(s.fogColor, s.fogDensity);
+  fu.fogParams = glm::vec4(s.fogAnisotropy, s.fogFalloff, s.fogBaseY, s.fogSunScale);
+  fu.fogParams2 = glm::vec4(s.fogHaze, s.fogPatchiness, 0.0f, 0.0f);
   fu.params = glm::vec4(s.focusDistance, s.emissiveScale, s.skyIntensity, 0.0f);
   fu.jitter = in.jitter;
   fu.samplesPerFrame = uint32_t(std::max(1, in.samplesPerFrame));

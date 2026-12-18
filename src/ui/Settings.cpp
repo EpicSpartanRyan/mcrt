@@ -40,7 +40,7 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, timeOfDay); h = mix(h, sunAzimuth); h = mix(h, sunColorByTime); h = mix(h, sunColor);
   h = mix(h, sunIntensity); h = mix(h, sunSize); h = mix(h, skyIntensity); h = mix(h, skyZenith);
   h = mix(h, skyHorizon); h = mix(h, groundColor); h = mix(h, skyEnabled); h = mix(h, fogEnabled);
-  h = mix(h, fogDensity); h = mix(h, fogColor); h = mix(h, maxBounces); h = mix(h, renderScale);
+  h = mix(h, fogDensity); h = mix(h, fogColor); h = mix(h, fogAnisotropy); h = mix(h, fogFalloff); h = mix(h, fogBaseY); h = mix(h, fogSunScale); h = mix(h, fogHaze); h = mix(h, fogPatchiness); h = mix(h, maxBounces); h = mix(h, renderScale);
   h = mix(h, emissivesEnabled); h = mix(h, emissiveScale); h = mix(h, waterReflective); h = mix(h, dlssRR);
   h = mix(h, fov); h = mix(h, aperture); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
   h = mix(h, useHdri); h = mix(h, hdriRotation); h = mix(h, hdriIntensity); h = mix(h, hdriVisible);
@@ -63,7 +63,9 @@ static json settingsToJson(const RenderSettings& s) {
               {"horizon", vec(s.skyHorizon)}, {"ground", vec(s.groundColor)}};
   j["hdri"] = {{"enabled", s.useHdri}, {"file", s.hdri}, {"rotation", s.hdriRotation},
                {"intensity", s.hdriIntensity}, {"visible", s.hdriVisible}, {"keepSun", s.hdriKeepSun}};
-  j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)}};
+  j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)},
+              {"anisotropy", s.fogAnisotropy}, {"falloff", s.fogFalloff}, {"baseY", s.fogBaseY},
+              {"rays", s.fogSunScale}, {"haze", s.fogHaze}, {"patchiness", s.fogPatchiness}};
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
                      {"reflectiveWater", s.waterReflective}, {"pixelLighting", s.pixelLighting},
@@ -109,6 +111,8 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
     if (j.contains("fog")) {
       auto& o = j["fog"];
       get(o, "enabled", s.fogEnabled); get(o, "density", s.fogDensity); getVec(o, "color", s.fogColor);
+      get(o, "anisotropy", s.fogAnisotropy); get(o, "falloff", s.fogFalloff); get(o, "baseY", s.fogBaseY);
+      get(o, "rays", s.fogSunScale); get(o, "haze", s.fogHaze); get(o, "patchiness", s.fogPatchiness);
     }
     if (j.contains("integrator")) {
       auto& o = j["integrator"];
@@ -198,6 +202,12 @@ bool fitOceanToScene(RenderSettings& s, float minY, float maxY) {
   return true;
 }
 
+bool fitFogToScene(RenderSettings& s, float minY, float maxY) {
+  if (s.fogBaseY >= minY && s.fogBaseY <= maxY) return false;
+  s.fogBaseY = (62.9f >= minY && 62.9f <= maxY) ? 62.9f : minY + 1.9f;
+  return true;
+}
+
 void clampSettings(RenderSettings& s) {
   auto c3 = [](glm::vec3& v, float hi) { v = glm::clamp(v, glm::vec3(0.0f), glm::vec3(hi)); };
   s.timeOfDay = std::clamp(s.timeOfDay, 0.0f, 24.0f);
@@ -209,6 +219,12 @@ void clampSettings(RenderSettings& s) {
   s.hdriRotation = std::clamp(s.hdriRotation, -360.0f, 360.0f);
   s.hdriIntensity = std::clamp(s.hdriIntensity, 0.0f, 100.0f);
   s.fogDensity = std::clamp(s.fogDensity, 0.0f, 1.0f);
+  s.fogAnisotropy = std::clamp(s.fogAnisotropy, 0.0f, 0.95f);
+  s.fogFalloff = std::clamp(s.fogFalloff, 0.0f, 512.0f);
+  s.fogBaseY = std::clamp(s.fogBaseY, -2048.0f, 4096.0f);
+  s.fogSunScale = std::clamp(s.fogSunScale, 0.0f, 50.0f);
+  s.fogHaze = std::clamp(s.fogHaze, 0.0f, 1.0f);
+  s.fogPatchiness = std::clamp(s.fogPatchiness, 0.0f, 1.0f);
   s.maxBounces = std::clamp(s.maxBounces, 1, 8);
   s.samplesPerFrame = std::clamp(s.samplesPerFrame, 1, 64);
   s.maxSamples = std::clamp(s.maxSamples, 0, 1 << 20);

@@ -33,8 +33,14 @@ struct RenderSettings {
 
   // --- Niebla ---
   bool      fogEnabled = false;
-  float     fogDensity = 0.004f;
+  float     fogDensity = 0.02f;
   glm::vec3 fogColor{0.85f, 0.88f, 0.95f};
+  float     fogAnisotropy = 0.3f;  // dispersión hacia delante (Henyey-Greenstein g): rayos brillantes mirando al sol
+  float     fogFalloff = 8.0f;    // bloques en los que la densidad cae a 1/e al subir (0 = homogénea)
+  float     fogBaseY = 62.9f;      // altura donde la densidad es fogDensity (fitFogToScene la ajusta a la escena)
+  float     fogSunScale = 5.0f;    // intensidad de los rayos de luz (multiplica la luz del sol dispersada)
+  float     fogPatchiness = 0.8f;  // irregularidad: bancos y jirones de niebla en vez de una capa uniforme (0-1)
+  float     fogHaze = 0.05f;       // neblina: cuánto tapa la niebla el paisaje y cuánta luz del cielo recibe (0 = solo rayos)
 
   // --- Integrador ---
   int   maxBounces = 4;            // 1-8
@@ -119,6 +125,8 @@ bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::stri
 // Si el océano está activo y su altura queda fuera de la escena [minY, maxY], la ajusta: Y 62.9 (el mar
 // de Minecraft) si la escena llega ahí, si no 1.9 bloques sobre su base. Devuelve true si la cambió.
 bool fitOceanToScene(RenderSettings& s, float minY, float maxY);
+// Igual para la altura base de la niebla; true si la cambió
+bool fitFogToScene(RenderSettings& s, float minY, float maxY);
 void clampSettings(RenderSettings& s);  // límites seguros para valores que no vienen de la UI
 
 // Sol a partir de la hora: dirección (hacia el sol) e irradiancia/colores de cielo resultantes.

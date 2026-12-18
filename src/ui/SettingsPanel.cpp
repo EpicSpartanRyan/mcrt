@@ -151,7 +151,22 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::Checkbox("Niebla volumétrica", &s.fogEnabled);
     ImGui::SliderFloat("Densidad", &s.fogDensity, 0.0005f, 0.1f, "%.4f", ImGuiSliderFlags_Logarithmic);
     ImGui::ColorEdit3("Color niebla", &s.fogColor.x, ImGuiColorEditFlags_Float);
-    help("Medio homogéneo con dispersión: produce rayos de luz (god rays) en las sombras.");
+    ImGui::SliderFloat("Haces hacia el sol", &s.fogAnisotropy, 0.0f, 0.95f, "%.2f");
+    ImGui::SliderFloat("Caída con la altura", &s.fogFalloff, 0.0f, 256.0f, s.fogFalloff > 0.0f ? "%.0f bloques" : "homogénea");
+    ImGui::SliderFloat("Altura base", &s.fogBaseY, -64.0f, 320.0f, "Y %.1f");
+    ImGui::SliderFloat("Intensidad de los rayos", &s.fogSunScale, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Neblina", &s.fogHaze, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Irregularidad", &s.fogPatchiness, 0.0f, 1.0f, "%.2f");
+    help("Luz volumétrica (como Sildurs): a lo largo de cada rayo de cámara se mira en 16 pasos si\n"
+         "la niebla está al sol o a la sombra de los bloques, y eso dibuja los rayos de luz (god\n"
+         "rays) casi sin ruido, desde cualquier ángulo.\n"
+         "\"Haces hacia el sol\": cuánto se concentra la luz alrededor del sol (0 = igual desde\n"
+         "cualquier ángulo). La densidad vale \"Densidad\" en la altura base y cae a 1/e cada\n"
+         "\"Caída\" bloques al subir (la altura base se ajusta a la escena al cargarla).\n"
+         "\"Intensidad de los rayos\" aclara la niebla al sol. \"Neblina\" decide cuánto tapa la\n"
+         "niebla el paisaje y cuánta luz del cielo recibe (0 = solo los rayos, paisaje limpio;\n"
+         "1 = niebla física). \"Irregularidad\" reparte la niebla en bancos y jirones en vez de\n"
+         "una capa uniforme. Solo en lo que ve la cámara.");
   }
 
   // --- Trazado ---------------------------------------------------------------------

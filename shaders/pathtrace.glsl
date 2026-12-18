@@ -619,6 +619,20 @@ vec3 sampleHG(vec3 dir, float g, vec2 u) {
   return normalize(t * (cos(phi) * sinT) + b * (sin(phi) * sinT) + dir * cosT);
 }
 
+// Niebla (luz volumétrica): densidad fog.w * exp(-(y - base) / H), con H = fogParams.y (0 = homogénea)
+float fogSigmaAt(float y) {
+  float H = fu.fogParams.y;
+  return H <= 0.0 ? fu.fog.w : fu.fog.w * exp(clamp(-(y - fu.fogParams.z) / H, -60.0, 20.0));
+}
+// Profundidad óptica de la niebla en el tramo [0, t] desde o en la dirección d (forma cerrada con
+// densidad exponencial en altura)
+float fogOpticalDepth(vec3 o, vec3 d, float t) {
+  float sig0 = fogSigmaAt(o.y);
+  if (fu.fogParams.y <= 0.0) return sig0 * t;
+  float k = d.y / fu.fogParams.y;
+  return abs(k * t) < 1e-4 ? sig0 * t : sig0 * (1.0 - exp(-k * t)) / k;
+}
+
 // Albedo aproximado del agua profunda (guía de los denoisers)
 vec3 waterGuideAlbedo() {
   float s = waterScattering();
@@ -1235,6 +1249,81 @@ void hitGeometry(uint tri, vec2 bary, vec3 rd, out vec3 p, out vec2 uv, out vec3
   front = dot(ng, rd) < 0.0;
 }
 
+// Ruido de gradiente entrelazado (Jimenez 2014): el desfase de los pasos cambia de píxel a píxel con
+// un patrón ordenado que se promedia mucho antes que el ruido blanco
+// Ruido de valor 3D (hash sin seno) para la densidad irregular de la niebla
+float hash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+float valueNoise3(vec3 x) {
+  vec3 i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash31(i), hash31(i + vec3(1, 0, 0)), f.x),
+                 mix(hash31(i + vec3(0, 1, 0)), hash31(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(hash31(i + vec3(0, 0, 1)), hash31(i + vec3(1, 0, 1)), f.x),
+                 mix(hash31(i + vec3(0, 1, 1)), hash31(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+// Bancos y jirones de niebla (como una niebla real, no un velo uniforme): factor de densidad 0..~2,
+// estirado en horizontal (bancos de ~30 bloques de ancho y ~10 de alto)
+float fogPatch(vec3 x) {
+  vec3 q = x * vec3(1.0 / 30.0, 1.0 / 10.0, 1.0 / 30.0);
+  float n = 0.55 * valueNoise3(q) + 0.3 * valueNoise3(q * 2.03 + 7.1) + 0.15 * valueNoise3(q * 4.07 + 3.7);
+  return smoothstep(0.38, 0.72, n) * 2.0;
+}
+float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
+uint gSampleIndex = 0u;
+// Cuánto cielo ve la cámara (5 rayos fijos hacia arriba): en una cueva la niebla no recibe luz del cielo
+float fogSkyVisibility() {
+  vec3 c = fu.viewInverse[3].xyz;
+  float v = 0.0;
+  const vec3 dirs[5] = vec3[5](vec3(0.0, 1.0, 0.0), vec3(0.6, 0.8, 0.0), vec3(-0.6, 0.8, 0.0),
+                               vec3(0.0, 0.8, 0.6), vec3(0.0, 0.8, -0.6));
+  for (int k = 0; k < 5; ++k) v += maxComp(traceShadow(c, dirs[k], 1e30)) > 0.0 ? 0.2 : 0.0;
+  return v;
+}
+// Luz volumétrica en el tramo de cámara [0, tEnd] (como los shaders tipo Sildurs): solo la luz del sol
+// dispersada una vez, en pasos fijos con desfase ordenado (ign) y un rayo de sombra al centro del sol
+// en cada paso. La neblina del cielo es analítica. Sin rebotes aleatorios: casi sin ruido.
+// Devuelve la luz añadida; T = transmitancia del tramo (para atenuar lo que hay detrás).
+vec3 volumetricLight(vec3 o, vec3 d, float tEnd, out float T) {
+  const int N = 16;
+  // "Neblina" (fogParams2.x): cuánto tapa la niebla lo que hay detrás y cuánta luz del cielo
+  // recibe. Separada de los rayos (como los shaders artísticos): rayos fuertes con el paisaje limpio.
+  float haze = fu.fogParams2.x;
+  T = exp(-fogOpticalDepth(o, d, tEnd) * haze);
+  vec3 Ls = vec3(0.0);
+  // Tramo con niebla apreciable: con caída en altura, por debajo de base + 5H (densidad > 0.7 %).
+  // Así los pasos no se gastan en el aire vacío cuando la cámara está por encima de la capa.
+  float t0 = 0.0, t1 = tEnd;
+  if (fu.fogParams.y > 0.0) {
+    float yTop = fu.fogParams.z + 5.0 * fu.fogParams.y;
+    if (o.y > yTop) t0 = d.y < 0.0 ? (yTop - o.y) / d.y : 1e30;
+    else if (d.y > 0.0) t1 = min(t1, (yTop - o.y) / d.y);
+  }
+  if (sunUp() && t0 < t1) {
+    float j = fract(ign(vec2(gl_GlobalInvocationID.xy)) + 0.618034 * float(fu.frameIndex * 7u + gSampleIndex));
+    float ph = hgPhase(dot(d, fu.sunDir.xyz), fu.fogParams.x);
+    bool inside = t0 <= 0.0;  // cámara dentro de la niebla: pasos más densos cerca (rayos grandes)
+    for (int i = 0; i < N; ++i) {
+      float u = (float(i) + j) / float(N);
+      float ti = inside ? t1 * u * u : mix(t0, t1, u);
+      float dt = inside ? t1 * 2.0 * u / float(N) : (t1 - t0) / float(N);
+      vec3 x = o + d * ti;
+      float sig = fogSigmaAt(x.y);
+      if (sig < 1e-6) continue;
+      if (fu.fogParams2.y > 0.0) sig *= mix(1.0, fogPatch(x), fu.fogParams2.y);
+      if (sig < 1e-6) continue;
+      vec3 vis = traceShadow(x, fu.sunDir.xyz, 1e30);
+      Ls += vis * sig * exp(-fogOpticalDepth(o, d, ti) * haze) * dt;
+    }
+    Ls *= fu.sunRadiance.rgb * ph * fu.fogParams.w;
+  }
+  vec3 amb = mix(fu.skyHorizon.rgb, fu.skyZenith.rgb, 0.3) * fogSkyVisibility();
+  return fu.fog.rgb * (Ls + amb * (1.0 - T));
+}
+
 struct Guides { vec3 albedo; vec3 normal; float rough; float depth; vec3 pos; vec3 specAlbedo; bool written; };
 
 void writeGuides(inout Guides g, vec3 albedo, vec3 n, float rough, vec3 pos, vec3 spec) {
@@ -1322,23 +1411,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       beta *= exp(-waterAbsorption() * t);
     }
 
-    // Niebla: medio homogéneo con dispersión isotrópica (rayos de luz volumétricos).
-    if (fogOn && !inWater) {
-      float ts = -log(max(1.0 - rnd(seed), 1e-7)) / fu.fog.w;
-      if (ts < tHit) {
-        vec3 p = ro + rd * ts;
-        beta *= fu.fog.rgb;
-        if (sunUp()) {
-          vec3 ld = sampleCone(fu.sunDir.xyz, fu.sunDir.w, rnd2(seed));
-          vec3 tr = traceShadow(p, ld, 1e30);
-          L += beta * tr * fu.sunRadiance.rgb * (0.25 * INV_PI);
-        }
-        writeGuides(g, fu.fog.rgb, -rd, 1.0, p, vec3(0.0));
-        if (++bounce > fu.maxBounces) break;
-        ro = p; rd = sampleSphere(rnd2(seed));
-        specular = false; lastPdf = 0.25 * INV_PI; neeDone = false; primary = false; afterRestir = false;
-        continue;
-      }
+    // Niebla (luz volumétrica) solo en el tramo de la cámara a lo primero que ve, de forma
+    // determinista (ver volumetricLight). Los rayos de luz salen de las sombras de los bloques.
+    if (fogOn && !inWater && bounce == 0u && passes == 0u && primary) {
+      float T;
+      L += beta * volumetricLight(ro, rd, min(tHit, 256.0), T);
+      beta *= T;
     }
 
     if (!hit) {
@@ -1816,6 +1894,7 @@ void renderMain() {
     vec3 ro, rd;
     cameraRay(pix, s, ro, rd);
     vec3 radiance;
+    gSampleIndex = s;
     if (s == 0u) radiance = tracePath(ro, rd, seed, g, restirOn ? pixIdx : RES_INVALID);
     else { gTmp.written = true; radiance = tracePath(ro, rd, seed, gTmp, RES_INVALID); }
     if (any(isnan(radiance)) || any(isinf(radiance))) radiance = vec3(0.0);

@@ -124,7 +124,9 @@ struct FrameUniforms {
   vec4  waterStyle;   // x = estilo (0 realista, 1 cozy), y = espuma, z = destellos, w = cáusticas
   vec4  waterExtra;   // x = crestas de espuma, y = orilla clara, z = cascadas, w = pixel art (1/0)
   vec4  waterExtraColor; // rgb = color del agua elegido (para las capas claras estilizadas)
-  vec4  styleParams;  // x = bordes iluminados (0-1), y = grosor del borde (bloques), zw = libres
+  vec4  styleParams;  // x = bordes iluminados (brillo extra), y = desplazamiento de los vecinos (px de render), zw = libres
+  vec4  fogParams;    // x = anisotropía (HG g), y = caída con la altura (bloques, 0 = homogénea), z = Y base, w = intensidad de los rayos
+  vec4  fogParams2;   // x = neblina (0-1: cuánto tapa la niebla y cuánta luz del cielo recibe), y = irregularidad (0-1), zw = libres
 };
 
 struct PostParams {   // push constants del pase de post
