@@ -265,7 +265,10 @@ float windGust(vec2 xw) {
 // Oleaje del océano: crestas largas perpendiculares al viento, curvadas con FoamNoise muy grande.
 // Es la misma fase que dibuja la espuma de las crestas, y además desplaza la superficie en Y.
 const vec2 SWELL_WIND = vec2(0.8253356, 0.5646425);  // ángulo 0.6 (dirección media de las olas)
-const float SWELL_R = 128.0;  // radio (bloques) alrededor de la cámara con relieve
+const float SWELL_R = 96.0;   // radio (bloques) alrededor de la cámara con relieve
+// Relieve del océano solo en rayos de cámara y especulares; los rebotes difusos ven el plano
+// (en la luz indirecta no se distingue y la búsqueda del relieve es lo más caro del océano)
+bool gOceanDetail = true;
 float swellPhase(vec2 xw) {
   float L = fu.waterWaves.y;
   return dot(xw, SWELL_WIND) / (L * 3.0) + (foamFbm(xw / (L * 8.0), 5.0, 2) - 0.5) * 1.8
@@ -282,7 +285,7 @@ float oceanSwell(vec2 x, out vec2 grad) {
   float w = L * 0.9;
   float g = exp(-db * db / (w * w));
   // Lejos de la cámara el relieve se apaga (no se distingue y los rayos rasantes darían saltos)
-  float fade = 1.0 - smoothstep(48.0, SWELL_R, distance(x, fu.camPos.xz));
+  float fade = 1.0 - smoothstep(32.0, SWELL_R, distance(x, fu.camPos.xz));
   grad = fade * A * g * (-2.0 * db / (w * w)) * SWELL_WIND;
   return fade * A * (g - 0.5);
 }
@@ -296,7 +299,7 @@ float oceanIntersect(vec3 o, vec3 d, float tmax, out bool front) {
   front = d.y < 0.0;
   float tp = abs(d.y) > 1e-8 ? (y0 - o.y) / d.y : -1.0;  // plano (sin relieve)
   bool flatHit = tp > 1e-4 && tp < tmax;
-  if (A <= 0.0) return flatHit ? tp : -1.0;
+  if (A <= 0.0 || !gOceanDetail) return flatHit ? tp : -1.0;
   float yTop = y0 + 0.5 * A + 1e-3, yBot = y0 - 0.5 * A - 1e-3;
   float ta, tb;
   if (abs(d.y) < 1e-6) {
@@ -325,14 +328,14 @@ float oceanIntersect(vec3 o, vec3 d, float tmax, out bool front) {
   front = fa > 0.0;
   // Pasos según lo que el rayo recorre en horizontal dentro de la franja (la cresta mide ~L)
   float run = (mb - ma) * sqrt(a2);
-  int steps = clamp(int(ceil(run / (fu.waterWaves.y * 0.35))), 1, 64);
+  int steps = clamp(int(ceil(run / (fu.waterWaves.y * 0.6))), 1, 40);
   float tPrev = ma, fPrev = fa;
   for (int i = 1; i <= steps; ++i) {
     float tc = mix(ma, mb, float(i) / float(steps));
     float fc = o.y + d.y * tc - (y0 + oceanSwellH(o.xz + d.xz * tc));
     if ((fc > 0.0) != (fPrev > 0.0)) {
       float lo = tPrev, hi = tc, flo = fPrev, fhi = fc;
-      for (int k = 0; k < 5; ++k) {
+      for (int k = 0; k < 3; ++k) {
         float tm = 0.5 * (lo + hi);
         float fm = o.y + d.y * tm - (y0 + oceanSwellH(o.xz + d.xz * tm));
         if ((fm > 0.0) == (flo > 0.0)) { lo = tm; flo = fm; } else { hi = tm; fhi = fm; }
@@ -368,7 +371,8 @@ void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec
     float ang = 0.6 + (h1 - 0.5) * 2.6;
     vec2 dir = vec2(cos(ang), sin(ang));
     float r = log2(lambda / dominant);
-    float sg = r > 0.0 ? 0.6 : 3.5;
+    // Cozy: superficie lisa (las ondas cortas se apagan rápido; sin aspecto arrugado)
+    float sg = r > 0.0 ? 0.6 : (fu.waterStyle.x > 0.5 ? 0.8 : 3.5);
     float slope = strength * 0.15 * exp(-0.5 * r * r / (sg * sg)) * fade;  // a*k: pendiente máxima
     float ph = k * dot(dir, x) + h2 * 2.0 * PI;
     float w = 1.0;
@@ -900,6 +904,10 @@ vec3 waterSparkles(vec3 p, bool ocean) {
   vec4 pc = fu.viewProj * vec4(p, 1.0);
   vec2 pPx = pc.xy / pc.w * 0.5 * vec2(fu.renderSize);
   ivec2 c0 = ivec2(floor(p.xz / cell));
+  // Océano con relieve: altura de cada centro por la pendiente en p (la ola es suave a esta escala)
+  vec2 sg = vec2(0.0);
+  float baseY = p.y;
+  if (ocean) baseY = oceanY() + oceanSwell(p.xz, sg);
   float star = 0.0;
   for (int j = -2; j <= 2; ++j)
     for (int i = -2; i <= 2; ++i) {
@@ -907,7 +915,7 @@ vec3 waterSparkles(vec3 p, bool ocean) {
       vec2 h2 = cellHash(c + ivec2(9127, 3319));
       vec2 cp = (vec2(c) + 0.15 + 0.7 * cellHash(c)) * cell;
       // En el océano la superficie tiene relieve: el centro va a la altura de la ola en ese punto
-      vec3 center = vec3(cp.x, ocean ? oceanY() + oceanSwellH(cp) : p.y, cp.y);
+      vec3 center = vec3(cp.x, baseY + dot(sg, cp - p.xz), cp.y);
       float dist = distance(center, camP);
       // Cerca: estrellas por toda el agua. Lejos (océano): menos, y solo en el reflejo del sol
       float nearW = 1.0 - smoothstep(40.0, 100.0, dist);
@@ -1127,6 +1135,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (beta != vec3(1.0)) { SharcSetThroughput(sstate, beta); beta = vec3(1.0); }
 #endif
     uint tri; vec2 bary; float t; bool front;
+    gOceanDetail = specular;
     bool hit = traceClosest(ro, rd, 1e30, tri, bary, t, front);
     float tHit = hit ? t : 1e30;
 
@@ -1220,7 +1229,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     vec4 tx;
     if (ocean) {
       p = ro + rd * t; uv = vec2(0.0); ng = vec3(0.0, 1.0, 0.0); area2 = 1.0;
-      p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
+      if (gOceanDetail) p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
       m.baseColor = vec4(1.0); m.emission = vec3(0.0); m.emitMode = EMIT_NONE; m.texture = 0u;
       m.type = MAT_WATER; m.alphaCutoff = 0.0; m.ior = waterIor();
       tx = vec4(1.0);
@@ -1292,8 +1301,11 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         vec3 wn = waveNormal(p.xz, footprint);
         if (ocean) {  // pendiente del oleaje desplazado
           vec2 sg;
-          oceanSwell(p.xz, sg);
-          wn = normalize(wn / wn.y - vec3(sg.x, 0.0, sg.y));
+          oceanSwell(p.xz, sg);  // se apaga con la distancia junto con el relieve
+          // Cozy: en mar abierto manda el oleaje grande; las ondas quedan suaves (sin aspecto arrugado)
+          // y lejos se apagan casi del todo (vistas de lejos parecen arrugas)
+          float rk = waterCozy() ? 0.35 * (1.0 - 0.65 * smoothstep(20.0, 90.0, distance(p, fu.camPos.xyz))) : 1.0;
+          wn = normalize(vec3(wn.x / wn.y * rk - sg.x, 1.0, wn.z / wn.y * rk - sg.y));
         }
         nw = ng.y > 0.0 ? wn : vec3(wn.x, -wn.y, wn.z);
       }
