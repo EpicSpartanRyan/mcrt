@@ -55,7 +55,7 @@ constexpr VkImageUsageFlags kStorage =
     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 }  // namespace
 
-VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipelineLayout layout) {
+VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipelineLayout layout, bool curvedWorld) {
   auto code = readSpirv(spvPath);
   if (code.empty()) return VK_NULL_HANDLE;
   VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -68,6 +68,11 @@ VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipel
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   ci.stage.module = mod;
   ci.stage.pName = "main";
+  // constant_id 0 (kCurvedWorld en pathtrace.glsl): los shaders que no lo declaran lo ignoran
+  const VkBool32 curveValue = curvedWorld ? VK_TRUE : VK_FALSE;
+  const VkSpecializationMapEntry curveEntry{0, 0, sizeof(VkBool32)};
+  const VkSpecializationInfo spec{1, &curveEntry, sizeof(VkBool32), &curveValue};
+  if (curvedWorld) ci.stage.pSpecializationInfo = &spec;
   ci.layout = layout;
   VkPipeline pipe;
   VK_CHECK(vkCreateComputePipelines(ctx_->device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe));
@@ -75,8 +80,70 @@ VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipel
   return pipe;
 }
 
+void PathTracer::buildCurvePipelines() {
+  // En paralelo: el driver compila cada pipeline en su hilo (el tiempo total es el del más lento)
+  struct Job { VkPipeline* out; const char* file; };
+  std::vector<Job> jobs = {{&traceCurvePipe_, "/pathtrace.comp.spv"},
+                           {&restirCurvePipes_[0], "/restir_initial.comp.spv"},
+                           {&restirCurvePipes_[1], "/restir_temporal.comp.spv"}};
+  if (sharcPipe_) {
+    jobs.push_back({&sharcCurvePipe_, "/pathtrace_sharc.comp.spv"});
+    jobs.push_back({&sharcUpdateCurvePipe_, "/sharc_update.comp.spv"});
+  }
+  std::vector<std::future<VkPipeline>> fs;
+  for (const Job& j : jobs)
+    fs.push_back(std::async(std::launch::async, [this, f = shaderDir_ + j.file] {
+      return createComputePipeline(f, tracePipeLayout_, true);
+    }));
+  bool ok = true;
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    *jobs[i].out = fs[i].get();
+    ok = ok && *jobs[i].out != VK_NULL_HANDLE;
+  }
+  if (!ok) {
+    for (const Job& j : jobs) {
+      if (*j.out) vkDestroyPipeline(ctx_->device, *j.out, nullptr);
+      *j.out = VK_NULL_HANDLE;
+    }
+    std::fprintf(stderr, "[mcrt] mundo esférico: no se pudieron crear sus pipelines\n");
+  }
+  curveState_ = ok ? 2 : 3;
+}
+
+bool PathTracer::pollCurvePipelines(bool wanted) {
+  if (!wanted || curveUsable_) return false;
+  int st = curveState_.load();
+  if (st == 0) {
+    curveState_ = 1;
+    curveJob_ = std::async(std::launch::async, [this] { buildCurvePipelines(); });
+    return false;
+  }
+  if (st == 2 || st == 3) {
+    if (curveJob_.valid()) curveJob_.get();
+    curveUsable_ = st == 2;
+    return curveUsable_;
+  }
+  return false;
+}
+
+void PathTracer::waitCurvePipelines() {
+  pollCurvePipelines(true);
+  if (curveJob_.valid()) curveJob_.wait();
+  pollCurvePipelines(true);
+}
+
+std::string PathTracer::curveStatus() const {
+  switch (curveState_.load()) {
+    case 0: return "sin usar";
+    case 1: return "compilando sus shaders (solo la primera vez, puede tardar 1-2 min): mientras, la vista es plana";
+    case 2: return curveUsable_ ? "activo" : "listo";
+    default: return "no se pudieron crear sus pipelines: la vista sale plana";
+  }
+}
+
 bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::string& error) {
   ctx_ = &ctx;
+  shaderDir_ = shaderDir;
   VkDevice dev = ctx.device;
 
   traceLayout_ = makeLayout(dev, {
@@ -186,6 +253,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
 
 void PathTracer::destroy() {
   if (!ctx_) return;
+  if (curveJob_.valid()) curveJob_.wait();  // no destruir nada mientras se compilan los del mundo esférico
   VkDevice dev = ctx_->device;
   vkDeviceWaitIdle(dev);
   clearScene();
@@ -197,7 +265,8 @@ void PathTracer::destroy() {
   vkDestroySampler(dev, linearSampler_, nullptr);
   vkDestroyDescriptorPool(dev, pool_, nullptr);
   for (auto p : {tracePipe_, postPipe_, bloomPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
-                 sharcUpdatePipe_, sharcResolvePipe_})
+                 sharcUpdatePipe_, sharcResolvePipe_, traceCurvePipe_, sharcCurvePipe_, sharcUpdateCurvePipe_,
+                 restirCurvePipes_[0], restirCurvePipes_[1]})
     if (p) vkDestroyPipeline(dev, p, nullptr);
   for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) destroyBuffer(*ctx_, *b);
   for (auto l : {tracePipeLayout_, postPipeLayout_, bloomPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
@@ -641,7 +710,17 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   fu.posScale = posScale_;
   fu.sceneAddr = glm::uvec4(uint32_t(accel_.instanceBase.address), uint32_t(accel_.instanceBase.address >> 32),
                             uint32_t(tileRects_.address), uint32_t(tileRects_.address >> 32));
+
+  // Mundo esférico: pipelines con la constante de especialización, cuando ya están compilados (hasta
+  // entonces, o si fallaron, la vista sale plana y curveStatus() lo dice)
+  const bool curve = (fu.flags & FLAG_CURVE) != 0u && curveUsable_;
+  if (!curve) fu.flags &= ~FLAG_CURVE;
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
+  VkPipeline tracePipe = curve ? traceCurvePipe_ : tracePipe_;
+  VkPipeline sharcPipe = curve ? sharcCurvePipe_ : sharcPipe_;
+  VkPipeline sharcUpdatePipe = curve ? sharcUpdateCurvePipe_ : sharcUpdatePipe_;
+  const VkPipeline restirPipes[3] = {curve ? restirCurvePipes_[0] : restirPipes_[0],
+                                     curve ? restirCurvePipes_[1] : restirPipes_[1], restirPipes_[2]};
 
   memoryBarrier(cmd);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
@@ -654,7 +733,7 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
       sharcNeedsClear_ = false;
     }
     // 1) caminos dispersos (1 de cada 5x5 píxeles) rellenan la caché; 2) se combina con frames previos
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharcUpdatePipe_);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharcUpdatePipe);
     vkCmdDispatch(cmd, ((t.renderSize.width + 4) / 5 + 7) / 8, ((t.renderSize.height + 4) / 5 + 7) / 8, 1);
     memoryBarrier(cmd);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharcResolvePipe_);
@@ -662,13 +741,13 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
     memoryBarrier(cmd);
   }
   if (useRestir) {  // ReSTIR DI: candidatos -> reuso temporal -> reuso espacial
-    for (VkPipeline p : restirPipes_) {
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    for (int i = 0; i < 3; ++i) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, restirPipes[i]);
       vkCmdDispatch(cmd, gx, gy, 1);
       memoryBarrier(cmd);
     }
   }
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, useSharc ? sharcPipe_ : tracePipe_);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, useSharc ? sharcPipe : tracePipe);
   vkCmdDispatch(cmd, gx, gy, 1);
   memoryBarrier(cmd);
 

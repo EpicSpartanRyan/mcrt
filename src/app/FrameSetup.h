@@ -20,6 +20,7 @@ struct FrameInputs {
   int                   samplesPerFrame = 1;
   bool                  envLoaded = false;      // hay un HDRI cargado en el path tracer
   glm::vec2             envDist{1.0f, 1.0f};    // tamaño de su distribución de muestreo
+  glm::vec3             sceneMin{0.0f}, sceneMax{0.0f};  // límites de la escena (centro del mundo esférico)
 };
 
 // Memoria de una exportación PNG, decidida antes de reservar nada. Bytes de VRAM.

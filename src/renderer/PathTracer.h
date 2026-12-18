@@ -5,6 +5,8 @@
 #include "scene/Environment.h"
 #include "scene/SceneData.h"
 
+#include <atomic>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,13 @@ public:
   // Caché de radiancia SHaRC: compilada (MCRT_WITH_SHARC) y soportada por la GPU
   bool sharcAvailable() const { return sharcPipe_ != VK_NULL_HANDLE; }
   const std::string& sharcStatus() const { return sharcStatus_; }
+  // Mundo esférico: sus pipelines (specialization constant) se compilan en segundo plano la primera
+  // vez que se piden (en frío el driver tarda minutos; luego queda en su caché). Mientras, la vista
+  // sale plana y curveStatus() lo dice. Llamar una vez por frame antes de recordTrace: devuelve true
+  // el frame en que pasan a usarse (hay que reiniciar la acumulación).
+  bool        pollCurvePipelines(bool wanted);
+  void        waitCurvePipelines();   // headless: compila (si hace falta) y espera
+  std::string curveStatus() const;
   void resetSharc() { sharcNeedsClear_ = true; }
   const SceneData& sceneInfo() const { return sceneCopyLite_; }
 
@@ -104,7 +113,8 @@ private:
   void writeTraceDescriptors(RenderTarget& t);
   void recordBloom(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
                    gpu::BloomParams bp);
-  VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout);
+  VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout, bool curvedWorld = false);
+  void       buildCurvePipelines();   // hilo de fondo
 
   VulkanContext* ctx_ = nullptr;
   VkDescriptorSetLayout traceLayout_ = VK_NULL_HANDLE, postLayout_ = VK_NULL_HANDLE, packLayout_ = VK_NULL_HANDLE;
@@ -119,6 +129,14 @@ private:
   uint32_t sharcCapacity_ = 0;
   bool sharcNeedsClear_ = true;
   std::string sharcStatus_ = "no compilada";
+  // Variantes con el mundo esférico (constant_id 0 = true). Sin él, los pipelines normales no llevan
+  // ese código (el driver lo elimina), así que apagado no cuesta nada.
+  std::string       shaderDir_;
+  std::atomic<int>  curveState_{0};   // 0 sin pedir, 1 compilando, 2 listos, 3 fallo
+  std::future<void> curveJob_;
+  bool              curveUsable_ = false;  // solo el hilo principal: recordTrace los usa
+  VkPipeline        traceCurvePipe_ = VK_NULL_HANDLE, sharcCurvePipe_ = VK_NULL_HANDLE, sharcUpdateCurvePipe_ = VK_NULL_HANDLE;
+  VkPipeline        restirCurvePipes_[2] = {};  // inicial y temporal (el espacial no usa la curva)
   VkDescriptorPool pool_ = VK_NULL_HANDLE;
   VkSampler nearestSampler_ = VK_NULL_HANDLE, linearSampler_ = VK_NULL_HANDLE;
   VkQueryPool queryPool_ = VK_NULL_HANDLE;

@@ -52,6 +52,10 @@ struct RenderSettings {
   float     cloudRoundness = 1.0f;   // 0 = cajas de aristas vivas, 1 = muy redondeadas
   float     cloudShadows = 0.6f;     // fuerza de su sombra sobre el terreno (0-1)
 
+  // --- Mundo esférico (petit planet): la vista se curva alrededor del centro de la escena ---
+  bool      curvedWorld = true;
+  float     planetRadius = 362.0f;   // radio de curvatura en bloques (más pequeño = planeta más pequeño)
+
   // --- Integrador ---
   int   maxBounces = 8;            // 1-8
   int   samplesPerFrame = 10;
@@ -71,10 +75,10 @@ struct RenderSettings {
   float     waterClarity = 13.9f;    // bloques: distancia a la que el agua toma su color
   float     waterTurbidity = 1.6f;  // dispersión en el volumen (0 = agua cristalina, sin color propio)
   float     waveStrength = 0.35f;   // pendiente de las olas (0 = espejo)
-  float     waveScale = 3.0f;       // longitud de la ola dominante en bloques
-  float     waterFoam = 0.67f;       // espuma en las orillas (0 = sin espuma)
+  float     waveScale = 2.8f;       // longitud de la ola dominante en bloques
+  float     waterFoam = 0.71f;       // espuma en las orillas (0 = sin espuma)
   float     waterSparkles = 0.0f;   // destellos en estrella (solo estilo cozy)
-  float     waterCaustics = 1.35f;   // intensidad de las cáusticas
+  float     waterCaustics = 1.38f;   // intensidad de las cáusticas
   float     waterWhitecaps = 0.93f;  // espuma en las crestas de las olas (océano)
   float     waterShore = 0.6f;      // franja clara donde el agua es poco profunda
   float     waterFalls = 0.7f;      // vetas y espuma en cascadas y agua inclinada

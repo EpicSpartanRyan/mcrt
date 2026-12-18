@@ -187,6 +187,20 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "el sol procedural. Si cortan la escena, su altura se sube al cargarla.");
   }
 
+  // --- Mundo esférico ----------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Mundo esférico")) {
+    ImGui::Checkbox("Mundo esférico (petit planet)", &s.curvedWorld);
+    ImGui::BeginDisabled(!s.curvedWorld);
+    ImGui::SliderFloat("Radio del planeta", &s.planetRadius, 24.0f, 4000.0f, "%.0f bloques", ImGuiSliderFlags_Logarithmic);
+    ImGui::EndDisabled();
+    if (s.curvedWorld && st.curveStatus != "activo" && st.curveStatus != "sin usar")
+      ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Mundo esférico: %s", st.curveStatus.c_str());
+    help("Curva la vista alrededor del centro de la escena, como un planeta pequeño: todo baja según la\n"
+         "distancia al centro (estructura, océano y nubes por igual) y el horizonte pasa a ser el borde del\n"
+         "planeta. Solo se curva lo que ve la cámara (y sus reflejos en el agua); la luz y las sombras se\n"
+         "calculan en el mundo plano, así que no cambian. Radio más pequeño = curva más fuerte.");
+  }
+
   // --- Niebla ----------------------------------------------------------------------
   if (ImGui::CollapsingHeader("Niebla")) {
     ImGui::Checkbox("Niebla volumétrica", &s.fogEnabled);

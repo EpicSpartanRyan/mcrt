@@ -33,6 +33,7 @@ struct UiStats {
   std::string hdriLoaded;               // ruta del HDRI cargado ("" = ninguno)
   bool        sharcAvailable = false;
   std::string sharcStatus;
+  std::string curveStatus;   // pipelines del mundo esférico ("sin usar", "activo" o el fallo)
 };
 
 struct UiRequests {

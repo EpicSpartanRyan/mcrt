@@ -127,6 +127,9 @@ json settingsSchema() {
                           {"coverage", num("Fracción del cielo con nubes (0-1)", 0, 1)},
                           {"roundness", num("Redondez de las aristas: 0 = cajas, 1 = muy redondeadas", 0, 1)},
                           {"shadows", num("Fuerza de la sombra de las nubes sobre el terreno (0-1)", 0, 1)}})},
+        {"planet", group("Mundo esférico (petit planet): la vista se curva alrededor del centro de la escena",
+                         {{"enabled", boolean("Curvar el mundo: estructura, océano y nubes caen hacia el borde del planeta")},
+                          {"radius", num("Radio de curvatura en bloques (más pequeño = planeta más pequeño; UI: 24-4000)", 16, 100000)}})},
         {"post", group("Imagen (no reinicia la acumulación)",
                        {{"exposure", num("Exposición en EV", -20, 20)},
                         {"contrast", num("Contraste (UI: 0.5-1.8)", 0, 4)},
@@ -309,7 +312,8 @@ void App::registerMcpTools() {
                                    {"outputSize", {view_.outputSize.width, view_.outputSize.height}},
                                    {"dlssRR", {{"available", dlss_.available()}, {"status", dlss_.status()}}},
                                    {"optix", {{"available", optix_.available()}, {"status", optix_.status()}}},
-                                   {"sharc", {{"available", tracer_.sharcAvailable()}, {"status", tracer_.sharcStatus()}}}};
+                                   {"sharc", {{"available", tracer_.sharcAvailable()}, {"status", tracer_.sharcStatus()}}},
+                                   {"curvedWorld", {{"status", tracer_.curveStatus()}}}};
                    st["export"] = {{"active", export_.active},
                                    {"progress", export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f},
                                    {"path", export_.active ? export_.path : std::string()}};

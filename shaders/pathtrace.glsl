@@ -10,6 +10,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_control_flow_attributes : enable
 
 #ifndef SHARC_UPDATE
 #define SHARC_UPDATE 0
@@ -847,6 +848,119 @@ float cloudTransmittance(vec3 o, vec3 d, float tmax) {
   return 1.0 - fu.cloudParams2.y * smoothstep(0.5, -0.5, sd);
 }
 
+// ---------------------------------------------------------------------------
+// Mundo esférico (petit planet), como los shaders de "mundo curvo": el mundo visto baja
+// |xz - centro|^2 / (2R), así que todo (estructura, océano, nubes) cae hacia el borde del planeta.
+// No se deforma la geometría: el rayo de cámara es una recta en el mundo curvado, que en el mundo
+// plano es una parábola, y se traza por tramos rectos. La luz (sombras, rebotes difusos) se calcula
+// en el mundo plano. Las coordenadas xz son las mismas en los dos; solo cambia la Y.
+// Constante de especialización: solo los pipelines del mundo esférico la ponen a true; en los demás el
+// driver elimina todo este código (si no, el bucle de tramos le cuesta ~20 % al path tracer aunque no se use)
+layout(constant_id = 0) const bool kCurvedWorld = false;
+bool curveOn() { return kCurvedWorld && (fu.flags & FLAG_CURVE) != 0u; }
+float curveDrop(vec2 xz) { vec2 q = xz - fu.curveParams.xy; return dot(q, q) * fu.curveParams.z; }
+vec3 curveToFlat(vec3 pb) { return vec3(pb.x, pb.y + curveDrop(pb.xz), pb.z); }
+vec3 curveToBent(vec3 pf) { return vec3(pf.x, pf.y - curveDrop(pf.xz), pf.z); }
+// Direcciones en un punto (derivada de y' = y - drop(xz))
+vec3 curveDirToBent(vec3 pf, vec3 df) {
+  return normalize(vec3(df.x, df.y - 2.0 * fu.curveParams.z * dot(pf.xz - fu.curveParams.xy, df.xz), df.z));
+}
+vec3 curveDirToFlat(vec3 pb, vec3 db) {
+  return normalize(vec3(db.x, db.y + 2.0 * fu.curveParams.z * dot(pb.xz - fu.curveParams.xy, db.xz), db.z));
+}
+// Largo del tramo para que la cuerda no se separe de la parábola (y = ... + e s^2) más que la
+// tolerancia: 0.03 bloques + 0.15 % de la distancia (parecido en píxeles cerca y lejos)
+float curveStep(vec3 db, float s) {
+  float e = dot(db.xz, db.xz) * fu.curveParams.z;
+  return max(sqrt(4.0 * (0.03 + 0.0015 * s) / max(e, 1e-12)), 0.5);
+}
+// Ya no queda nada delante: la parábola sube y está por encima de la escena, el océano y las nubes
+bool curveDone(vec3 ob, vec3 db, float s) {
+  float slope = db.y + 2.0 * fu.curveParams.z * dot(ob.xz + db.xz * s - fu.curveParams.xy, db.xz);
+  return slope >= 0.0 && curveToFlat(ob + db * s).y > fu.curveParams.w;
+}
+// Lo que ve un rayo de cámara (o su reflejo especular). Recto: un solo tramo infinito desde (ob, db).
+// Curvado: (ob, db) es una recta del mundo curvado y se traza por tramos en el plano. Un único punto
+// de trazado (traceClosest y nubes) para no duplicar código en el bucle del path tracer.
+// Devuelve 0 = nada (cielo), 1 = geometría u océano, 2 = nube. En 1, ro/rd son un origen y la
+// tangente en el impacto con ro + rd * t = punto de impacto (recto: ob/db); en 2, ro/rd son el
+// tramo. sPre = distancia recorrida antes de ese tramo (recto: 0). Las nubes en recto solo si no
+// hay geometría (están detrás de todo).
+// Mundo esférico: si la cámara queda dentro de la capa de nubes curvada (pasa al alejarse del centro),
+// se abre un hueco a su alrededor para que vea hacia fuera; fuera de la capa, 0 (sin hueco)
+float curveCloudHole() {
+  vec3 cam = fu.viewInverse[3].xyz;
+  float drop = curveDrop(cam.xz), cs = fu.cloudParams.z;
+  bool inside = cam.y > fu.cloudParams.x - drop - cs && cam.y < cloudMaxTop() - drop + cs;
+  return inside ? 2.5 * cs : 0.0;
+}
+// cloudSkip: las nubes a menos de esa distancia del origen no cuentan (hueco alrededor de la cámara)
+int traceView(bool curved, vec3 ob, vec3 db, bool clouds, float cloudSkip, out vec3 ro, out vec3 rd, out uint tri,
+              out vec2 bary, out float t, out bool front, out float sPre, out ivec2 cc, out uint cm) {
+  tri = 0u; bary = vec2(0.0); t = 0.0; front = true; sPre = 0.0; cc = ivec2(0); cm = 0u;
+  ro = ob; rd = db;
+  vec3 a = curved ? curveToFlat(ob) : ob;
+  float s = 0.0;
+  [[dont_unroll]] for (int i = 0; i < 160; ++i) {
+    vec3 dir = db, b = a;
+    float len = 1e30, s1 = s;
+    bool last = true;
+    if (curved) {
+      float L = curveStep(db, s);
+      last = L > 2e4 || s > 1e5;  // casi vertical o ya muy lejos: el resto es una recta
+      s1 = s + L;
+      if (last) dir = curveDirToFlat(ob + db * s, db);
+      else { b = curveToFlat(ob + db * s1); vec3 ab = b - a; len = length(ab); dir = ab / len; }
+    }
+    bool hit = traceClosest(a, dir, len, tri, bary, t, front);
+    float tc, off = max(cloudSkip - s, 0.0), tEnd = hit ? t : min(len, 1e5);
+    if (clouds && (curved || !hit) && off < tEnd && traceClouds(a + dir * off, dir, tEnd - off, tc, cc, cm)) {
+      ro = a; rd = dir; t = tc + off; sPre = s;
+      return 2;
+    }
+    if (hit) {
+      if (curved) {
+        vec3 ph = a + dir * t;
+        rd = curveDirToFlat(curveToBent(ph), db);
+        ro = ph - rd * t;
+        sPre = s;
+      }
+      return 1;
+    }
+    if (last || curveDone(ob, db, s1)) break;
+    s = s1; a = b;
+  }
+  return 0;
+}
+// Primer impacto opaco (sin alpha test ni océano) de un rayo de cámara, recto o curvado (bordes)
+bool traceViewOpaque(bool curved, vec3 ob, vec3 db, out vec3 ph) {
+  ph = vec3(0.0);
+  vec3 a = curved ? curveToFlat(ob) : ob;
+  float s = 0.0;
+  [[dont_unroll]] for (int i = 0; i < 160; ++i) {
+    vec3 dir = db, b = a;
+    float len = 1e30, s1 = s;
+    bool last = true;
+    if (curved) {
+      float L = curveStep(db, s);
+      last = L > 2e4 || s > 1e5;
+      s1 = s + L;
+      if (last) dir = curveDirToFlat(ob + db * s, db);
+      else { b = curveToFlat(ob + db * s1); vec3 ab = b - a; len = length(ab); dir = ab / len; }
+    }
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, tlas, gl_RayFlagsOpaqueEXT, 0xFF, a, 0.0, dir, len);
+    while (rayQueryProceedEXT(rq)) {}
+    if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+      ph = a + dir * rayQueryGetIntersectionTEXT(rq, true);
+      return true;
+    }
+    if (last || curveDone(ob, db, s1)) break;
+    s = s1; a = b;
+  }
+  return false;
+}
+
 // Visibilidad con transmitancia: el cristal tintado y el agua colorean las sombras. El agua absorbe
 // según la distancia recorrida dentro (espesor óptico: cada cara de agua que entra resta su t y cada
 // una que sale la suma, en cualquier orden) y al salir proyecta cáusticas.
@@ -917,20 +1031,26 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
 bool screenEdge(vec3 p, vec3 n) {
   vec3 cam = fu.viewInverse[3].xyz;
   mat3 V = mat3(fu.viewInverse);
-  vec3 v = transpose(V) * normalize(p - cam);  // dirección en espacio de vista
+  vec3 pv = curveOn() ? curveToBent(p) : p;   // donde lo ve la cámara (mundo esférico)
+  vec3 v = transpose(V) * normalize(pv - cam);  // dirección en espacio de vista
   if (v.z > -1e-4) return false;
   vec4 tc = fu.projInverse * vec4(1.0, 1.0, 1.0, 1.0);
   vec3 tv = tc.xyz / tc.w;
   vec2 tanH = tv.xy / -tv.z;                     // semiancho del frustum (con su signo)
   vec2 ndc = (v.xy / -v.z) / tanH;
   vec2 step = 2.0 * fu.styleParams.y / vec2(fu.renderSize);
-  float dist = distance(p, cam);
+  float dist = distance(pv, cam);
   float tol = 0.01 + 0.002 * dist;
   for (int k = 0; k < 4; ++k) {
     vec2 o = k < 2 ? vec2(step.x * (k == 0 ? 1.0 : -1.0), 0.0) : vec2(0.0, step.y * (k == 2 ? 1.0 : -1.0));
     vec2 q = ndc + o;
     vec3 d = normalize(V * vec3(q * tanH, -1.0));
     // Rayo opaco (sin alpha test ni océano): barato, y los huecos de las hojas no cuentan como cantos
+    if (curveOn()) {
+      vec3 ph;
+      if (!traceViewOpaque(true, cam, d, ph) || dot(ph - p, n) < -tol) return true;
+      continue;
+    }
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, tlas, gl_RayFlagsOpaqueEXT, 0xFF, cam, 0.0, d, 1e30);
     while (rayQueryProceedEXT(rq)) {}
@@ -1489,8 +1609,11 @@ vec3 volumetricLight(vec3 o, vec3 d, float tEnd, out float T) {
 
 struct Guides { vec3 albedo; vec3 normal; float rough; float depth; vec3 pos; vec3 specAlbedo; bool written; };
 
+bool gGuidePosBent = false;  // mundo esférico: 'pos' ya está en el mundo curvado (cielo)
 void writeGuides(inout Guides g, vec3 albedo, vec3 n, float rough, vec3 pos, vec3 spec) {
   if (g.written) return;
+  // Con el mundo esférico la cámara ve el mundo curvado: profundidad y movimiento salen de ahí
+  if (curveOn() && !gGuidePosBent) pos = curveToBent(pos);
   g.albedo = albedo; g.normal = n; g.rough = rough; g.pos = pos; g.specAlbedo = spec; g.written = true;
   vec3 fwd = -vec3(fu.viewInverse[2]);
   g.depth = dot(pos - fu.camPos.xyz, fwd);
@@ -1500,6 +1623,7 @@ void writeGuides(inout Guides g, vec3 albedo, vec3 n, float rough, vec3 pos, vec
 // (RES_INVALID = NEE emisiva normal).
 vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix) {
   vec3 L = vec3(0.0), beta = vec3(1.0);
+  gGuidePosBent = false;
   bool afterRestir = false; // el vértice anterior resolvió la luz emisiva con ReSTIR (sin MIS)
 #if SHARC_UPDATE
   SharcParameters sp = sharcParams();
@@ -1518,6 +1642,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
   bool sparkleDone = false;
   bool scatteredInWater = false;
   uint bounce = 0u, passes = 0u;
+  bool curveFirst = true;   // mundo esférico: ro/rd aún son el rayo de cámara (ya en el mundo curvado)
   // Tamaño del píxel en las superficies (filtra las olas pequeñas): crece con la distancia recorrida
   float footW = 0.0, footA = 2.0 * abs(fu.projInverse[1][1]) / float(fu.renderSize.y);
   const bool emissivesOn = (fu.flags & FLAG_EMISSIVES) != 0u;
@@ -1533,7 +1658,28 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 #endif
     uint tri; vec2 bary; float t; bool front;
     gOceanDetail = specular;
-    bool hit = traceClosest(ro, rd, 1e30, tri, bary, t, front);
+    // Mundo esférico: el camino de la cámara (y sus reflejos y refracciones en el agua) va curvado; los
+    // rebotes difusos y bajo el agua, rectos en el mundo plano
+    const bool curved = curveOn() && primary && !inWater;
+    vec3 legO = ro, legD = rd;    // recta del mundo curvado (o el rayo recto)
+    if (curved && !curveFirst) { legO = curveToBent(ro); legD = curveDirToBent(ro, rd); }
+    curveFirst = false;
+    float sPre;
+    ivec2 cHitCell; uint cHitMask;
+    // Rama curvada aparte (en los pipelines sin mundo esférico la constante la elimina y el rayo recto
+    // queda igual que siempre). Curvado, las nubes se buscan en cada tramo; recto, al fallar (abajo).
+    int vis;
+    if (curved) {
+      vis = traceView(true, legO, legD, cloudsOn() && specular && SHARC_UPDATE == 0,
+                      bounce == 0u && passes == 0u ? curveCloudHole() : 0.0,  // hueco solo desde la cámara
+                      ro, rd, tri, bary, t, front, sPre, cHitCell, cHitMask);
+    } else {
+      sPre = 0.0;
+      vis = traceClosest(ro, rd, 1e30, tri, bary, t, front) ? 1 : 0;
+    }
+    const bool hit = vis == 1;
+    const int curveHit = curved ? vis : -1;  // -1 = rayo recto, 0 = cielo, 1 = impacto, 2 = nube
+    footW += footA * sPre;
     float tHit = hit ? t : 1e30;
 
     // Medio del agua: absorción (Beer-Lambert) y dispersión con fase Henyey-Greenstein. La distancia
@@ -1578,11 +1724,39 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     // determinista (ver volumetricLight). Los rayos de luz salen de las sombras de los bloques.
     if (fogOn && !inWater && bounce == 0u && passes == 0u && primary) {
       float T;
-      L += beta * volumetricLight(ro, rd, min(tHit, 256.0), T);
+      if (curveHit >= 0) {  // curvado: la cuerda desde la cámara hasta lo que ve (o 256 bloques)
+        vec3 fo = curveToFlat(legO);
+        vec3 fe = curveHit == 0 || sPre + t > 256.0 ? curveToFlat(legO + legD * 256.0) : ro + rd * t;
+        float fl = max(distance(fe, fo), 1e-4);
+        L += beta * volumetricLight(fo, (fe - fo) / fl, fl, T);
+      } else {
+        L += beta * volumetricLight(ro, rd, min(tHit, 256.0), T);
+      }
       beta *= T;
     }
 
+    if (vis == 2) {  // nube en el camino curvado
+      vec3 pc = ro + rd * t;
+      L += beta * cloudColor(pc, cloudNormal(pc, cHitCell, cHitMask), rd, sPre + t);
+      writeGuides(g, vec3(1.0), -rd, 1.0, pc, vec3(0.0));
+      break;
+    }
+
     if (!hit) {
+      if (curveHit == 0) {  // cielo: se mira con la dirección de la recta del mundo curvado
+        ro = legO; rd = legD;
+        gGuidePosBent = true;
+      }
+      if (cloudsOn() && specular && curveHit < 0) {
+        // Cámara y reflejos especulares (el agua) ven las nubes delante del cielo
+        float tc; ivec2 cc; uint cm;
+        if (traceClouds(ro, rd, 1e30, tc, cc, cm)) {
+          vec3 pc = ro + rd * tc;
+          L += beta * cloudColor(pc, cloudNormal(pc, cc, cm), rd, tc);
+          writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
+          break;
+        }
+      }
 #if SHARC_UPDATE
       vec3 Lm;
       if (envOn()) {
@@ -1594,16 +1768,6 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       SharcUpdateMiss(sp, sstate, Lm);
       break;
 #endif
-      if (cloudsOn() && specular) {
-        // Cámara y reflejos especulares (el agua) ven las nubes delante del cielo
-        float tc; ivec2 cc; uint cm;
-        if (traceClouds(ro, rd, 1e30, tc, cc, cm)) {
-          vec3 pc = ro + rd * tc;
-          L += beta * cloudColor(pc, cloudNormal(pc, cc, cm), rd, tc);
-          writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
-          break;
-        }
-      }
       if (envOn() && primary && (fu.flags & FLAG_ENV_VISIBLE) == 0u) {
         // El HDRI solo ilumina: la cámara (y sus reflejos especulares) ven el cielo procedural
         L += beta * proceduralSky(rd, true);
@@ -1952,14 +2116,24 @@ void restirInitialMain() {
   vec3 ro, rd;
   cameraRay(pix, 0u, ro, rd);
   uint tri; vec2 bary; float t; bool front;
-  if (traceClosest(ro, rd, 1e30, tri, bary, t, front) && tri != OCEAN_TRI) {
+  // El mismo primer impacto que el path tracer (curvado: las nubes también tapan)
+  bool hitR;
+  if (curveOn()) {
+    vec3 o2, d2; float sp; ivec2 c2; uint m2;
+    hitR = traceView(true, ro, rd, cloudsOn(), curveCloudHole(), o2, d2, tri, bary, t, front, sp, c2, m2) == 1;
+    rd = d2;
+  } else {
+    hitR = traceClosest(ro, rd, 1e30, tri, bary, t, front);
+  }
+  if (hitR && tri != OCEAN_TRI) {
     vec3 p, ng; vec2 uv; float area2;
     hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
     Material m = triMat(tri);
     if (m.type != MAT_WATER && m.type != MAT_GLASS) {
       vec3 nf = front ? ng : -ng;
       vec3 fwd = -vec3(fu.viewInverse[2]);
-      gs.posDepth = vec4(p, max(dot(p - fu.camPos.xyz, fwd), 1e-3));
+      vec3 pv = curveOn() ? curveToBent(p) : p;  // profundidad como la ve la cámara
+      gs.posDepth = vec4(p, max(dot(pv - fu.camPos.xyz, fwd), 1e-3));
       gs.normal = vec4(nf, 1.0);
       if ((fu.flags & FLAG_EMISSIVES) != 0u && fu.lightCount > 0u) {
         uint seed = initRNG(pix, fu.frameIndex * 7u + 31337u);
@@ -2002,7 +2176,7 @@ void restirTemporalMain() {
   vec3 p = gs.posDepth.xyz, n = gs.normal.xyz;
   Reservoir r = emptyReservoir();
   combineReservoir(r, cur, p, n, seed);
-  vec4 pc = fu.prevViewProj * vec4(p, 1.0);
+  vec4 pc = fu.prevViewProj * vec4(curveOn() ? curveToBent(p) : p, 1.0);  // reproyección en el mundo visto
   if (pc.w > 0.0) {
     vec2 prv = (pc.xy / pc.w * 0.5 + 0.5) * vec2(fu.renderSize);
     ivec2 q = ivec2(floor(prv));

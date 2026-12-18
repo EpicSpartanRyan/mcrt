@@ -174,6 +174,7 @@ int App::run(const AppOptions& opts) {
     stats_.hdriLoaded = loadedHdri_;
     stats_.sharcAvailable = tracer_.sharcAvailable();
     stats_.sharcStatus = tracer_.sharcStatus();
+    stats_.curveStatus = tracer_.curveStatus();
     stats_.vramNote = viewBudget_.note;
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
@@ -769,6 +770,8 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   h = std::clamp(h, 16u, 2160u);
   const VkExtent2D size{w, h};
   const std::string sizeText = std::to_string(w) + "x" + std::to_string(h);
+  // Mundo esférico: el PNG no puede salir mitad plano mitad curvado; si sus shaders aún se compilan, se espera
+  if (settings_.curvedWorld) tracer_.waitCurvePipelines();
   // OptiX pasa al tamaño del PNG. Lo que libera el tamaño anterior no se descuenta: medido, no todo
   // vuelve al momento (de 436 MiB a tamaño de ventana se recuperaron 348).
   const bool useOptix = settings_.optixDenoiser && optix_.available();
@@ -912,6 +915,9 @@ void App::renderFrame() {
 
   uint64_t h = settings_.renderHash();
   if (h != lastHash_ || !(camera_ == lastCamera_)) needReset_ = true;
+  // Mundo esférico: el frame en que sus pipelines (compilados en segundo plano) pasan a usarse, la
+  // imagen deja de ser plana
+  if (tracer_.pollCurvePipelines(settings_.curvedWorld)) needReset_ = true;
   if (h != lastHash_) tracer_.resetSharc();  // luz o materiales distintos: la caché ya no vale
   bool dlssReset = needReset_ && (dlssActive != dlssWasActive_ || h != lastHash_);
   if (needReset_) {
@@ -933,6 +939,7 @@ void App::renderFrame() {
   fi.prevViewProj = prevViewProj_;
   fi.envLoaded = tracer_.hasEnvironment();
   fi.envDist = tracer_.environmentDistSize();
+  if (tracer_.hasScene()) { fi.sceneMin = tracer_.sceneInfo().boundsMin; fi.sceneMax = tracer_.sceneInfo().boundsMax; }
   gpu::FrameUniforms fu = makeFrameUniforms(fi);
   if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
 

@@ -245,6 +245,10 @@ int runHeadless(const HeadlessOptions& o) {
     RenderTarget target;
     VkExtent2D size{uint32_t(o.width), uint32_t(o.height)};
     tracer.createTarget(target, size, size);
+    if (settings.curvedWorld) {
+      std::printf("[headless] mundo esférico: preparando sus pipelines...\n");
+      tracer.waitCurvePipelines();
+    }
     FrameInputs fi;
     fi.settings = &settings;
     fi.camera = cam;
@@ -252,6 +256,8 @@ int runHeadless(const HeadlessOptions& o) {
     fi.accumulate = true;
     fi.envLoaded = tracer.hasEnvironment();
     fi.envDist = tracer.environmentDistSize();
+    fi.sceneMin = scene.boundsMin;
+    fi.sceneMax = scene.boundsMax;
 
     auto tr = clock::now();
     float gpuMs = 0.0f;
@@ -287,6 +293,8 @@ int runHeadless(const HeadlessOptions& o) {
         src = PostSource::Optix;
       }
     }
+    if (settings.curvedWorld)
+      std::printf("[headless] mundo esférico (radio %.0f): %s\n", settings.planetRadius, tracer.curveStatus().c_str());
     VkCommandBuffer cmd = ctx.beginOneTime();
     tracer.recordPost(cmd, target, makePostParams(settings, src), src, makeBloomParams(settings));
     ctx.endOneTime(cmd);
