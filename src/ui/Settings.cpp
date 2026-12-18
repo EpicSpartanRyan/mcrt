@@ -51,6 +51,8 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, waveScale); h = mix(h, ocean); h = mix(h, oceanY); h = mix(h, waterStyle); h = mix(h, waterFoam);
   h = mix(h, waterSparkles); h = mix(h, waterCaustics); h = mix(h, waterWhitecaps); h = mix(h, waterShore);
   h = mix(h, waterFalls); h = mix(h, waterPixelArt); h = mix(h, pixelLighting); h = mix(h, edgeHighlight); h = mix(h, edgeWidth);
+  h = mix(h, clouds); h = mix(h, cloudHeight); h = mix(h, cloudThickness); h = mix(h, cloudCellSize);
+  h = mix(h, cloudCoverage); h = mix(h, cloudRoundness); h = mix(h, cloudShadows);
   return h;
 }
 
@@ -66,6 +68,9 @@ static json settingsToJson(const RenderSettings& s) {
   j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)},
               {"anisotropy", s.fogAnisotropy}, {"falloff", s.fogFalloff}, {"baseY", s.fogBaseY},
               {"rays", s.fogSunScale}, {"haze", s.fogHaze}, {"patchiness", s.fogPatchiness}};
+  j["clouds"] = {{"enabled", s.clouds}, {"height", s.cloudHeight}, {"thickness", s.cloudThickness},
+                 {"cellSize", s.cloudCellSize}, {"coverage", s.cloudCoverage}, {"roundness", s.cloudRoundness},
+                 {"shadows", s.cloudShadows}};
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
                      {"reflectiveWater", s.waterReflective}, {"pixelLighting", s.pixelLighting},
@@ -115,6 +120,12 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "enabled", s.fogEnabled); get(o, "density", s.fogDensity); getVec(o, "color", s.fogColor);
       get(o, "anisotropy", s.fogAnisotropy); get(o, "falloff", s.fogFalloff); get(o, "baseY", s.fogBaseY);
       get(o, "rays", s.fogSunScale); get(o, "haze", s.fogHaze); get(o, "patchiness", s.fogPatchiness);
+    }
+    if (j.contains("clouds")) {
+      auto& o = j["clouds"];
+      get(o, "enabled", s.clouds); get(o, "height", s.cloudHeight); get(o, "thickness", s.cloudThickness);
+      get(o, "cellSize", s.cloudCellSize); get(o, "coverage", s.cloudCoverage); get(o, "roundness", s.cloudRoundness);
+      get(o, "shadows", s.cloudShadows);
     }
     if (j.contains("integrator")) {
       auto& o = j["integrator"];
@@ -213,6 +224,15 @@ bool fitFogToScene(RenderSettings& s, float minY, float maxY) {
   return true;
 }
 
+bool fitCloudsToScene(RenderSettings& s, float minY, float maxY) {
+  (void)minY;
+  const float gap = s.cloudHeight - maxY;
+  if (gap >= 8.0f && gap <= 120.0f) return false;
+  // Cortan la escena, o quedan tan altas sobre una escena baja que solo se verían en el horizonte
+  s.cloudHeight = std::ceil(maxY) + 50.0f;
+  return true;
+}
+
 void clampSettings(RenderSettings& s) {
   auto c3 = [](glm::vec3& v, float hi) { v = glm::clamp(v, glm::vec3(0.0f), glm::vec3(hi)); };
   s.timeOfDay = std::clamp(s.timeOfDay, 0.0f, 24.0f);
@@ -230,6 +250,12 @@ void clampSettings(RenderSettings& s) {
   s.fogSunScale = std::clamp(s.fogSunScale, 0.0f, 50.0f);
   s.fogHaze = std::clamp(s.fogHaze, 0.0f, 1.0f);
   s.fogPatchiness = std::clamp(s.fogPatchiness, 0.0f, 1.0f);
+  s.cloudHeight = std::clamp(s.cloudHeight, -2048.0f, 4096.0f);
+  s.cloudThickness = std::clamp(s.cloudThickness, 0.5f, 64.0f);
+  s.cloudCellSize = std::clamp(s.cloudCellSize, 1.0f, 128.0f);
+  s.cloudCoverage = std::clamp(s.cloudCoverage, 0.0f, 1.0f);
+  s.cloudRoundness = std::clamp(s.cloudRoundness, 0.0f, 1.0f);
+  s.cloudShadows = std::clamp(s.cloudShadows, 0.0f, 1.0f);
   s.maxBounces = std::clamp(s.maxBounces, 1, 8);
   s.samplesPerFrame = std::clamp(s.samplesPerFrame, 1, 64);
   s.maxSamples = std::clamp(s.maxSamples, 0, 1 << 20);

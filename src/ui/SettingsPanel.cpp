@@ -170,6 +170,23 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "y bordes donde pega el sol y no las zonas claras uniformes (cielo, agua, césped). No reinicia la acumulación.");
   }
 
+  // --- Nubes ----------------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Nubes")) {
+    ImGui::Checkbox("Nubes estilizadas", &s.clouds);
+    ImGui::BeginDisabled(!s.clouds);
+    ImGui::SliderFloat("Altura de las nubes", &s.cloudHeight, -64.0f, 320.0f, "Y %.0f");
+    ImGui::SliderFloat("Grosor", &s.cloudThickness, 1.0f, 24.0f, "%.1f bloques");
+    ImGui::SliderFloat("Tamaño de celda", &s.cloudCellSize, 4.0f, 48.0f, "%.0f bloques");
+    ImGui::SliderFloat("Cobertura", &s.cloudCoverage, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Redondez", &s.cloudRoundness, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Sombra de las nubes", &s.cloudShadows, 0.0f, 1.0f, "%.2f");
+    ImGui::EndDisabled();
+    help("Nubes como las de Rethinking Voxels: celdas cuadradas como las de Minecraft (generadas con ruido,\n"
+         "no la textura del juego) con las aristas redondeadas, blancas arriba, azuladas abajo y con borde\n"
+         "brillante a contraluz. Se ven en el cielo y reflejadas en el agua, y dan sombra al terreno con\n"
+         "el sol procedural. Si cortan la escena, su altura se sube al cargarla.");
+  }
+
   // --- Niebla ----------------------------------------------------------------------
   if (ImGui::CollapsingHeader("Niebla")) {
     ImGui::Checkbox("Niebla volumétrica", &s.fogEnabled);

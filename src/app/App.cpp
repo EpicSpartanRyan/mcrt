@@ -116,6 +116,7 @@ int App::run(const AppOptions& opts) {
       settings_.focusDistance = camera_.distance;
       stats_.message = msg;
       fitFogToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
+      fitCloudsToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
       if (fitOceanToScene(settings_, scene.boundsMin.y, scene.boundsMax.y)) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), " | océano ajustado a Y %.1f", settings_.oceanY);

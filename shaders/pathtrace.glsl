@@ -706,6 +706,147 @@ bool traceClosest(vec3 o, vec3 d, float tmax, out uint tri, out vec2 bary, out f
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Nubes estilizadas (como las de Rethinking Voxels): una capa de celdas cuadradas como las nubes de
+// Minecraft, generadas con ruido por celda (no la textura del juego), extruidas con aristas redondeadas.
+// Forma = unión de las celdas ocupadas; la distancia a su borde solo depende de las 8 vecinas, así que
+// se recorre la capa con un DDA 2D y solo se hace sphere tracing dentro de las celdas ocupadas.
+bool cloudsOn() { return (fu.flags & FLAG_CLOUDS) != 0u; }
+
+float cloudHash(ivec2 c) {
+  uint h = uint(c.x) * 1664525u ^ (uint(c.y) * 1013904223u + 0x9e3779b9u);
+  h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+  return float(h) * (1.0 / 4294967295.0);
+}
+float cloudNoise(vec2 x) {
+  vec2 i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  ivec2 c = ivec2(i);
+  return mix(mix(cloudHash(c), cloudHash(c + ivec2(1, 0)), f.x),
+             mix(cloudHash(c + ivec2(0, 1)), cloudHash(c + ivec2(1, 1)), f.x), f.y);
+}
+// Densidad de la celda: ruido de baja frecuencia (grupos de celdas) + detalle
+float cloudDensity(ivec2 c) {
+  vec2 x = vec2(c);
+  return 0.62 * cloudNoise(x * 0.21 + vec2(17.3, 3.1)) + 0.38 * cloudNoise(x * 0.57 + vec2(5.7, 41.9));
+}
+// Pisos de la celda (0 = vacía, hasta 3): la cobertura fija el umbral del primero y el centro de cada
+// grupo, más denso, sube en escalones como una nube de algodón hecha de bloques
+const int kCloudTiers = 3;
+const float kCloudTierRise = 0.75;  // cada piso suma 0.75 del grosor
+int cloudTiers(ivec2 c) {
+  float cov = fu.cloudParams.w, th = 1.0 - cov, n = cloudDensity(c);
+  if (n <= th) return 0;
+  return 1 + int(min(floor((n - th) / max(0.22 * cov, 0.01)), float(kCloudTiers - 1)));
+}
+float cloudTop(int k) { return fu.cloudParams.x + fu.cloudParams.y * (1.0 + kCloudTierRise * float(k)); }
+float cloudMaxTop() { return cloudTop(kCloudTiers - 1); }
+// Bits 2k..2k+1: pisos de la vecina k (dx, dz) en el orden de kCloudNb; bits 16-17: los de la celda
+const ivec2 kCloudNb[8] = ivec2[8](ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1), ivec2(-1, 0),
+                                   ivec2(1, 0), ivec2(-1, 1), ivec2(0, 1), ivec2(1, 1));
+uint cloudPack(ivec2 c, int own) {
+  uint m = uint(own) << 16u;
+  for (int k = 0; k < 8; ++k) m |= uint(cloudTiers(c + kCloudNb[k])) << uint(2 * k);
+  return m;
+}
+int cloudNbTiers(uint pack, int k) { return int((pack >> uint(2 * k)) & 3u); }
+// Distancia 2D, desde dentro de la celda (q relativo a su centro), al borde de la región de celdas con
+// más de t pisos: paredes de las vecinas laterales sin el piso (esquinas convexas redondeadas con radio
+// rho) y esquinas cóncavas (diagonal sin el piso con sus dos laterales con él). Solo paredes, nunca
+// cajas sueltas, para que una pared recta que cruza varias celdas no tenga muescas en las fronteras.
+float cloudInDist(vec2 q, uint pack, int t, float hs, float rho) {
+  const float big = 1e9;
+  float aL = cloudNbTiers(pack, 3) > t ? big : q.x + hs;
+  float aR = cloudNbTiers(pack, 4) > t ? big : hs - q.x;
+  float aB = cloudNbTiers(pack, 1) > t ? big : q.y + hs;
+  float aT = cloudNbTiers(pack, 6) > t ? big : hs - q.y;
+  vec2 a = vec2(min(aL, aR), min(aB, aT));
+  float d = (a.x < rho && a.y < rho) ? rho - length(rho - a) : min(a.x, a.y);
+  // Esquinas cóncavas: diagonales 0,2,5,7 con sus laterales (3,1), (4,1), (3,6), (4,6)
+  if (cloudNbTiers(pack, 0) <= t && aL >= big && aB >= big) d = min(d, length(q + vec2(hs, hs)));
+  if (cloudNbTiers(pack, 2) <= t && aR >= big && aB >= big) d = min(d, length(q - vec2(hs, -hs)));
+  if (cloudNbTiers(pack, 5) <= t && aL >= big && aT >= big) d = min(d, length(q - vec2(-hs, hs)));
+  if (cloudNbTiers(pack, 7) <= t && aR >= big && aT >= big) d = min(d, length(q - vec2(hs, hs)));
+  return d;
+}
+// Distancia con signo a la nube dentro de la celda ocupada 'c': unión (min) de sus pisos. El piso t es
+// la región de celdas con más de t pisos, extruida desde la base, con cantos redondeados de radio hasta
+// medio grosor, el mismo en todos los pisos. Sin smooth-min: con paredes coplanares de dos pisos las
+// abombaría solo en las celdas del piso alto y dejaría un escalón en la frontera.
+float cloudSdf(vec3 p, ivec2 c, uint pack) {
+  float s = fu.cloudParams.z, base = fu.cloudParams.x;
+  float r = clamp(fu.cloudParams2.x, 0.0, 1.0) * 0.49 * min(s, fu.cloudParams.y);
+  vec2 q = p.xz - (vec2(c) + 0.5) * s;
+  int own = int((pack >> 16u) & 3u);
+  float d = 1e30;
+  for (int t = 0; t < own; ++t) {
+    float halfH = 0.5 * (cloudTop(t) - base);
+    vec2 w = vec2(r - min(cloudInDist(q, pack, t, 0.5 * s, r), s), abs(p.y - (base + halfH)) - (halfH - r));
+    d = min(d, min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - r);
+  }
+  return d;
+}
+// Primer impacto con la capa de nubes en [0, tMax]; devuelve t, la celda y su máscara (para la normal)
+bool traceClouds(vec3 ro, vec3 rd, float tMax, out float tc, out ivec2 cellHit, out uint maskHit) {
+  tc = 0.0; cellHit = ivec2(0); maskHit = 0u;
+  float y0 = fu.cloudParams.x, y1 = cloudMaxTop(), s = fu.cloudParams.z;
+  float t0, t1;
+  if (abs(rd.y) < 1e-6) {
+    if (ro.y < y0 || ro.y > y1) return false;
+    t0 = 0.0; t1 = tMax;
+  } else {
+    float ta = (y0 - ro.y) / rd.y, tb = (y1 - ro.y) / rd.y;
+    t0 = max(min(ta, tb), 0.0); t1 = min(max(ta, tb), tMax);
+  }
+  t1 = min(t1, 8000.0);  // más lejos ya se funden con el cielo
+  if (t0 >= t1) return false;
+  vec3 p0 = ro + rd * t0;
+  ivec2 cell = ivec2(floor(p0.xz / s));
+  vec2 dxz = rd.xz;
+  ivec2 stp = ivec2(sign(dxz));
+  vec2 inv = vec2(abs(dxz.x) > 1e-8 ? 1.0 / dxz.x : 1e30, abs(dxz.y) > 1e-8 ? 1.0 / dxz.y : 1e30);
+  vec2 bound = (vec2(cell) + vec2(greaterThan(dxz, vec2(0.0)))) * s;
+  vec2 tNext = vec2(stp.x != 0 ? t0 + (bound.x - p0.x) * inv.x : 1e30, stp.y != 0 ? t0 + (bound.y - p0.z) * inv.y : 1e30);
+  vec2 tDelta = vec2(stp.x != 0 ? s * abs(inv.x) : 1e30, stp.y != 0 ? s * abs(inv.y) : 1e30);
+  float tStart = t0;
+  for (int i = 0; i < 128; ++i) {
+    float tEnd = min(min(tNext.x, tNext.y), t1);
+    int own = cloudTiers(cell);
+    if (own > 0) {
+      uint mask = cloudPack(cell, own);
+      float t = tStart;
+      for (int j = 0; j < 32 && t <= tEnd; ++j) {
+        float d = cloudSdf(ro + rd * t, cell, mask);
+        if (d < 0.004 + 0.0015 * t) { tc = t; cellHit = cell; maskHit = mask; return true; }
+        t += max(d, 0.02);
+      }
+    }
+    if (tEnd >= t1) break;
+    if (tNext.x < tNext.y) { cell.x += stp.x; tStart = tNext.x; tNext.x += tDelta.x; }
+    else                   { cell.y += stp.y; tStart = tNext.y; tNext.y += tDelta.y; }
+  }
+  return false;
+}
+vec3 cloudNormal(vec3 p, ivec2 c, uint mask) {
+  const float e = 0.05;
+  return normalize(vec3(cloudSdf(p + vec3(e, 0, 0), c, mask) - cloudSdf(p - vec3(e, 0, 0), c, mask),
+                        cloudSdf(p + vec3(0, e, 0), c, mask) - cloudSdf(p - vec3(0, e, 0), c, mask),
+                        cloudSdf(p + vec3(0, 0, e), c, mask) - cloudSdf(p - vec3(0, 0, e), c, mask)));
+}
+// Sombra de las nubes en un rayo hacia arriba: se mira la nube en el plano medio de la capa, con un
+// borde suave de un bloque (sombras de nubes redondeadas sobre el terreno)
+float cloudTransmittance(vec3 o, vec3 d, float tmax) {
+  if (d.y <= 1e-4) return 1.0;
+  float tm = (fu.cloudParams.x + 0.5 * fu.cloudParams.y - o.y) / d.y;
+  if (tm <= 0.0 || tm > tmax) return 1.0;
+  vec3 p = o + d * tm;
+  ivec2 c = ivec2(floor(p.xz / fu.cloudParams.z));
+  int own = cloudTiers(c);
+  if (own == 0) return 1.0;
+  float sd = cloudSdf(p, c, cloudPack(c, own));
+  return 1.0 - fu.cloudParams2.y * smoothstep(0.5, -0.5, sd);
+}
+
 // Visibilidad con transmitancia: el cristal tintado y el agua colorean las sombras. El agua absorbe
 // según la distancia recorrida dentro (espesor óptico: cada cara de agua que entra resta su t y cada
 // una que sale la suma, en cualquier orden) y al salir proyecta cáusticas.
@@ -764,6 +905,7 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
       }
     }
   }
+  if (cloudsOn()) T *= cloudTransmittance(o, d, tmax);
   return T * exp(-waterAbsorption() * max(waterLen, 0.0));
 }
 
@@ -1224,6 +1366,27 @@ vec3 proceduralSky(vec3 d, bool withSunDisk) {
   return col;
 }
 
+// Color de una nube: blanca y algo translúcida. Luz del sol "envolvente" (media lambert) más una parte
+// que la atraviesa (así la cara de abajo queda gris-azulada clara y no oscura), más clara arriba que
+// abajo, cielo como luz ambiente y un borde brillante a contraluz del sol. Lejos se funde con el cielo
+// para que el horizonte no parpadee.
+vec3 cloudColor(vec3 p, vec3 n, vec3 rd, float t) {
+  // Algodón estilizado: cima al sol casi blanca, base en sombra azulada bastante más oscura (oclusión
+  // por altura) y un borde brillante en la silueta, más fuerte a contraluz ("silver lining")
+  vec3 sunC = sunInSky() ? fu.sunRadiance.rgb : vec3(0.0);
+  float h = clamp((p.y - fu.cloudParams.x) / max(cloudMaxTop() - fu.cloudParams.x, 1e-3), 0.0, 1.0);
+  float up = 0.5 + 0.5 * n.y;
+  float wrap = 0.5 + 0.5 * dot(n, fu.sunDir.xyz);
+  float occ = 0.3 + 0.7 * smoothstep(0.0, 0.85, h);  // abajo y entre pisos llega menos luz
+  float sunT = (0.03 + 1.1 * wrap * wrap + 0.9 * up * up) * occ;  // cima > laterales > base
+  vec3 amb = mix(fu.skyHorizon.rgb, fu.skyZenith.rgb, up) * mix(0.2, 1.0, up * up) * occ;
+  vec3 col = 0.95 * (sunC * INV_PI * sunT + amb);
+  float rim = pow(1.0 - clamp(dot(n, -rd), 0.0, 1.0), 3.0);
+  float fwd = pow(max(dot(rd, fu.sunDir.xyz), 0.0), 6.0);
+  col += (sunC * INV_PI * (1.2 + 4.0 * fwd) + amb) * rim * up;
+  return mix(col, proceduralSky(rd, false), 1.0 - exp(-t / 3000.0));
+}
+
 vec3 sunDisk(vec3 d) {
   return (dot(d, fu.sunDir.xyz) >= fu.sunDir.w && sunUp()) ? fu.sunRadiance.rgb / max(fu.sunRadiance.w, 1e-7) : vec3(0.0);
 }
@@ -1431,6 +1594,16 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       SharcUpdateMiss(sp, sstate, Lm);
       break;
 #endif
+      if (cloudsOn() && specular) {
+        // Cámara y reflejos especulares (el agua) ven las nubes delante del cielo
+        float tc; ivec2 cc; uint cm;
+        if (traceClouds(ro, rd, 1e30, tc, cc, cm)) {
+          vec3 pc = ro + rd * tc;
+          L += beta * cloudColor(pc, cloudNormal(pc, cc, cm), rd, tc);
+          writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
+          break;
+        }
+      }
       if (envOn() && primary && (fu.flags & FLAG_ENV_VISIBLE) == 0u) {
         // El HDRI solo ilumina: la cámara (y sus reflejos especulares) ven el cielo procedural
         L += beta * proceduralSky(rd, true);

@@ -83,6 +83,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   fu.fog = glm::vec4(s.fogColor, s.fogDensity);
   fu.fogParams = glm::vec4(s.fogAnisotropy, s.fogFalloff, s.fogBaseY, s.fogSunScale);
   fu.fogParams2 = glm::vec4(s.fogHaze, s.fogPatchiness, 0.0f, 0.0f);
+  fu.cloudParams = glm::vec4(s.cloudHeight, s.cloudThickness, s.cloudCellSize, s.cloudCoverage);
+  fu.cloudParams2 = glm::vec4(s.cloudRoundness, s.cloudShadows, 0.0f, 0.0f);
   fu.params = glm::vec4(s.focusDistance, s.emissiveScale, s.skyIntensity, 0.0f);
   fu.jitter = in.jitter;
   fu.samplesPerFrame = uint32_t(std::max(1, in.samplesPerFrame));
@@ -93,7 +95,7 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
              (hdri ? FLAG_ENV_HDRI : 0u) | (hdri && s.hdriVisible ? FLAG_ENV_VISIBLE : 0u) |
              (hdri && s.hdriKeepSun ? FLAG_ENV_SUN : 0u) | (s.sharc ? FLAG_SHARC : 0u) |
              (s.restir ? FLAG_RESTIR : 0u) | (s.ocean ? FLAG_OCEAN : 0u) |
-             (s.pixelLighting ? FLAG_PIXEL_LIGHT : 0u);
+             (s.pixelLighting ? FLAG_PIXEL_LIGHT : 0u) | (s.clouds && s.skyEnabled ? FLAG_CLOUDS : 0u);
   // Agua: el color es la transmitancia tras 'waterClarity' bloques -> absorción = -ln(color) / distancia
   {
     glm::vec3 c = glm::clamp(s.waterColor, glm::vec3(0.01f), glm::vec3(0.999f));

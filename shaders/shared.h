@@ -43,6 +43,7 @@ using uint  = uint32_t;
 #define FLAG_RESTIR_HISTORY 2048u // hay reservorios del frame anterior válidos (reuso temporal)
 #define FLAG_OCEAN        4096u // plano de agua infinito a la altura waterWaves.z
 #define FLAG_PIXEL_LIGHT  8192u // luz y sombras por texel de 1/16 (pixel art)
+#define FLAG_CLOUDS       16384u // nubes estilizadas (capa de celdas con aristas redondeadas)
 
 #define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 
@@ -127,6 +128,8 @@ struct FrameUniforms {
   vec4  styleParams;  // x = bordes iluminados (brillo extra), y = desplazamiento de los vecinos (px de render), zw = libres
   vec4  fogParams;    // x = anisotropía (HG g), y = caída con la altura (bloques, 0 = homogénea), z = Y base, w = intensidad de los rayos
   vec4  fogParams2;   // x = neblina (0-1: cuánto tapa la niebla y cuánta luz del cielo recibe), y = irregularidad (0-1), zw = libres
+  vec4  cloudParams;  // x = Y de la base, y = grosor (bloques), z = tamaño de celda (bloques), w = cobertura (0-1)
+  vec4  cloudParams2; // x = redondez (0-1), y = fuerza de su sombra (0-1), zw = libres
 };
 
 struct PostParams {   // push constants del pase de post

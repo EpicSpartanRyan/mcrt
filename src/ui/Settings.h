@@ -43,6 +43,15 @@ struct RenderSettings {
   float     fogPatchiness = 0.8f;  // irregularidad: bancos y jirones de niebla en vez de una capa uniforme (0-1)
   float     fogHaze = 0.05f;       // neblina: cuánto tapa la niebla el paisaje y cuánta luz del cielo recibe (0 = solo rayos)
 
+  // --- Nubes estilizadas (celdas como las de Minecraft con aristas redondeadas, estilo Rethinking Voxels) ---
+  bool      clouds = true;
+  float     cloudHeight = 192.0f;    // Y de la base (fitCloudsToScene la ajusta a la escena)
+  float     cloudThickness = 6.0f;   // grosor en bloques
+  float     cloudCellSize = 12.0f;   // lado de cada celda en bloques (Minecraft: 12)
+  float     cloudCoverage = 0.4f;    // fracción del cielo con nubes (0-1)
+  float     cloudRoundness = 1.0f;   // 0 = cajas de aristas vivas, 1 = muy redondeadas
+  float     cloudShadows = 0.6f;     // fuerza de su sombra sobre el terreno (0-1)
+
   // --- Integrador ---
   int   maxBounces = 8;            // 1-8
   int   samplesPerFrame = 10;
@@ -138,6 +147,9 @@ bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::stri
 bool fitOceanToScene(RenderSettings& s, float minY, float maxY);
 // Igual para la altura base de la niebla; true si la cambió
 bool fitFogToScene(RenderSettings& s, float minY, float maxY);
+// Nubes: si su base corta la escena (< alto + 8) o queda más de 120 bloques por encima, la pone 50 sobre
+// lo más alto; true si la cambió (en un mundo con montañas hasta Y ~100 quedan en 192, como en Minecraft)
+bool fitCloudsToScene(RenderSettings& s, float minY, float maxY);
 void clampSettings(RenderSettings& s);  // límites seguros para valores que no vienen de la UI
 
 // Sol a partir de la hora: dirección (hacia el sol) e irradiancia/colores de cielo resultantes.

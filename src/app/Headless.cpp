@@ -232,6 +232,8 @@ int runHeadless(const HeadlessOptions& o) {
     cam.frame(scene.boundsMin, scene.boundsMax);
     std::printf("[headless] límites de la escena: (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", scene.boundsMin.x,
                 scene.boundsMin.y, scene.boundsMin.z, scene.boundsMax.x, scene.boundsMax.y, scene.boundsMax.z);
+    if (fitCloudsToScene(settings, scene.boundsMin.y, scene.boundsMax.y))
+      std::printf("[headless] nubes: base subida a Y %.1f (por encima de la escena)\n", settings.cloudHeight);
     if (fitFogToScene(settings, scene.boundsMin.y, scene.boundsMax.y))
       std::printf("[headless] niebla: altura base ajustada a Y %.1f\n", settings.fogBaseY);
     if (fitOceanToScene(settings, scene.boundsMin.y, scene.boundsMax.y))
