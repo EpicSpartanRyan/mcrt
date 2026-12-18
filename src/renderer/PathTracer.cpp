@@ -273,8 +273,7 @@ bool PathTracer::setScene(const SceneData& s, std::string& error) {
   const uint64_t need = uint64_t(s.vertices.size()) * sizeof(gpu::Vertex) + uint64_t(s.indices.size()) * 4 +
                         uint64_t(s.triMaterial.size()) * 4 + texBytes +
                         SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
-  uint64_t avail = ctx_->freeDeviceMemory();
-  if (const char* e = std::getenv("MCRT_VRAM_LIMIT_MB")) avail = uint64_t(std::atoll(e)) << 20;  // pruebas
+  const uint64_t avail = ctx_->freeDeviceMemory();
   auto gb = [](uint64_t b) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.1f GB", double(b) / 1e9); return std::string(buf); };
   std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s\n", s.triangleCount(), gb(need).c_str(),
               avail ? (", " + gb(avail) + " libres").c_str() : "");
@@ -327,58 +326,104 @@ bool PathTracer::setScene(const SceneData& s, std::string& error) {
 }
 
 // ---------------------------------------------------------------------------
-void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os) {
+namespace {
+// Imágenes de un RenderTarget: una sola lista para crearlas, destruirlas y estimar su tamaño.
+struct TargetImage {
+  Image RenderTarget::*member;
+  VkFormat format;
+  uint32_t bytesPerPixel;
+  bool     outputSized;   // tamaño de salida (si no, tamaño de render)
+  bool     readBack;      // se copia a CPU (PNG)
+};
+constexpr TargetImage kTargetImages[] = {
+    {&RenderTarget::accum, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false},
+    {&RenderTarget::color, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
+    {&RenderTarget::albedo, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
+    {&RenderTarget::normal, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
+    {&RenderTarget::depth, VK_FORMAT_R32_SFLOAT, 4, false, false},
+    {&RenderTarget::motion, VK_FORMAT_R16G16_SFLOAT, 4, false, false},
+    {&RenderTarget::specAlbedo, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
+    {&RenderTarget::dlssOut, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, false},
+    {&RenderTarget::optixOut, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false},
+    {&RenderTarget::ldr, VK_FORMAT_R8G8B8A8_UNORM, 4, true, true},  // RGBA8 final
+};
+constexpr VkDeviceSize kRestirBytesPerPixel = 32;  // Reservoir / GSurface en pathtrace.glsl
+
+// Buffers de ReSTIR que existen en cada modo, en el orden en que se reservan
+std::vector<Buffer*> restirBuffers(RenderTarget& t, RestirMemory m) {
+  switch (m) {
+    case RestirMemory::Full: return {&t.resInit, &t.resTemporal, &t.resFinal[0], &t.resFinal[1], &t.gsurf[0], &t.gsurf[1]};
+    case RestirMemory::Reduced: return {&t.resInit, &t.resFinal[0], &t.gsurf[0]};
+    case RestirMemory::Off: return {};
+  }
+  return {};
+}
+}  // namespace
+
+uint32_t restirBufferCount(RestirMemory m) {
+  RenderTarget t;
+  return uint32_t(restirBuffers(t, m).size());
+}
+
+uint64_t PathTracer::estimateTargetBytes(VkExtent2D rs, VkExtent2D os, RestirMemory restir) {
+  const uint64_t renderPx = uint64_t(std::max(1u, rs.width)) * std::max(1u, rs.height);
+  const uint64_t outputPx = uint64_t(os.width) * os.height;
+  uint64_t bytes = sizeof(gpu::FrameUniforms);
+  for (const TargetImage& ti : kTargetImages) bytes += (ti.outputSized ? outputPx : renderPx) * ti.bytesPerPixel;
+  return bytes + renderPx * kRestirBytesPerPixel * restirBufferCount(restir);
+}
+
+void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, RestirMemory restir) {
   destroyTarget(t);
   rs.width = std::max(1u, rs.width);
   rs.height = std::max(1u, rs.height);
   t.renderSize = rs;
   t.outputSize = os;
-  t.accum = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32G32B32A32_SFLOAT, kStorage);
-  t.color = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
-  t.albedo = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
-  t.normal = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
-  t.depth = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32_SFLOAT, kStorage);
-  t.motion = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16_SFLOAT, kStorage);
-  t.specAlbedo = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
-  t.dlssOut = createImage2D(*ctx_, os.width, os.height, VK_FORMAT_R16G16B16A16_SFLOAT, kStorage);
-  t.optixOut = createImage2D(*ctx_, rs.width, rs.height, VK_FORMAT_R32G32B32A32_SFLOAT, kStorage);
-  t.ldr = createImage2D(*ctx_, os.width, os.height, VK_FORMAT_R8G8B8A8_UNORM,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-  t.uniforms = createBuffer(*ctx_, sizeof(gpu::FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, MemoryUsage::CpuToGpu);
-  {
-    // ReSTIR: 32 bytes por píxel y buffer (Reservoir / GSurface en pathtrace.glsl)
-    const VkDeviceSize n = VkDeviceSize(rs.width) * rs.height * 32;
+  t.restirMemory = restir;
+  try {
+    for (const TargetImage& ti : kTargetImages) {
+      const VkExtent2D e = ti.outputSized ? os : rs;
+      const VkImageUsageFlags usage = ti.readBack ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : kStorage;
+      t.*ti.member = createImage2D(*ctx_, e.width, e.height, ti.format, usage);
+    }
+    t.uniforms = createBuffer(*ctx_, sizeof(gpu::FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, MemoryUsage::CpuToGpu);
+    const VkDeviceSize n = VkDeviceSize(rs.width) * rs.height * kRestirBytesPerPixel;
     const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    for (Buffer* b : {&t.resInit, &t.resTemporal, &t.resFinal[0], &t.resFinal[1], &t.gsurf[0], &t.gsurf[1]})
-      *b = createBuffer(*ctx_, n, u, MemoryUsage::GpuOnly);
+    for (Buffer* b : restirBuffers(t, restir)) *b = createBuffer(*ctx_, n, u, MemoryUsage::GpuOnly);
     t.restirParity = 0;
     t.restirHistory = false;
     t.hasPrevCam = false;
-  }
 
-  VkCommandBuffer cmd = ctx_->beginOneTime();
-  for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr}) {
-    transition(cmd, *img, VK_IMAGE_LAYOUT_GENERAL);
-    if (img != &t.ldr) {
-      VkClearColorValue zero{};
-      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      vkCmdClearColorImage(cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    VkCommandBuffer cmd = ctx_->beginOneTime();
+    for (const TargetImage& ti : kTargetImages) {
+      Image& img = t.*ti.member;
+      transition(cmd, img, VK_IMAGE_LAYOUT_GENERAL);
+      if (!ti.readBack) {
+        VkClearColorValue zero{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+      }
     }
-  }
-  ctx_->endOneTime(cmd);
+    ctx_->endOneTime(cmd);
 
-  VkDescriptorSetLayout layouts[5] = {traceLayout_, postLayout_, postLayout_, postLayout_, packLayout_};
-  VkDescriptorSet sets[5];
-  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-  ai.descriptorPool = pool_;
-  ai.descriptorSetCount = 5;
-  ai.pSetLayouts = layouts;
-  VK_CHECK(vkAllocateDescriptorSets(ctx_->device, &ai, sets));
-  t.traceSet = sets[0];
-  t.postSets[0] = sets[1];
-  t.postSets[1] = sets[2];
-  t.postSets[2] = sets[3];
-  t.packSet = sets[4];
+    VkDescriptorSetLayout layouts[5] = {traceLayout_, postLayout_, postLayout_, postLayout_, packLayout_};
+    VkDescriptorSet sets[5];
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool_;
+    ai.descriptorSetCount = 5;
+    ai.pSetLayouts = layouts;
+    VK_CHECK(vkAllocateDescriptorSets(ctx_->device, &ai, sets));
+    t.traceSet = sets[0];
+    t.postSets[0] = sets[1];
+    t.postSets[1] = sets[2];
+    t.postSets[2] = sets[3];
+    t.packSet = sets[4];
+  } catch (...) {
+    // Sin target a medias: lo reservado hasta el fallo se libera aquí
+    destroyTarget(t);
+    t = RenderTarget{};
+    throw;
+  }
 
   // Sets de post: entrada (acumulada / DLSS / OptiX) -> salida LDR
   Image* inputs[3] = {&t.accum, &t.dlssOut, &t.optixOut};
@@ -400,12 +445,10 @@ void PathTracer::destroyTarget(RenderTarget& t) {
   if (!t.valid() || !ctx_) return;
   vkDeviceWaitIdle(ctx_->device);
   VkDescriptorSet sets[5] = {t.traceSet, t.postSets[0], t.postSets[1], t.postSets[2], t.packSet};
-  vkFreeDescriptorSets(ctx_->device, pool_, 5, sets);
-  for (Image* img : {&t.accum, &t.color, &t.albedo, &t.normal, &t.depth, &t.motion, &t.specAlbedo, &t.dlssOut, &t.optixOut, &t.ldr})
-    destroyImage(*ctx_, *img);
+  if (t.traceSet) vkFreeDescriptorSets(ctx_->device, pool_, 5, sets);
+  for (const TargetImage& ti : kTargetImages) destroyImage(*ctx_, t.*ti.member);
   destroyBuffer(*ctx_, t.uniforms);
-  for (Buffer* b : {&t.resInit, &t.resTemporal, &t.resFinal[0], &t.resFinal[1], &t.gsurf[0], &t.gsurf[1]})
-    destroyBuffer(*ctx_, *b);
+  for (Buffer* b : restirBuffers(t, RestirMemory::Full)) destroyBuffer(*ctx_, *b);  // los no reservados están vacíos
   t = RenderTarget{};
 }
 
@@ -462,11 +505,16 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
 
   const bool useSharc = (fu.flags & FLAG_SHARC) && sharcAvailable();
   if (!useSharc) fu.flags &= ~FLAG_SHARC;
-  const bool useRestir = (fu.flags & FLAG_RESTIR) && (fu.flags & FLAG_EMISSIVES) && lightCount_ > 0;
+  const bool useRestir = (fu.flags & FLAG_RESTIR) && (fu.flags & FLAG_EMISSIVES) && lightCount_ > 0 &&
+                         t.restirMemory != RestirMemory::Off;
   if (!useRestir) fu.flags &= ~FLAG_RESTIR;
   if (useRestir && t.restirHistory) fu.flags |= FLAG_RESTIR_HISTORY;
-  const uint32_t cur = t.restirParity, prev = cur ^ 1u;
-  fu.restirAddr0 = pack(addr(t.resInit), addr(t.resTemporal));
+  // Reduced: sin reuso temporal no se lee la historia (resPrev/gPrev), así que cur y prev comparten
+  // buffer, y el pase temporal copia resInit[idx] en sí mismo (mismo hilo, mismo índice).
+  const bool full = t.restirMemory == RestirMemory::Full;
+  if (!full) fu.restirParams.z = 0u;
+  const uint32_t cur = full ? t.restirParity : 0u, prev = full ? cur ^ 1u : 0u;
+  fu.restirAddr0 = pack(addr(t.resInit), addr(full ? t.resTemporal : t.resInit));
   fu.restirAddr1 = pack(addr(t.resFinal[cur]), addr(t.resFinal[prev]));
   fu.restirAddr2 = pack(addr(t.gsurf[cur]), addr(t.gsurf[prev]));
   if (sharcAvailable()) {

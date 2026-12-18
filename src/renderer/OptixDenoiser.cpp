@@ -29,6 +29,7 @@ bool OptixDenoiser::init(VulkanContext& ctx) {
 }
 void OptixDenoiser::destroy() {}
 bool OptixDenoiser::ensureSize(VkExtent2D) { return false; }
+uint64_t OptixDenoiser::bytesFor(VkExtent2D) const { return 0; }
 bool OptixDenoiser::denoise() { return false; }
 void OptixDenoiser::releaseBuffers() {}
 
@@ -217,19 +218,30 @@ bool OptixDenoiser::ensureSize(VkExtent2D size) {
     bd.size = bytes;
     return impl_->cu.cuExternalMemoryGetMappedBuffer(&im.ptr, im.mem, &bd) == CUDA_SUCCESS;
   };
-  if (!makeShared(color_, impl_->color) || !makeShared(albedo_, impl_->albedo) || !makeShared(normal_, impl_->normal) ||
-      !makeShared(output_, impl_->output)) {
-    status_ = "Interop Vulkan->CUDA falló al importar memoria";
-    available_ = false;
+  const std::string sizeText = std::to_string(size.width) + "x" + std::to_string(size.height);
+  try {
+    if (!makeShared(color_, impl_->color) || !makeShared(albedo_, impl_->albedo) ||
+        !makeShared(normal_, impl_->normal) || !makeShared(output_, impl_->output)) {
+      status_ = "Interop Vulkan->CUDA falló al importar memoria";
+      available_ = false;
+      return false;
+    }
+  } catch (const VkError& e) {  // sin memoria: OptiX sigue disponible para tamaños que quepan
+    releaseBuffers();
+    status_ = "Sin memoria de GPU para OptiX a " + sizeText + " (" + e.what() + ")";
     return false;
   }
   OptixDenoiserSizes ds{};
   optixDenoiserComputeMemoryResources(impl_->denoiser, size.width, size.height, &ds);
   impl_->stateSize = ds.stateSizeInBytes;
   impl_->scratchSize = ds.withoutOverlapScratchSizeInBytes;
-  impl_->cu.cuMemAlloc(&impl_->state, impl_->stateSize);
-  impl_->cu.cuMemAlloc(&impl_->scratch, impl_->scratchSize);
-  impl_->cu.cuMemAlloc(&impl_->intensity, sizeof(float));
+  if (impl_->cu.cuMemAlloc(&impl_->state, impl_->stateSize) != CUDA_SUCCESS ||
+      impl_->cu.cuMemAlloc(&impl_->scratch, impl_->scratchSize) != CUDA_SUCCESS ||
+      impl_->cu.cuMemAlloc(&impl_->intensity, sizeof(float)) != CUDA_SUCCESS) {
+    releaseBuffers();
+    status_ = "Sin memoria CUDA para el estado de OptiX a " + sizeText;
+    return false;
+  }
   if (optixDenoiserSetup(impl_->denoiser, impl_->stream, size.width, size.height, impl_->state, impl_->stateSize,
                          impl_->scratch, impl_->scratchSize) != OPTIX_SUCCESS) {
     status_ = "optixDenoiserSetup falló";
@@ -239,6 +251,17 @@ bool OptixDenoiser::ensureSize(VkExtent2D size) {
   size_ = size;
   status_ = "Activo " + std::to_string(size.width) + "x" + std::to_string(size.height);
   return true;
+}
+
+uint64_t OptixDenoiser::bytesFor(VkExtent2D size) const {
+  if (!available_ || !size.width || !size.height) return 0;
+  OptixDenoiserSizes ds{};
+  optixDenoiserComputeMemoryResources(impl_->denoiser, size.width, size.height, &ds);
+  // Cada buffer compartido cuenta dos veces en el uso de VRAM del proceso (VK_EXT_memory_budget):
+  // la reserva de Vulkan y su importación en CUDA. Medido en RTX 3060 (driver 621.188): 126 MiB
+  // por buffer a 3840x2160, +253 MiB de uso tras importarlo y mapearlo.
+  const uint64_t shared = 4ull * size.width * size.height * 16;
+  return 2 * shared + ds.stateSizeInBytes + ds.withoutOverlapScratchSizeInBytes;
 }
 
 bool OptixDenoiser::denoise() {

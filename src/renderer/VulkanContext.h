@@ -81,8 +81,11 @@ public:
   bool                             dlssExtensionsEnabled = false;
   bool                             sharcFeatures = false;   // int64 atomics + float16 (SHaRC)
   bool                             memoryBudget = false;    // VK_EXT_memory_budget
-  // VRAM libre estimada (presupuesto - uso en los heaps DEVICE_LOCAL); 0 si no se sabe
+  // VRAM libre estimada (presupuesto - uso en los heaps DEVICE_LOCAL); 0 si no se sabe.
+  // MCRT_VRAM_LIMIT_MB la sustituye (pruebas).
   uint64_t                         freeDeviceMemory() const;
+  // VRAM usada por este proceso (heapUsage de VK_EXT_memory_budget); 0 si no se sabe
+  uint64_t                         deviceMemoryUsage() const;
   uint64_t                         deviceMemoryTotal() const;
   std::vector<std::string>         enabledDeviceExtensions;
 };

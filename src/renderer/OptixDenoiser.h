@@ -18,7 +18,13 @@ public:
   bool available() const { return available_; }
   const std::string& status() const { return status_; }
 
-  bool ensureSize(VkExtent2D size);   // buffers exportables + importación CUDA + setup del denoiser
+  // Buffers exportables + importación CUDA + setup del denoiser. Si no hay memoria (dentro de un
+  // VkThrowScope o en cuMemAlloc) libera lo reservado, deja el motivo en status() y devuelve false.
+  bool ensureSize(VkExtent2D size);
+  // VRAM que ocupa el denoiser a ese tamaño (4 buffers compartidos, que cuentan doble, + estado +
+  // scratch); 0 sin OptiX
+  uint64_t bytesFor(VkExtent2D size) const;
+  VkExtent2D size() const { return size_; }
   bool denoise();                     // síncrono: la cola Vulkan debe estar ociosa
   float lastMs() const { return lastMs_; }
 

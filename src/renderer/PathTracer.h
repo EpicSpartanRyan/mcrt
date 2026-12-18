@@ -12,6 +12,14 @@ namespace mcrt {
 
 enum class PostSource : int { Accumulated = 0, Dlss = 1, Optix = 2 };
 
+// Memoria de ReSTIR DI de un RenderTarget (reservorios y superficie primaria: 32 B/píxel cada buffer).
+enum class RestirMemory : int {
+  Full = 0,     // 6 buffers: reuso temporal + espacial (viewport)
+  Reduced = 1,  // 3 buffers: sin reuso temporal (exportación: la acumulación ya promedia muchas muestras)
+  Off = 2,      // sin buffers: ReSTIR desactivado en este target
+};
+uint32_t restirBufferCount(RestirMemory m);
+
 // Conjunto de imágenes de un "lienzo" de render. El viewport tiene uno y cada exportación PNG otro.
 struct RenderTarget {
   VkExtent2D renderSize{};   // resolución interna del path tracer
@@ -21,7 +29,9 @@ struct RenderTarget {
   Image optixOut;    // tamaño de render (OptiX denoiser)
   Image ldr;         // RGBA8 final, tamaño de salida
   Buffer uniforms;   // FrameUniforms (host visible)
-  // ReSTIR DI: reservorios (inicial, temporal, final x2) y superficie primaria (x2), ping-pong por frame
+  // ReSTIR DI: reservorios (inicial, temporal, final x2) y superficie primaria (x2), ping-pong por frame.
+  // Reduced solo reserva resInit, resFinal[0] y gsurf[0] (recordTrace reparte los papeles); Off, ninguno.
+  RestirMemory restirMemory = RestirMemory::Full;
   Buffer resInit, resTemporal, resFinal[2], gsurf[2];
   uint32_t  restirParity = 0;
   bool      restirHistory = false;
@@ -55,8 +65,13 @@ public:
   void resetSharc() { sharcNeedsClear_ = true; }
   const SceneData& sceneInfo() const { return sceneCopyLite_; }
 
-  void createTarget(RenderTarget& t, VkExtent2D renderSize, VkExtent2D outputSize);
+  // Dentro de un VkThrowScope lanza VkError si no cabe; lo ya reservado se libera antes de lanzar.
+  void createTarget(RenderTarget& t, VkExtent2D renderSize, VkExtent2D outputSize,
+                    RestirMemory restir = RestirMemory::Full);
   void destroyTarget(RenderTarget& t);
+  // VRAM que reserva createTarget (bytes sin alineación del driver)
+  static uint64_t estimateTargetBytes(VkExtent2D renderSize, VkExtent2D outputSize, RestirMemory restir);
+  bool hasEmissiveLights() const { return lightCount_ > 0; }
 
   // Graba el pase de path tracing. 'fu' ya trae cámara/sol; se completan los campos de escena.
   void recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu);
