@@ -226,8 +226,8 @@ GreedyStats greedyMerge(std::vector<MeshTri>& tris, std::vector<gpu::Vertex>& ve
         v.uv = uint32_t(lu + 32768) | (uint32_t(lv + 32768) << 16);
         verts.push_back(v);
       }
-      MeshTri ta{base, base + 1, base + 2, key.material, rect + 1};
-      MeshTri tb{base, base + 2, base + 3, key.material, rect + 1};
+      MeshTri ta{base, base + 1, base + 2, key.material, rect + 1, 0, 0};
+      MeshTri tb{base, base + 2, base + 3, key.material, rect + 1, 0, 0};
       glm::vec3 nrm = glm::cross(verts[base + 1].pos - verts[base].pos, verts[base + 2].pos - verts[base].pos);
       if ((nrm[key.axis] > 0.0f ? 1 : 0) != key.sign) {
         std::swap(ta.b, ta.c);
@@ -243,10 +243,10 @@ GreedyStats greedyMerge(std::vector<MeshTri>& tris, std::vector<gpu::Vertex>& ve
   return st;
 }
 
-size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts) {
+size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts, bool onlyLeaves) {
   // Clave: eje, plano y celda (enteros) de una cara 1x1 alineada a la rejilla -> primer triángulo de
   // cada cara con normal positiva / negativa
-  struct Faces { int64_t pos = -1, neg = -1; };
+  struct Faces { int64_t pos = -1, neg = -1; bool mixed = false; };
   std::unordered_map<uint64_t, Faces> faces;
   auto key = [](int axis, int64_t plane, int64_t u, int64_t v) {
     // 20 bits por coordenada (+-524288 bloques) y 2 de eje: sobra para cualquier escena que quepa en VRAM
@@ -257,7 +257,7 @@ size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vert
   for (size_t i = 0; i + 1 < tris.size(); ++i) {
     const MeshTri& t0 = tris[i];
     const MeshTri& t1 = tris[i + 1];
-    if (!t0.leaves || !t1.leaves || t0.tile || t1.tile) continue;
+    if ((onlyLeaves && (!t0.leaves || !t1.leaves)) || t0.tile || t1.tile) continue;
     uint32_t ids[4];
     int n = 0;
     for (uint32_t v : {t0.a, t0.b, t0.c, t1.a, t1.b, t1.c}) {
@@ -287,14 +287,17 @@ size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vert
     };
     const bool positive = sign(t0);
     if (sign(t1) != positive) continue;
+    if (t1.block != t0.block) continue;
     Faces& f = faces[key(axis, std::llround(mn[axis]), std::llround(mn[ua]), std::llround(mn[va]))];
-    (positive ? f.pos : f.neg) = int64_t(i);
+    int64_t& slot = positive ? f.pos : f.neg;
+    if (slot >= 0) f.mixed = true;  // dos caras en el mismo sentido y sitio: no tocar
+    slot = int64_t(i);
     ++i;  // el segundo triángulo del quad
   }
   std::vector<char> drop(tris.size(), 0);
   size_t culled = 0;
   for (auto& [k, f] : faces)
-    if (f.pos >= 0 && f.neg >= 0) {
+    if (f.pos >= 0 && f.neg >= 0 && !f.mixed && tris[size_t(f.pos)].block != tris[size_t(f.neg)].block) {
       for (int64_t i : {f.pos, f.neg}) drop[size_t(i)] = drop[size_t(i) + 1] = 1;
       culled += 2;
     }

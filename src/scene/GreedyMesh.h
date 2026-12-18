@@ -17,9 +17,10 @@ namespace mcrt {
 struct MeshTri {
   uint32_t a, b, c;
   uint32_t material;
-  uint32_t tile = 0;   // 0 = UV normales; si no, índice+1 en tileRects (cara fusionada)
-  uint32_t randomRotation = 0;  // el bloque tiene variantes de rotación aleatoria en Minecraft
-  uint32_t leaves = 0;          // cara de un bloque de hojas (ver cullInteriorFaces)
+  uint32_t tile : 16;            // 0 = UV normales; si no, índice+1 en tileRects (cara fusionada, < 0xFFFF)
+  uint32_t randomRotation : 1;   // el bloque tiene variantes de rotación aleatoria en Minecraft
+  uint32_t leaves : 1;           // cara de un bloque de hojas (ver cullInteriorFaces)
+  uint32_t block = 0;            // nodo del GLB (bloque) del que sale: cullInteriorFaces no une un bloque consigo mismo
 };
 
 // Bloques cuyas variantes de modelo en Minecraft son rotaciones/espejos al azar (blockstates)
@@ -35,9 +36,12 @@ GreedyStats greedyMerge(std::vector<MeshTri>& tris, std::vector<gpu::Vertex>& ve
                         const std::vector<gpu::Material>& materials, std::vector<glm::vec4>& tileRects,
                         uint32_t maxSize = 64);
 
-// Quita las caras 1x1 que dos bloques marcados con 'leaves' comparten (la +X de uno y la -X del vecino en
-// el mismo plano...): nunca se ven desde fuera de la copa del árbol. Devuelve cuántas caras quitó.
-size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts);
+// Quita los pares de caras 1x1 coincidentes y opuestas (la +X de un bloque y la -X del vecino en el mismo
+// plano...). onlyLeaves: solo entre bloques marcados con 'leaves' (copas de árbol, con transparencia); si
+// no, todos los triángulos de la lista (opacos: ninguna de las dos se puede ver). Solo entre bloques distintos:
+// un plano de doble cara dentro de un bloque (dos quads opuestos en el mismo sitio) se conserva.
+// Devuelve las caras quitadas.
+size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts, bool onlyLeaves);
 
 // Elimina los vértices que ningún triángulo usa y renumera los índices.
 void compactVertices(std::vector<std::vector<MeshTri>*> lists, std::vector<gpu::Vertex>& verts);

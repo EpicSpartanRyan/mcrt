@@ -262,7 +262,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
             const glm::vec3 &pa = out.vertices[base + a].pos, &pb = out.vertices[base + b].pos, &pc = out.vertices[base + c].pos;
             if (glm::dot(glm::cross(pb - pa, pc - pa), normals[a] + normals[b] + normals[c]) < 0.0f) std::swap(b, c);
           }
-          dst.push_back({base + a, base + b, base + c, mat, 0, randomRot, leaves});
+          dst.push_back({base + a, base + b, base + c, mat, 0, randomRot, leaves, uint32_t(out.blockCount)});
         }
       }
     }
@@ -289,10 +289,19 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
   // Caras entre dos bloques de hojas: no se ven desde fuera de la copa (MCRT_KEEP_LEAF_FACES=1 las deja)
   if (!std::getenv("MCRT_KEEP_LEAF_FACES")) {
     const size_t before = otherTris.size();
-    const size_t faces = cullInteriorFaces(otherTris, out.vertices);
+    const size_t faces = cullInteriorFaces(otherTris, out.vertices, true);
     if (faces)
       std::printf("[escena] hojas: %zu caras interiores quitadas (%zu -> %zu triángulos con transparencia)\n", faces,
                   before, otherTris.size());
+  }
+
+  // Caras opacas pegadas: mcschemora las quita dentro de cada archivo, pero no entre baldosas de un mundo
+  // (cada una se convierte por separado). Dos caras opacas que coinciden no se ven nunca.
+  {
+    const size_t before = opaqueTris.size();
+    const size_t faces = cullInteriorFaces(opaqueTris, out.vertices, false);
+    if (faces)
+      std::printf("[escena] opacos: %zu caras pegadas quitadas (%zu -> %zu triángulos)\n", faces, before, opaqueTris.size());
   }
 
   // Greedy meshing: caras de bloque vecinas con la misma textura -> rectángulos grandes
