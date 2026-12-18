@@ -97,7 +97,7 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
     float d = std::max(s.waterClarity, 0.25f);
     fu.waterMedium = glm::vec4(-glm::log(c) / d, std::max(s.waterTurbidity, 0.0f) / d);
     fu.waterWaves = glm::vec4(s.waveStrength, std::max(s.waveScale, 0.25f), s.oceanY, 1.333f);
-    fu.waterExtra = glm::vec4(s.waterWhitecaps, s.waterShore, s.waterFalls, 0.0f);
+    fu.waterExtra = glm::vec4(s.waterWhitecaps, s.waterShore, s.waterFalls, s.waterPixelArt ? 1.0f : 0.0f);
     fu.waterExtraColor = glm::vec4(s.waterColor, 0.0f);
     fu.waterStyle = glm::vec4(float(s.waterStyle), s.waterFoam, s.waterStyle == 1 ? s.waterSparkles : 0.0f, s.waterCaustics);
   }

@@ -193,6 +193,15 @@ float waterCaustics() { return fu.waterStyle.w; }
 float waterWhitecapAmount() { return fu.waterExtra.x; }
 float waterShoreAmount() { return fu.waterExtra.y; }
 float waterFallAmount() { return fu.waterExtra.z; }
+// Agua pixel art: todo se evalúa en el centro del texel (16 por bloque, como las texturas de bloques)
+bool waterPixel() { return fu.waterExtra.w > 0.5; }
+vec2 texelSnap(vec2 x) { return (floor(x * 16.0) + 0.5) * (1.0 / 16.0); }
+// Ajusta los dos ejes de la cara (el eje de la normal se queda: es la profundidad de la superficie)
+vec3 texelSnap3(vec3 p, vec3 n) {
+  vec3 q = (floor(p * 16.0) + 0.5) * (1.0 / 16.0);
+  vec3 a = abs(n);
+  return vec3(a.x > 0.5 ? p.x : q.x, a.y > 0.5 ? p.y : q.y, a.z > 0.5 ? p.z : q.z);
+}
 // Colores pintados del agua: siempre el mismo tono que el agua, solo más claro u oscuro
 // (k < 0 oscurece hacia k = -1, k > 0 aclara hacia blanco en k = 1)
 vec3 waterTone(float k) {
@@ -485,6 +494,7 @@ bool gVolumeCaustics = false; // la sombra sale de un punto del volumen (no del 
 float causticFactor(vec2 x, float depth) {
   float c = waterCaustics();
   if (c <= 0.0 || !gShadowCaustics) return 1.0;
+  if (waterPixel()) x = texelSnap(x);
   // La red cozy se dibuja en el fondo; dentro del volumen (agua abierta) serían celdas flotando, así
   // que ahí se usan las cáusticas físicas suaves (rayos de luz)
   float f = (waterCozy() && !gVolumeCaustics) ? cozyCaustic(x, depth) : physicalCaustic(x, depth);
@@ -1269,22 +1279,29 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       // espuma blanca (orilla, crestas, pie de cascada) y agua clara (orilla poco profunda, cascada)
       float foam = 0.0, light = 0.0;
       vec3 paint = waterTone(0.3);  // agua clara de la orilla
+      vec3 pw = waterPixel() ? texelSnap3(p, ng) : p;  // pixel art: un valor por texel
       if (ng.y > 0.9) {
-        foam = max(shoreFoam(p), fallBaseFoam(p));
+        foam = max(shoreFoam(pw), fallBaseFoam(pw));
         if (ocean) {
-          vec2 wc = whitecapFoam(p.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
-          foam = max(foam, wc.x * 0.4);   // mar abierto: crestas tenues, el blanco fuerte es de la orilla
-          light = wc.y * 0.5;
-          paint = waterTone(0.35);
+          vec2 wc = whitecapFoam(pw.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
+          if (waterPixel()) {  // pixel art: la cresta tenue es un color plano más claro, no blanco a medias
+            light = max(wc.y * 0.5, wc.x * 0.7);
+            paint = waterTone(wc.x > 0.5 ? 0.6 : 0.35);
+          } else {
+            foam = max(foam, wc.x * 0.4);   // mar abierto: crestas tenues, el blanco fuerte es de la orilla
+            light = wc.y * 0.5;
+            paint = waterTone(0.35);
+          }
         }
         if (foam < 1.0) {
-          float sb = shallowBand(p);
+          float sb = shallowBand(pw);
           if (sb * 0.35 > light) { light = sb * 0.35; paint = waterTone(0.3); }
         }
       } else if (ng.y > -0.9) {
-        vec2 wf = waterfallPattern(p, ng, paint);
+        vec2 wf = waterfallPattern(pw, ng, paint);
         foam = wf.x; light = wf.y;
       }
+      if (waterPixel()) foam = step(0.5, foam);  // pixel art: el texel es espuma o no
       float u = rnd(seed);
       if (u < foam) {
         m.type = MAT_OPAQUE;
@@ -1293,17 +1310,19 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         m.type = MAT_OPAQUE;
         tx = vec4(paint, 1.0);
       } else if (ng.y > 0.9 && specular && !sparkleDone && waterCozy()) {
-        L += beta * waterSparkles(p, ocean);
+        L += beta * waterSparkles(pw, ocean);
         sparkleDone = true;
       }
     }
     if (m.type == MAT_WATER && (waterRefl || ocean)) {
       vec3 nw = ng;
       if (abs(ng.y) > 0.9) {  // cara horizontal: olas
-        vec3 wn = waveNormal(p.xz, footprint);
+        bool px = waterPixel();
+        vec2 xw = px ? texelSnap(p.xz) : p.xz;   // pixel art: una normal por texel (sin ondas menores)
+        vec3 wn = waveNormal(xw, px ? max(footprint, 2.0 / 16.0) : footprint);
         if (ocean) {  // pendiente del oleaje desplazado
           vec2 sg;
-          oceanSwell(p.xz, sg);  // se apaga con la distancia junto con el relieve
+          oceanSwell(xw, sg);  // se apaga con la distancia junto con el relieve
           // Cozy: en mar abierto manda el oleaje grande; las ondas quedan suaves (sin aspecto arrugado)
           // y lejos se apagan casi del todo (vistas de lejos parecen arrugas)
           float rk = waterCozy() ? 0.35 * (1.0 - 0.65 * smoothstep(20.0, 90.0, distance(p, fu.camPos.xyz))) : 1.0;

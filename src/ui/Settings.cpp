@@ -50,7 +50,7 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, waterColor); h = mix(h, waterClarity); h = mix(h, waterTurbidity); h = mix(h, waveStrength);
   h = mix(h, waveScale); h = mix(h, ocean); h = mix(h, oceanY); h = mix(h, waterStyle); h = mix(h, waterFoam);
   h = mix(h, waterSparkles); h = mix(h, waterCaustics); h = mix(h, waterWhitecaps); h = mix(h, waterShore);
-  h = mix(h, waterFalls);
+  h = mix(h, waterFalls); h = mix(h, waterPixelArt);
   return h;
 }
 
@@ -70,7 +70,8 @@ static json settingsToJson(const RenderSettings& s) {
   j["water"] = {{"color", vec(s.waterColor)}, {"clarity", s.waterClarity}, {"turbidity", s.waterTurbidity},
                 {"waveStrength", s.waveStrength}, {"waveScale", s.waveScale}, {"ocean", s.ocean}, {"oceanY", s.oceanY},
                 {"style", s.waterStyle}, {"foam", s.waterFoam}, {"sparkles", s.waterSparkles}, {"caustics", s.waterCaustics},
-                {"whitecaps", s.waterWhitecaps}, {"shore", s.waterShore}, {"falls", s.waterFalls}};
+                {"whitecaps", s.waterWhitecaps}, {"shore", s.waterShore}, {"falls", s.waterFalls},
+                {"pixelArt", s.waterPixelArt}};
   j["advanced"] = {{"sharc", s.sharc}, {"sharcSceneScale", s.sharcSceneScale}, {"sharcAccumFrames", s.sharcAccumFrames},
                    {"restir", s.restir}, {"restirCandidates", s.restirCandidates}, {"restirSpatial", s.restirSpatial},
                    {"restirTemporal", s.restirTemporal}};
@@ -121,6 +122,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "oceanY", s.oceanY); get(o, "style", s.waterStyle); get(o, "foam", s.waterFoam);
       get(o, "sparkles", s.waterSparkles); get(o, "caustics", s.waterCaustics);
       get(o, "whitecaps", s.waterWhitecaps); get(o, "shore", s.waterShore); get(o, "falls", s.waterFalls);
+      get(o, "pixelArt", s.waterPixelArt);
     }
     if (j.contains("advanced")) {
       auto& o = j["advanced"];

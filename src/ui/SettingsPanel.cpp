@@ -179,6 +179,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       help("Realista: cáusticas físicas de las olas y destellos del sol reales.\n"
            "Cozy / anime: agua turquesa, red de cáusticas blancas, destellos en estrella y espuma en la\n"
            "orilla. Cambiar de estilo pone sus valores por defecto en los ajustes de abajo.");
+      ImGui::Checkbox("Agua pixel art", &s.waterPixelArt);
+      help("Toda el agua (olas, reflejos, espuma, cascadas y cáusticas del fondo) en píxeles del mismo\n"
+           "tamaño que los de las texturas de los bloques (16 por bloque), con tramado en vez de degradados.");
     }
     ImGui::ColorEdit3("Color del agua", &s.waterColor.x, ImGuiColorEditFlags_Float);
     help("Color que toma la luz al atravesar el agua (a la distancia de 'Claridad').");

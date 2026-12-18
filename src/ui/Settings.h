@@ -59,6 +59,7 @@ struct RenderSettings {
   float     waterWhitecaps = 0.4f;  // espuma en las crestas de las olas (océano)
   float     waterShore = 0.6f;      // franja clara donde el agua es poco profunda
   float     waterFalls = 0.7f;      // vetas y espuma en cascadas y agua inclinada
+  bool      waterPixelArt = false;  // agua en píxeles de 1/16 de bloque (como las texturas)
   bool      ocean = true;           // plano de agua infinito (fitOceanToScene lo pone a la altura de la escena)
   float     oceanY = 62.9f;         // altura de su superficie (Y de la escena)
 

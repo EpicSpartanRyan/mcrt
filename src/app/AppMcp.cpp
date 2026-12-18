@@ -88,6 +88,7 @@ json settingsSchema() {
                          {"whitecaps", num("Espuma en las crestas de las olas (0-1)", 0, 1)},
                          {"shore", num("Franja clara donde el agua es poco profunda (0-1)", 0, 1)},
                          {"falls", num("Vetas y espuma en cascadas (0-1)", 0, 1)},
+                         {"pixelArt", boolean("Agua pixel art: píxeles de 1/16 de bloque, como las texturas")},
                          {"ocean", boolean("Plano de océano infinito")},
                          {"oceanY", num("Altura Y de la superficie del océano", -4096, 4096)}})},
         {"advanced", group("Iluminación avanzada",
