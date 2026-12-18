@@ -6,8 +6,10 @@ directories included — code and schema files (.ts/.js/.json) arrive
 already staged as .txt by the build script. Each file is chunked
 deterministically (see chunk_text), embedded, and upserted with
 payload {source, file, chunk_index, text}. Point IDs are deterministic
-UUIDv5s of (collection, source, file, chunk_index), so re-ingesting a
-source replaces its chunks instead of duplicating them.
+UUIDv5s of (collection, source, file, chunk_index). Re-ingesting a source
+first deletes all of that source's points, then upserts: same-ID upserts
+alone would leave behind the chunks of files that were removed or got
+shorter.
 
 Embeddings come from rag_embed: Ollama (default, production) or local
 ONNX MiniLM (RAG_EMBEDDER=onnx / --embedder onnx, testing only).
@@ -32,6 +34,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
+    FieldCondition,
+    Filter,
+    FilterSelector,
+    MatchValue,
     PointStruct,
     ScalarQuantization,
     ScalarQuantizationConfig,
@@ -186,6 +192,19 @@ def main() -> int:
                 vectors_config=VectorParams(size=dims, distance=Distance.COSINE),
                 quantization_config=QUANTIZATION_CONFIG,
             )
+    source_filter = Filter(
+        must=[FieldCondition(key="source", match=MatchValue(value=args.source_slug))]
+    )
+    stale = client.count(
+        collection_name=args.collection, count_filter=source_filter, exact=True
+    ).count
+    if stale:
+        client.delete(
+            collection_name=args.collection,
+            points_selector=FilterSelector(filter=source_filter),
+            wait=True,
+        )
+        print(f"[{args.source_slug}] removed {stale} previous points", flush=True)
     points = [
         PointStruct(
             id=str(
@@ -210,6 +229,7 @@ def main() -> int:
         "file_count": len(files),
         "chunk_count": len(all_chunks),
         "vector_count": len(points),
+        "previous_points_removed": stale,
         "skipped_files": skipped_files,
         "model": model_name,
         "dims": dims,

@@ -14,7 +14,11 @@ Reuses .rag/rag_embed.py (same embedder as query-rag.py) and the same
 collection, so results match the CLI query exactly. The server is
 long-lived (Cline keeps it running); the embedder and Qdrant client
 are created lazily on the first tool call, so `tools/list` works even
-when Qdrant or Ollama are down — the error surfaces on the query.
+when Qdrant or Ollama are down. Each query_docs call first checks that
+Qdrant answers and, if it does not (e.g. after a reboot), starts it with
+.rag/rag_qdrant.py, the same code as the "RAG: Start Qdrant" task, and
+says so in the reply. Ollama is not started: its error surfaces on the
+query.
 
 Search is hybrid (.rag/rag_search.py): a dense-vector prefetch plus a
 BM25 `text` prefetch on the chunk `text` payload, fused with RRF —
@@ -45,6 +49,7 @@ except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer
 
 from rag_embed import get_embedder
+from rag_qdrant import ensure_qdrant
 from rag_search import BM25IndexMissing, search_dense, search_hybrid
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
@@ -101,6 +106,11 @@ def _resolve_ollama_url() -> str:
     )
 
 
+def _log(msg: str) -> None:
+    # stdout is the MCP stdio channel: logs go to stderr only.
+    print(f"[docs-rag] {msg}", file=sys.stderr, flush=True)
+
+
 def _backends():
     """Lazily build (embedder, client); created once per server lifetime."""
     global _embedder, _client
@@ -121,7 +131,12 @@ def _query_docs_impl(query: str, top: int) -> str:
         return "ERROR: empty query — ask about something in the mcrt stack docs."
     top = max(1, min(int(top), 10))
     mode_note = None
+    started_note = None
     try:
+        started_pid = ensure_qdrant(_log, install=False)
+        if started_pid is not None:
+            started_note = (f"Note: Qdrant was not running; docs-rag started it "
+                            f"(pid {started_pid}).")
         embedder, client = _backends()
         try:
             hits = search_hybrid(client, embedder, COLLECTION, query, top)
@@ -133,6 +148,7 @@ def _query_docs_impl(query: str, top: int) -> str:
         return f"ERROR: docs RAG query failed: {e}"
     if not hits:
         return (
+            (started_note + "\n" if started_note else "") +
             f"No hits in the docs RAG (collection {COLLECTION}) for "
             f"{query!r}. The collection may not be built yet — run "
             "the \"RAG: Build\" VS Code task (.rag/build-rag.ps1) — or the question may be outside the "
@@ -152,6 +168,8 @@ def _query_docs_impl(query: str, top: int) -> str:
     )
     if mode_note:
         lines.append(mode_note)
+    if started_note:
+        lines.append(started_note)
     return "\n".join(lines)
 
 
@@ -161,21 +179,24 @@ def _query_docs_impl(query: str, top: int) -> str:
 def query_docs(query: str, top: int = 3) -> str:
     """Search the mcrt stack documentation RAG for an answer.
 
-    The RAG holds the official documentation for this store's stack,
-    embedded and stored in Qdrant: Next.js 16 (App Router, route
-    handlers, proxy/i18n routing), React 19, TypeScript, Tailwind CSS
-    v4, Prisma 6, Auth.js / NextAuth v5 beta, PayPal checkout/orders,
-    Zod v3, Vitest, Testcontainers for Node.js, Qdrant, Motion,
-    Lucide, Resend and Cloudflare R2. Official documentation ONLY. It
-    does NOT contain this repository's own code, files, products, or
+    The RAG holds the official documentation for mcrt's stack, pinned
+    to the versions mcrt uses, embedded and stored in Qdrant: Vulkan
+    1.3 (spec incl. ray query, acceleration structures, sync), NVIDIA
+    DLSS SDK, NVIDIA OptiX 9.1 (SDK headers and programming guide,
+    incl. the AI denoiser), NVIDIA SHaRC, Dear ImGui 1.91.9, GLFW 3.4,
+    GLM 1.0.1, tinygltf 2.9.6 and the glTF 2.0 spec, glslang, CMake
+    (incl. FetchContent), cpp-httplib, stb_image, nlohmann json,
+    miniz, mcschemora, the Sponge schematic spec, the Minecraft
+    Anvil region/chunk format and Qdrant. Official documentation
+    ONLY. It does NOT contain this repository's own code, files, or
     identifiers: NEVER use this tool to look up anything specific to
     this project (its files, functions, or names); for the project's
     own code, read the repo files directly.
-    Use this tool when the user asks how something works in Next.js,
-    React, Prisma, Auth.js, PayPal, Tailwind, Zod, Vitest,
-    Testcontainers, Motion, Resend or R2, or before writing code with
-    them — for those questions, use it instead of guessing from memory
-    or grepping the repo. Returns the most relevant documentation
+    Use this tool when the user asks how something in that stack
+    works, or before writing code with it — for those questions, use
+    it instead of guessing from memory or grepping the repo. If Qdrant
+    is not running it is started first, which adds a few seconds to
+    that call. Returns the most relevant documentation
     chunks, each with a relevance score and its source file. If it
     returns no hits, say so instead of guessing.
     The source documents live in this repo under .rag/docs/sources/<slug>/;
@@ -185,8 +206,9 @@ def query_docs(query: str, top: int = 3) -> str:
     once toward the API concept; if still nothing useful, stop querying
     and read the repo code.
     Search is hybrid: dense vectors plus BM25 on the chunk text, fused
-    with RRF — exact class and API names (e.g. generateStaticParams,
-    prisma.product.findMany) now match, not just near neighbours.
+    with RRF — exact API names (e.g. vkCmdTraceRaysKHR,
+    optixDenoiserInvoke, ImGui::SliderFloat) match, not just near
+    neighbours.
     """
     return _query_docs_impl(query, top)
 
@@ -201,8 +223,7 @@ def get_doc(source: str, file: str, offset: int = 0) -> str:
     project's own code, so never use this tool to look up
     project-specific files, functions, or names. `source` and `file`
     are the exact values from a `query_docs` hit (e.g. source
-    "nextjs-docs", file
-    "nextjs-llms.txt"). The file is read
+    "optix-docs", file "optix9-guide.txt"). The file is read
     from .rag/docs/sources/<slug>/ in this repo. Returns up to ~12000
     characters starting at `offset` (default 0, the start of the
     document); the reply states the character range returned and the
