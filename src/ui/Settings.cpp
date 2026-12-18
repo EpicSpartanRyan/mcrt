@@ -187,6 +187,12 @@ void applyWaterStyle(RenderSettings& s, int style) {
   }
 }
 
+bool fitOceanToScene(RenderSettings& s, float minY, float maxY) {
+  if (!s.ocean || (s.oceanY >= minY && s.oceanY <= maxY)) return false;
+  s.oceanY = (62.9f >= minY && 62.9f <= maxY) ? 62.9f : minY + 1.9f;
+  return true;
+}
+
 void clampSettings(RenderSettings& s) {
   auto c3 = [](glm::vec3& v, float hi) { v = glm::clamp(v, glm::vec3(0.0f), glm::vec3(hi)); };
   s.timeOfDay = std::clamp(s.timeOfDay, 0.0f, 24.0f);

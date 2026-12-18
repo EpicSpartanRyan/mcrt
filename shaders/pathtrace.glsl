@@ -757,7 +757,9 @@ vec2 whitecapFoam(vec2 x) {
   float rad = 0.12 + 0.22 * fract(bb.z * 7.3);
   core *= 1.0 - (1.0 - smoothstep(rad - 0.02, rad + 0.02, bb.y)) * step(0.6, bb.z) * step(0.25, width);
   // Estela de encaje detrás de la cresta, cada vez más fina hasta desaparecer
-  float trail = (2.6 + 3.2 * hs.y) * prof;
+  // Nunca más allá de la mitad del espacio entre crestas: ahí empieza la franja de la siguiente
+  // (la fase da la vuelta) y las líneas se cortarían en seco
+  float trail = min((2.6 + 3.2 * hs.y) * prof, 0.5 * spacing - width - 0.6 * prof * prof - 0.6);
   float tt = clamp((-d - width) / max(trail, 1e-3), 0.0, 1.0);
   float inTrail = step(width, -d) * step(-d, width + trail) * present;
   // Estela: líneas finas paralelas a la cresta, cada vez más finas y entrecortadas hacia atrás
@@ -769,8 +771,8 @@ vec2 whitecapFoam(vec2 x) {
     float li = floor(lc);
     float lf = abs(fract(lc) - 0.5) * gap;                    // distancia a la línea más cercana
     float brk = smoothstep(0.28, 0.5, foamNoise(vec2(along * 5.0, li * 3.1 + fb * 11.0), 61.0));
-    float lw = mix(0.08, 0.012, tt) * prof * brk;
-    lace = (1.0 - smoothstep(lw - 0.008, lw + 0.008, lf)) * step(0.5, lc) * inTrail;
+    float lw = mix(0.08, 0.012, tt) * prof * brk * (1.0 - smoothstep(0.55, 1.0, tt));  // se afinan hasta 0
+    lace = (1.0 - smoothstep(lw - 0.008, lw + 0.008, lf)) * step(0.5, lc) * inTrail * step(0.004, lw);
     laceGlow = (1.0 - tt) * inTrail;
   }
   float foam = max(core, lace);

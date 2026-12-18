@@ -54,12 +54,12 @@ struct RenderSettings {
   float     waveStrength = 0.35f;   // pendiente de las olas (0 = espejo)
   float     waveScale = 4.0f;       // longitud de la ola dominante en bloques
   float     waterFoam = 0.6f;       // espuma en las orillas (0 = sin espuma)
-  float     waterSparkles = 0.5f;   // destellos en estrella (solo estilo cozy)
+  float     waterSparkles = 0.0f;   // destellos en estrella (solo estilo cozy)
   float     waterCaustics = 1.0f;   // intensidad de las cáusticas
   float     waterWhitecaps = 0.4f;  // espuma en las crestas de las olas (océano)
   float     waterShore = 0.6f;      // franja clara donde el agua es poco profunda
   float     waterFalls = 0.7f;      // vetas y espuma en cascadas y agua inclinada
-  bool      ocean = false;          // plano de agua infinito
+  bool      ocean = true;           // plano de agua infinito (fitOceanToScene lo pone a la altura de la escena)
   float     oceanY = 62.9f;         // altura de su superficie (Y de la escena)
 
   // --- Iluminación avanzada ---
@@ -112,6 +112,9 @@ bool loadSettingsJson(RenderSettings& s, const std::string& path, std::string& e
 // Mismo formato que los presets, como texto (lo usa el servidor MCP). Aplicar acepta JSON parcial.
 std::string settingsToJsonText(const RenderSettings& s, int indent = -1);
 bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::string& error);
+// Si el océano está activo y su altura queda fuera de la escena [minY, maxY], la ajusta: Y 62.9 (el mar
+// de Minecraft) si la escena llega ahí, si no 1.9 bloques sobre su base. Devuelve true si la cambió.
+bool fitOceanToScene(RenderSettings& s, float minY, float maxY);
 void clampSettings(RenderSettings& s);  // límites seguros para valores que no vienen de la UI
 
 // Sol a partir de la hora: dirección (hacia el sol) e irradiancia/colores de cielo resultantes.
