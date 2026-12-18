@@ -144,6 +144,22 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       ImGui::SliderFloat("Contraste curva", &s.hdrContrast, 1.0f, 2.0f);
       help("Curva de Lottes (GDC 2016): mapeo HDR->SDR configurable, comparable al panel RTX HDR.");
     }
+    ImGui::SliderFloat("Calidez", &s.warmth, 0.0f, 1.5f, s.warmth > 0.0f ? "%.2f" : "neutro");
+    help("Tono de atardecer: sombras hacia rosa-morado y luces hacia naranja, sin cambiar el brillo.\n"
+         "1 = el color de la luz de las 17:30 aunque sea otra hora o haya HDRI. No cambia la iluminación\n"
+         "ni reinicia la acumulación.");
+    ImGui::Checkbox("Bloom", &s.bloom);
+    ImGui::BeginDisabled(!s.bloom);
+    ImGui::SliderFloat("Fuerza del bloom", &s.bloomIntensity, 0.0f, 6.0f, "%.2f");
+    ImGui::SliderFloat("Umbral del bloom", &s.bloomThreshold, 0.02f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("Radio del bloom", &s.bloomRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Contraste local", &s.bloomLocalContrast, 0.0f, 4.0f, s.bloomLocalContrast > 0.0f ? "%.2f" : "no (umbral absoluto)");
+    ImGui::EndDisabled();
+    help("Bloom dual-Kawase en HDR, antes del tonemapping: lo que pasa del umbral (caras al sol, cielo,\n"
+         "emisivos) suelta un halo que se suma a la imagen. Umbral: brillo ya expuesto a partir del que\n"
+         "algo brilla (más bajo = brilla más superficie). Radio: de halo pegado al objeto a halo muy ancho.\n"
+         "Contraste local: además hay que superar k veces el brillo medio del entorno, así brillan los cantos\n"
+         "y bordes donde pega el sol y no las zonas claras uniformes (cielo, agua, césped). No reinicia la acumulación.");
   }
 
   // --- Niebla ----------------------------------------------------------------------

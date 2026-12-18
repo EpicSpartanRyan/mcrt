@@ -36,7 +36,7 @@ include(cmake/Dependencies.cmake)
 set(SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(GLOB SHADER_INCLUDES ${SHADER_SRC_DIR}/*.glsl)
-set(SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace.comp ${SHADER_SRC_DIR}/post.comp ${SHADER_SRC_DIR}/optix_pack.comp
+set(SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace.comp ${SHADER_SRC_DIR}/post.comp ${SHADER_SRC_DIR}/bloom.comp ${SHADER_SRC_DIR}/optix_pack.comp
   ${SHADER_SRC_DIR}/restir_initial.comp ${SHADER_SRC_DIR}/restir_temporal.comp ${SHADER_SRC_DIR}/restir_spatial.comp)
 set(SHADER_INCLUDE_FLAGS -I${SHADER_SRC_DIR})
 if(MCRT_WITH_SHARC)

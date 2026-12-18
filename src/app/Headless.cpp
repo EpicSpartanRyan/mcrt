@@ -286,7 +286,7 @@ int runHeadless(const HeadlessOptions& o) {
       }
     }
     VkCommandBuffer cmd = ctx.beginOneTime();
-    tracer.recordPost(cmd, target, makePostParams(settings, src), src);
+    tracer.recordPost(cmd, target, makePostParams(settings, src), src, makeBloomParams(settings));
     ctx.endOneTime(cmd);
     if (saveImagePng(ctx, target.ldr, o.output, err)) {
       std::printf("[headless] %s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n", o.output.c_str(),

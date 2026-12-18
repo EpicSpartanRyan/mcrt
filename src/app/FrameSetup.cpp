@@ -124,7 +124,18 @@ gpu::PostParams makePostParams(const RenderSettings& s, PostSource src) {
   pp.hdrShoulder = s.hdrShoulder;
   pp.hdrContrast = s.hdrContrast;
   pp.inputScale = src == PostSource::Accumulated ? 0.0f : 1.0f;  // 0 => dividir por el nº de muestras (alfa)
+  pp.bloomIntensity = s.bloom ? s.bloomIntensity : 0.0f;
+  pp.warmth = s.warmth;
   return pp;
+}
+
+gpu::BloomParams makeBloomParams(const RenderSettings& s) {
+  gpu::BloomParams bp{};
+  bp.threshold = s.bloomThreshold;
+  bp.knee = 0.5f * s.bloomThreshold;  // transición suave de medio umbral: sin corte duro en el borde del brillo
+  bp.radius = s.bloomRadius;
+  bp.localContrast = s.bloomLocalContrast;
+  return bp;
 }
 
 }  // namespace mcrt

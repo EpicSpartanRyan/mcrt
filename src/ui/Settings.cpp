@@ -82,7 +82,9 @@ static json settingsToJson(const RenderSettings& s) {
   j["camera"] = {{"fov", s.fov}, {"aperture", s.aperture}, {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
   j["post"] = {{"exposure", s.exposure}, {"contrast", s.contrast}, {"saturation", s.saturation},
                {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
-               {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast}};
+               {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast},
+               {"warmth", s.warmth}, {"bloom", s.bloom}, {"bloomIntensity", s.bloomIntensity}, {"bloomThreshold", s.bloomThreshold},
+               {"bloomRadius", s.bloomRadius}, {"bloomLocalContrast", s.bloomLocalContrast}};
   j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples}};
   return j;
 }
@@ -152,6 +154,9 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "exposure", s.exposure); get(o, "contrast", s.contrast); get(o, "saturation", s.saturation);
       get(o, "vibrance", s.vibrance); get(o, "gamma", s.gamma); get(o, "tonemapper", tm);
       get(o, "hdrPeak", s.hdrPeak); get(o, "hdrShoulder", s.hdrShoulder); get(o, "hdrContrast", s.hdrContrast);
+      get(o, "warmth", s.warmth); get(o, "bloom", s.bloom); get(o, "bloomIntensity", s.bloomIntensity);
+      get(o, "bloomThreshold", s.bloomThreshold); get(o, "bloomRadius", s.bloomRadius);
+      get(o, "bloomLocalContrast", s.bloomLocalContrast);
       s.tonemapper = Tonemapper(std::clamp(tm, 0, 3));
     }
     if (j.contains("export")) {
@@ -263,6 +268,11 @@ void clampSettings(RenderSettings& s) {
   s.hdrPeak = std::clamp(s.hdrPeak, 1.01f, 1000.0f);
   s.hdrShoulder = std::clamp(s.hdrShoulder, 0.5f, 2.0f);
   s.hdrContrast = std::clamp(s.hdrContrast, 0.5f, 4.0f);
+  s.warmth = std::clamp(s.warmth, 0.0f, 2.0f);
+  s.bloomIntensity = std::clamp(s.bloomIntensity, 0.0f, 10.0f);
+  s.bloomThreshold = std::clamp(s.bloomThreshold, 0.0f, 100.0f);
+  s.bloomRadius = std::clamp(s.bloomRadius, 0.0f, 1.0f);
+  s.bloomLocalContrast = std::clamp(s.bloomLocalContrast, 0.0f, 8.0f);
   s.exportWidth = std::clamp(s.exportWidth, 0, 3840);
   s.exportHeight = std::clamp(s.exportHeight, 0, 2160);
   s.exportSamples = std::clamp(s.exportSamples, 1, 1 << 20);

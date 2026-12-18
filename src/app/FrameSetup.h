@@ -43,6 +43,8 @@ std::string      formatGB(uint64_t bytes);
 
 gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in);
 gpu::PostParams    makePostParams(const RenderSettings& s, PostSource src);
+// Umbral, suavidad y radio del bloom (PathTracer::recordPost completa el resto)
+gpu::BloomParams   makeBloomParams(const RenderSettings& s);
 glm::vec2          haltonJitter(uint32_t frame);   // en [-0.5, 0.5]
 
 }  // namespace mcrt

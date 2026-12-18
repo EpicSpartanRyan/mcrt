@@ -1,0 +1,65 @@
+#version 460
+// Bloom dual-Kawase (Bjørge, SIGGRAPH 2015) en HDR, antes del tonemapping.
+// Prefiltro: entrada HDR -> 1/2 con umbral suave y promedio de Karis (los fireflies del path tracing
+// no se convierten en manchas). Con contraste local, el umbral sube hasta k veces la media del entorno
+// (una pasada previa sin umbral, nivel BLOOM_MEAN_LEVEL): brillan los cantos y bordes iluminados que
+// destacan sobre lo que tienen al lado, no las zonas claras uniformes (cielo, césped al sol).
+// Bajada: 5 muestras bilineales por nivel hasta 1/128. Subida: 8 muestras por nivel, mezclada con el
+// nivel de bajada según el radio (como el "scatter" de URP).
+#extension GL_GOOGLE_include_directive : require
+#include "shared.h"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;   // entrada HDR o nivel anterior
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+layout(set = 0, binding = 2) uniform sampler2D base;  // subida: bajada del mismo nivel; prefiltro: media local
+layout(push_constant) uniform Push { BloomParams bp; };
+
+const float kMaxHdr = 60000.0;  // por debajo del máximo de float16
+
+float maxc(vec3 c) { return max(c.r, max(c.g, c.b)); }
+
+vec3 fetch(vec2 uv) {
+  vec4 s = textureLod(src, uv, 0.0);
+  if (bp.mode != BLOOM_PREFILTER && bp.mode != BLOOM_RAW) return s.rgb;
+  vec3 c = bp.inputScale > 0.0 ? s.rgb * bp.inputScale : s.rgb / max(s.a, 1.0);
+  c = min(max(c, vec3(0.0)), vec3(kMaxHdr)) * exp2(bp.exposure);
+  if (bp.mode == BLOOM_RAW) return c;
+  // Umbral: absoluto, o k veces la media del entorno si es mayor. Lo que lo supera suelta todo su
+  // brillo, con una rampa suave de medio umbral (sin corte duro en el borde de la zona que brilla).
+  float t = bp.threshold;
+  if (bp.localContrast > 0.0) t = max(t, bp.localContrast * maxc(textureLod(base, uv, 0.0).rgb));
+  float w = clamp((maxc(c) - t) / max(bp.knee * t / max(bp.threshold, 1e-5), 1e-5), 0.0, 1.0);
+  return c * (w * w * (3.0 - 2.0 * w));
+}
+
+float karis(vec3 c) { return 1.0 / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); }
+
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= int(bp.dstSize.x) || p.y >= int(bp.dstSize.y)) return;
+  vec2 uv = (vec2(p) + 0.5) * bp.dstTexel;
+  vec3 o;
+  if (bp.mode == BLOOM_UP) {
+    vec2 h = bp.srcTexel * 0.5;
+    vec3 s = fetch(uv + vec2(-2.0 * h.x, 0.0)) + fetch(uv + vec2(2.0 * h.x, 0.0)) +
+             fetch(uv + vec2(0.0, -2.0 * h.y)) + fetch(uv + vec2(0.0, 2.0 * h.y));
+    s += 2.0 * (fetch(uv + vec2(-h.x, h.y)) + fetch(uv + vec2(h.x, h.y)) +
+                fetch(uv + vec2(h.x, -h.y)) + fetch(uv + vec2(-h.x, -h.y)));
+    o = mix(textureLod(base, uv, 0.0).rgb, s / 12.0, bp.radius);
+  } else {
+    // En el prefiltro la fuente puede no medir exactamente el doble (escala de render): se usa la
+    // diagonal de un texel de destino, que cubre la misma huella en pantalla
+    bool pre = bp.mode == BLOOM_PREFILTER || bp.mode == BLOOM_RAW;
+    vec2 d = pre ? bp.dstTexel * 0.5 : bp.srcTexel;
+    vec3 c0 = fetch(uv), c1 = fetch(uv + vec2(-d.x, -d.y)), c2 = fetch(uv + vec2(d.x, -d.y)),
+         c3 = fetch(uv + vec2(-d.x, d.y)), c4 = fetch(uv + vec2(d.x, d.y));
+    if (pre) {
+      float w0 = 4.0 * karis(c0), w1 = karis(c1), w2 = karis(c2), w3 = karis(c3), w4 = karis(c4);
+      o = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / (w0 + w1 + w2 + w3 + w4);
+    } else {
+      o = (4.0 * c0 + c1 + c2 + c3 + c4) / 8.0;
+    }
+  }
+  imageStore(dst, p, vec4(min(o, vec3(kMaxHdr)), 1.0));
+}

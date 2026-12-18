@@ -103,6 +103,16 @@ struct RenderSettings {
   float      hdrPeak = 16.0f;
   float      hdrShoulder = 0.97f;
   float      hdrContrast = 1.35f;
+  float      warmth = 1.0f;          // calidez: tono de atardecer (0 = neutro, 1 = como a las 17:30)
+  // Bloom dual-Kawase en HDR (antes del tonemapping)
+  bool       bloom = true;
+  // Calibrado en demo_house y forest2: una cara al sol vale 0.2-0.5 en HDR, la sombra 0.06-0.1, el
+  // cielo ~0.9, la lava ~5. Con umbral 0.15 y contraste local 1.4 brillan cantos y bordes al sol y no
+  // el cielo ni el agua lisa.
+  float      bloomIntensity = 2.5f;   // cuánto se suma el halo
+  float      bloomThreshold = 0.15f;  // brillo (ya expuesto) a partir del que algo brilla
+  float      bloomRadius = 0.7f;      // 0-1: halo pegado al objeto -> halo muy ancho
+  float      bloomLocalContrast = 1.4f; // brilla solo lo que supera k veces su entorno (0 = umbral absoluto)
 
   // --- Exportación ---
   int exportWidth = 1920, exportHeight = 1080, exportSamples = 512;

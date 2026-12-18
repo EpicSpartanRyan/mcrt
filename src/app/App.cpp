@@ -846,7 +846,7 @@ void App::finishExport() {
       optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
     }
     VkCommandBuffer cmd = ctx_.beginOneTime();
-    tracer_.recordPost(cmd, t, makePostParams(settings_, src), src);
+    tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
     ctx_.endOneTime(cmd);
     std::string err;
     stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err)
@@ -1002,7 +1002,7 @@ void App::renderFrame() {
   }
   if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
   if (optixActive && optixValid_) src = PostSource::Optix;
-  tracer_.recordPost(cmdPresent_, view_, makePostParams(settings_, src), src);
+  tracer_.recordPost(cmdPresent_, view_, makePostParams(settings_, src), src, makeBloomParams(settings_));
 
   VkImage swapImg = swap_.images[imageIndex];
   transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);

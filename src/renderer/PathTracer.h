@@ -28,6 +28,8 @@ struct RenderTarget {
   Image dlssOut;     // tamaño de salida (DLSS-RR)
   Image optixOut;    // tamaño de render (OptiX denoiser)
   Image ldr;         // RGBA8 final, tamaño de salida
+  // Bloom dual-Kawase: niveles de bajada (1/2 ... 1/128 de la salida) y de subida (el 0 lo lee el post)
+  Image bloomDown[BLOOM_LEVELS], bloomUp[BLOOM_LEVELS - 1];
   Buffer uniforms;   // FrameUniforms (host visible)
   // ReSTIR DI: reservorios (inicial, temporal, final x2) y superficie primaria (x2), ping-pong por frame.
   // Reduced solo reserva resInit, resFinal[0] y gsurf[0] (recordTrace reparte los papeles); Off, ninguno.
@@ -39,6 +41,10 @@ struct RenderTarget {
   bool      hasPrevCam = false;
   VkDescriptorSet traceSet = VK_NULL_HANDLE;
   VkDescriptorSet postSets[3] = {};
+  // Bloom: prefiltro por fuente (acumulada / DLSS / OptiX), bajadas y subidas
+  VkDescriptorSet bloomPrefilterSets[3] = {};
+  VkDescriptorSet bloomDownSets[BLOOM_LEVELS - 1] = {};
+  VkDescriptorSet bloomUpSets[BLOOM_LEVELS - 1] = {};
   VkDescriptorSet packSet = VK_NULL_HANDLE;
   uint64_t sceneVersion = 0;
   uint32_t accumulated = 0;  // muestras acumuladas por píxel
@@ -79,7 +85,9 @@ public:
 
   // Graba el pase de path tracing. 'fu' ya trae cámara/sol; se completan los campos de escena.
   void recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu);
-  void recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src);
+  // Bloom (si pp.bloomIntensity > 0) y post. 'bloom' trae umbral, suavidad y radio; el resto lo rellena.
+  void recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
+                  const gpu::BloomParams& bloom = {});
   // Empaqueta color/albedo/normal en buffers lineales para OptiX.
   void recordOptixPack(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& view, const Buffer& color,
                        const Buffer& albedo, const Buffer& normal);
@@ -94,12 +102,17 @@ public:
 
 private:
   void writeTraceDescriptors(RenderTarget& t);
+  void recordBloom(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
+                   gpu::BloomParams bp);
   VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout);
 
   VulkanContext* ctx_ = nullptr;
   VkDescriptorSetLayout traceLayout_ = VK_NULL_HANDLE, postLayout_ = VK_NULL_HANDLE, packLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout tracePipeLayout_ = VK_NULL_HANDLE, postPipeLayout_ = VK_NULL_HANDLE, packPipeLayout_ = VK_NULL_HANDLE;
   VkPipeline tracePipe_ = VK_NULL_HANDLE, postPipe_ = VK_NULL_HANDLE, packPipe_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout bloomLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout bloomPipeLayout_ = VK_NULL_HANDLE;
+  VkPipeline bloomPipe_ = VK_NULL_HANDLE;
   VkPipeline restirPipes_[3] = {};   // inicial, temporal, espacial
   VkPipeline sharcPipe_ = VK_NULL_HANDLE, sharcUpdatePipe_ = VK_NULL_HANDLE, sharcResolvePipe_ = VK_NULL_HANDLE;
   Buffer sharcHash_, sharcAccum_, sharcResolved_;

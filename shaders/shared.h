@@ -142,6 +142,29 @@ struct PostParams {   // push constants del pase de post
   float inputScale;   // 1/N para la imagen acumulada
   uint  outWidth;
   uint  outHeight;
+  float bloomIntensity; // 0 = sin bloom (la cadena no se graba)
+  float warmth;         // tono cálido de atardecer (0 = neutro, 1 = como la luz de las 17:30)
+  float postPad0, postPad1;
+};
+
+#define BLOOM_LEVELS 7     // niveles de la cadena dual-Kawase: 1/2 ... 1/128 de la salida
+#define BLOOM_PREFILTER 0u // entrada HDR -> nivel 0 (umbral suave + promedio de Karis)
+#define BLOOM_DOWN 1u      // nivel i -> i+1 (5 muestras)
+#define BLOOM_UP 2u        // nivel i+1 -> i (8 muestras, mezclado con el nivel i según el radio)
+#define BLOOM_RAW 3u       // entrada HDR -> nivel 0 sin umbral: primera pasada para la media local
+#define BLOOM_MEAN_LEVEL 3 // nivel de la pasada sin umbral que da la media local (1/16 de la salida)
+
+struct BloomParams {  // push constants de bloom.comp
+  vec2  srcTexel;     // 1/tamaño de la fuente
+  vec2  dstTexel;     // 1/tamaño del destino
+  uvec2 dstSize;
+  uint  mode;         // BLOOM_PREFILTER / DOWN / UP
+  float inputScale;   // como PostParams.inputScale (solo prefiltro)
+  float exposure;     // EV (solo prefiltro): el umbral se mide en la imagen ya expuesta
+  float threshold;    // brillo a partir del que algo brilla
+  float knee;         // ancho de la transición suave del umbral
+  float radius;       // 0-1: cuánto pesan los niveles grandes (halo más ancho)
+  float localContrast;// 0 = umbral absoluto; >0: además hay que superar k veces la media del entorno
 };
 
 #ifdef __cplusplus

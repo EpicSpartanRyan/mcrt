@@ -48,6 +48,9 @@ VkDescriptorSetLayoutBinding bind(uint32_t i, VkDescriptorType t, uint32_t count
   return {i, t, count, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 }
 
+// Sets de bloom por target: 3 prefiltros (uno por fuente) + bajadas + subidas
+constexpr uint32_t kBloomSets = 3 + 2 * (BLOOM_LEVELS - 1);
+
 constexpr VkImageUsageFlags kStorage =
     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 }  // namespace
@@ -89,21 +92,26 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
       bind(15, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
       bind(16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(17, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
       bind(18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)});
-  postLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
+  postLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+                                 bind(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)});
+  bloomLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+                                  bind(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)});
   packLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
                                  bind(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
                                  bind(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)});
   tracePipeLayout_ = makePipeLayout(dev, traceLayout_, 0);
   postPipeLayout_ = makePipeLayout(dev, postLayout_, sizeof(gpu::PostParams));
+  bloomPipeLayout_ = makePipeLayout(dev, bloomLayout_, sizeof(gpu::BloomParams));
   packPipeLayout_ = makePipeLayout(dev, packLayout_, sizeof(glm::mat4) + sizeof(glm::uvec2));
 
   tracePipe_ = createComputePipeline(shaderDir + "/pathtrace.comp.spv", tracePipeLayout_);
   postPipe_ = createComputePipeline(shaderDir + "/post.comp.spv", postPipeLayout_);
+  bloomPipe_ = createComputePipeline(shaderDir + "/bloom.comp.spv", bloomPipeLayout_);
   packPipe_ = createComputePipeline(shaderDir + "/optix_pack.comp.spv", packPipeLayout_);
   restirPipes_[0] = createComputePipeline(shaderDir + "/restir_initial.comp.spv", tracePipeLayout_);
   restirPipes_[1] = createComputePipeline(shaderDir + "/restir_temporal.comp.spv", tracePipeLayout_);
   restirPipes_[2] = createComputePipeline(shaderDir + "/restir_spatial.comp.spv", tracePipeLayout_);
-  if (!tracePipe_ || !postPipe_ || !packPipe_ || !restirPipes_[0] || !restirPipes_[1] || !restirPipes_[2]) {
+  if (!tracePipe_ || !postPipe_ || !bloomPipe_ || !packPipe_ || !restirPipes_[0] || !restirPipes_[1] || !restirPipes_[2]) {
     error = "No se encontraron los shaders SPIR-V en " + shaderDir + " (¿se compiló el target mcrt_shaders?)";
     return false;
   }
@@ -143,12 +151,12 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   VkDescriptorPoolSize sizes[] = {
       {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, maxTargets},
       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, maxTargets * 12},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxTargets * (MAX_TEXTURES + 4)},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxTargets * (MAX_TEXTURES + 8 + 2 * kBloomSets)},
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, maxTargets},
-      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, maxTargets * 14}};
+      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, maxTargets * (14 + kBloomSets)}};
   VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  pci.maxSets = maxTargets * 5;
+  pci.maxSets = maxTargets * (5 + kBloomSets);
   pci.poolSizeCount = uint32_t(std::size(sizes));
   pci.pPoolSizes = sizes;
   VK_CHECK(vkCreateDescriptorPool(dev, &pci, nullptr, &pool_));
@@ -188,12 +196,12 @@ void PathTracer::destroy() {
   vkDestroySampler(dev, nearestSampler_, nullptr);
   vkDestroySampler(dev, linearSampler_, nullptr);
   vkDestroyDescriptorPool(dev, pool_, nullptr);
-  for (auto p : {tracePipe_, postPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
+  for (auto p : {tracePipe_, postPipe_, bloomPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
                  sharcUpdatePipe_, sharcResolvePipe_})
     if (p) vkDestroyPipeline(dev, p, nullptr);
   for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) destroyBuffer(*ctx_, *b);
-  for (auto l : {tracePipeLayout_, postPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
-  for (auto l : {traceLayout_, postLayout_, packLayout_}) vkDestroyDescriptorSetLayout(dev, l, nullptr);
+  for (auto l : {tracePipeLayout_, postPipeLayout_, bloomPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
+  for (auto l : {traceLayout_, postLayout_, bloomLayout_, packLayout_}) vkDestroyDescriptorSetLayout(dev, l, nullptr);
   ctx_ = nullptr;
 }
 
@@ -384,6 +392,21 @@ constexpr TargetImage kTargetImages[] = {
     {&RenderTarget::ldr, VK_FORMAT_R8G8B8A8_UNORM, 4, true, true},  // RGBA8 final
 };
 constexpr VkDeviceSize kRestirBytesPerPixel = 32;  // Reservoir / GSurface en pathtrace.glsl
+constexpr VkFormat kBloomFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr uint64_t kBloomBytesPerPixel = 8;
+
+// Tamaño del nivel i de bloom (0 = mitad de la salida), mínimo 1x1
+VkExtent2D bloomExtent(VkExtent2D out, int level) {
+  return {std::max(1u, out.width >> (level + 1)), std::max(1u, out.height >> (level + 1))};
+}
+uint64_t bloomBytes(VkExtent2D out) {
+  uint64_t b = 0;
+  for (int i = 0; i < BLOOM_LEVELS; ++i) {
+    VkExtent2D e = bloomExtent(out, i);
+    b += uint64_t(e.width) * e.height * kBloomBytesPerPixel * (i < BLOOM_LEVELS - 1 ? 2 : 1);  // bajada + subida
+  }
+  return b;
+}
 
 // Buffers de ReSTIR que existen en cada modo, en el orden en que se reservan
 std::vector<Buffer*> restirBuffers(RenderTarget& t, RestirMemory m) {
@@ -393,6 +416,15 @@ std::vector<Buffer*> restirBuffers(RenderTarget& t, RestirMemory m) {
     case RestirMemory::Off: return {};
   }
   return {};
+}
+}  // namespace
+
+namespace {
+std::vector<Image*> bloomImages(RenderTarget& t) {
+  std::vector<Image*> v;
+  for (int i = 0; i < BLOOM_LEVELS; ++i) v.push_back(&t.bloomDown[i]);
+  for (int i = 0; i < BLOOM_LEVELS - 1; ++i) v.push_back(&t.bloomUp[i]);
+  return v;
 }
 }  // namespace
 
@@ -406,7 +438,7 @@ uint64_t PathTracer::estimateTargetBytes(VkExtent2D rs, VkExtent2D os, RestirMem
   const uint64_t outputPx = uint64_t(os.width) * os.height;
   uint64_t bytes = sizeof(gpu::FrameUniforms);
   for (const TargetImage& ti : kTargetImages) bytes += (ti.outputSized ? outputPx : renderPx) * ti.bytesPerPixel;
-  return bytes + renderPx * kRestirBytesPerPixel * restirBufferCount(restir);
+  return bytes + renderPx * kRestirBytesPerPixel * restirBufferCount(restir) + bloomBytes(os);
 }
 
 void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, RestirMemory restir) {
@@ -421,6 +453,11 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, Res
       const VkExtent2D e = ti.outputSized ? os : rs;
       const VkImageUsageFlags usage = ti.readBack ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : kStorage;
       t.*ti.member = createImage2D(*ctx_, e.width, e.height, ti.format, usage);
+    }
+    for (int i = 0; i < BLOOM_LEVELS; ++i) {
+      const VkExtent2D e = bloomExtent(os, i);
+      t.bloomDown[i] = createImage2D(*ctx_, e.width, e.height, kBloomFormat, kStorage);
+      if (i < BLOOM_LEVELS - 1) t.bloomUp[i] = createImage2D(*ctx_, e.width, e.height, kBloomFormat, kStorage);
     }
     t.uniforms = createBuffer(*ctx_, sizeof(gpu::FrameUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, MemoryUsage::CpuToGpu);
     const VkDeviceSize n = VkDeviceSize(rs.width) * rs.height * kRestirBytesPerPixel;
@@ -440,6 +477,12 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, Res
         vkCmdClearColorImage(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
       }
     }
+    for (Image* img : bloomImages(t)) {
+      transition(cmd, *img, VK_IMAGE_LAYOUT_GENERAL);
+      VkClearColorValue zero{};
+      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+    }
     ctx_->endOneTime(cmd);
 
     VkDescriptorSetLayout layouts[5] = {traceLayout_, postLayout_, postLayout_, postLayout_, packLayout_};
@@ -454,6 +497,17 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, Res
     t.postSets[1] = sets[2];
     t.postSets[2] = sets[3];
     t.packSet = sets[4];
+
+    std::vector<VkDescriptorSetLayout> bl(kBloomSets, bloomLayout_);
+    std::vector<VkDescriptorSet> bs(kBloomSets);
+    ai.descriptorSetCount = kBloomSets;
+    ai.pSetLayouts = bl.data();
+    VK_CHECK(vkAllocateDescriptorSets(ctx_->device, &ai, bs.data()));
+    for (int i = 0; i < 3; ++i) t.bloomPrefilterSets[i] = bs[i];
+    for (int i = 0; i < BLOOM_LEVELS - 1; ++i) {
+      t.bloomDownSets[i] = bs[3 + i];
+      t.bloomUpSets[i] = bs[3 + BLOOM_LEVELS - 1 + i];
+    }
   } catch (...) {
     // Sin target a medias: lo reservado hasta el fallo se libera aquí
     destroyTarget(t);
@@ -461,16 +515,30 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, Res
     throw;
   }
 
-  // Sets de post: entrada (acumulada / DLSS / OptiX) -> salida LDR
+  // Sets de post: entrada (acumulada / DLSS / OptiX) + bloom -> salida LDR.
+  // Sets de bloom: fuente (sampler) -> destino (storage) [+ base (sampler) en las subidas].
+  auto writeSet = [&](VkDescriptorSet set, const Image& in, const Image& out, const Image& extra) {
+    VkDescriptorImageInfo a{linearSampler_, in.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo b{VK_NULL_HANDLE, out.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo c{linearSampler_, extra.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    w[0].dstSet = w[1].dstSet = w[2].dstSet = set;
+    w[0].dstBinding = 0; w[0].descriptorCount = 1; w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = &a;
+    w[1].dstBinding = 1; w[1].descriptorCount = 1; w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; w[1].pImageInfo = &b;
+    w[2].dstBinding = 2; w[2].descriptorCount = 1; w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2].pImageInfo = &c;
+    vkUpdateDescriptorSets(ctx_->device, 3, w, 0, nullptr);
+  };
   Image* inputs[3] = {&t.accum, &t.dlssOut, &t.optixOut};
   for (int i = 0; i < 3; ++i) {
-    VkDescriptorImageInfo in{linearSampler_, inputs[i]->view, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo out{VK_NULL_HANDLE, t.ldr.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-    w[0].dstSet = w[1].dstSet = t.postSets[i];
-    w[0].dstBinding = 0; w[0].descriptorCount = 1; w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = &in;
-    w[1].dstBinding = 1; w[1].descriptorCount = 1; w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; w[1].pImageInfo = &out;
-    vkUpdateDescriptorSets(ctx_->device, 2, w, 0, nullptr);
+    writeSet(t.postSets[i], *inputs[i], t.ldr, t.bloomUp[0]);
+    writeSet(t.bloomPrefilterSets[i], *inputs[i], t.bloomDown[0], t.bloomDown[BLOOM_MEAN_LEVEL]);  // base = media local
+  }
+  for (int i = 0; i < BLOOM_LEVELS - 1; ++i) {
+    writeSet(t.bloomDownSets[i], t.bloomDown[i], t.bloomDown[i + 1], t.bloomDown[i + 1]);  // base sin uso
+    // subida i: (subida i+1, o la última bajada) -> subida i, mezclada con la bajada i
+    const Image& from = i + 1 < BLOOM_LEVELS - 1 ? t.bloomUp[i + 1] : t.bloomDown[BLOOM_LEVELS - 1];
+    writeSet(t.bloomUpSets[i], from, t.bloomUp[i], t.bloomDown[i]);
   }
   t.sceneVersion = 0;
   t.accumulated = 0;
@@ -482,7 +550,14 @@ void PathTracer::destroyTarget(RenderTarget& t) {
   vkDeviceWaitIdle(ctx_->device);
   VkDescriptorSet sets[5] = {t.traceSet, t.postSets[0], t.postSets[1], t.postSets[2], t.packSet};
   if (t.traceSet) vkFreeDescriptorSets(ctx_->device, pool_, 5, sets);
+  if (t.bloomPrefilterSets[0]) {
+    std::vector<VkDescriptorSet> bs(t.bloomPrefilterSets, t.bloomPrefilterSets + 3);
+    bs.insert(bs.end(), t.bloomDownSets, t.bloomDownSets + BLOOM_LEVELS - 1);
+    bs.insert(bs.end(), t.bloomUpSets, t.bloomUpSets + BLOOM_LEVELS - 1);
+    vkFreeDescriptorSets(ctx_->device, pool_, uint32_t(bs.size()), bs.data());
+  }
   for (const TargetImage& ti : kTargetImages) destroyImage(*ctx_, t.*ti.member);
+  for (Image* img : bloomImages(t)) destroyImage(*ctx_, *img);
   destroyBuffer(*ctx_, t.uniforms);
   for (Buffer* b : restirBuffers(t, RestirMemory::Full)) destroyBuffer(*ctx_, *b);  // los no reservados están vacíos
   t = RenderTarget{};
@@ -610,12 +685,42 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   else t.accumulated = std::max(1u, fu.samplesPerFrame);
 }
 
-void PathTracer::recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& ppIn, PostSource src) {
+void PathTracer::recordBloom(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
+                             gpu::BloomParams bp) {
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bloomPipe_);
+  auto pass = [&](VkDescriptorSet set, uint32_t mode, VkExtent2D srcSize, VkExtent2D dstSize) {
+    bp.mode = mode;
+    bp.srcTexel = glm::vec2(1.0f / float(srcSize.width), 1.0f / float(srcSize.height));
+    bp.dstTexel = glm::vec2(1.0f / float(dstSize.width), 1.0f / float(dstSize.height));
+    bp.dstSize = glm::uvec2(dstSize.width, dstSize.height);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bloomPipeLayout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd, bloomPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp), &bp);
+    vkCmdDispatch(cmd, (dstSize.width + 7) / 8, (dstSize.height + 7) / 8, 1);
+    memoryBarrier(cmd);
+  };
+  bp.inputScale = pp.inputScale;
+  bp.exposure = pp.exposure;
+  const Image* inputs[3] = {&t.accum, &t.dlssOut, &t.optixOut};
+  if (bp.localContrast > 0.0f) {  // media local: la misma cadena sin umbral hasta BLOOM_MEAN_LEVEL
+    pass(t.bloomPrefilterSets[int(src)], BLOOM_RAW, inputs[int(src)]->extent, bloomExtent(t.outputSize, 0));
+    for (int i = 0; i < BLOOM_MEAN_LEVEL; ++i)
+      pass(t.bloomDownSets[i], BLOOM_DOWN, bloomExtent(t.outputSize, i), bloomExtent(t.outputSize, i + 1));
+  }
+  pass(t.bloomPrefilterSets[int(src)], BLOOM_PREFILTER, inputs[int(src)]->extent, bloomExtent(t.outputSize, 0));
+  for (int i = 0; i < BLOOM_LEVELS - 1; ++i)
+    pass(t.bloomDownSets[i], BLOOM_DOWN, bloomExtent(t.outputSize, i), bloomExtent(t.outputSize, i + 1));
+  for (int i = BLOOM_LEVELS - 2; i >= 0; --i)
+    pass(t.bloomUpSets[i], BLOOM_UP, bloomExtent(t.outputSize, i + 1), bloomExtent(t.outputSize, i));
+}
+
+void PathTracer::recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& ppIn, PostSource src,
+                            const gpu::BloomParams& bloom) {
   gpu::PostParams pp = ppIn;
   pp.outWidth = t.outputSize.width;
   pp.outHeight = t.outputSize.height;
   if (t.ldr.layout != VK_IMAGE_LAYOUT_GENERAL) transition(cmd, t.ldr, VK_IMAGE_LAYOUT_GENERAL);
   memoryBarrier(cmd);
+  if (pp.bloomIntensity > 0.0f) recordBloom(cmd, t, pp, src, bloom);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, postPipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, postPipeLayout_, 0, 1, &t.postSets[int(src)], 0, nullptr);
   vkCmdPushConstants(cmd, postPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pp), &pp);
