@@ -24,15 +24,15 @@ struct RenderSettings {
   bool      skyEnabled = true;
 
   // --- HDRI (iluminación por mapa de entorno) ---
-  bool        useHdri = false;
-  std::string hdri;                // nombre de un HDRI incluido (carpeta hdri/) o ruta a un .hdr
+  bool        useHdri = true;
+  std::string hdri = "quarry_01_1k.hdr";  // nombre de un HDRI incluido (carpeta hdri/) o ruta a un .hdr
   float       hdriRotation = 0.0f; // grados
-  float       hdriIntensity = 1.0f;
+  float       hdriIntensity = 3.92f;
   bool        hdriVisible = false; // se ve de fondo (por defecto solo ilumina; la cámara ve el cielo procedural)
   bool        hdriKeepSun = false; // sumar el sol procedural al HDRI
 
   // --- Niebla ---
-  bool      fogEnabled = false;
+  bool      fogEnabled = true;
   float     fogDensity = 0.02f;
   glm::vec3 fogColor{0.85f, 0.88f, 0.95f};
   float     fogAnisotropy = 0.3f;  // dispersión hacia delante (Henyey-Greenstein g): rayos brillantes mirando al sol
@@ -43,32 +43,32 @@ struct RenderSettings {
   float     fogHaze = 0.05f;       // neblina: cuánto tapa la niebla el paisaje y cuánta luz del cielo recibe (0 = solo rayos)
 
   // --- Integrador ---
-  int   maxBounces = 4;            // 1-8
-  int   samplesPerFrame = 1;
+  int   maxBounces = 8;            // 1-8
+  int   samplesPerFrame = 10;
   int   maxSamples = 4096;         // 0 = sin límite
   float renderScale = 1.0f;        // resolución interna relativa a la ventana
   bool  emissivesEnabled = true;
   float emissiveScale = 1.0f;
   bool  waterReflective = true;
-  bool  pixelLighting = false;   // sombras y luz por texel de 1/16 de bloque (pixel art)
-  float edgeHighlight = 0.0f;     // bordes iluminados (estilo Dungeons): brillo extra del canto, 0 = no, 0-2
-  int   edgeWidth = 4;            // grosor del borde en píxeles de pantalla (1-8)
+  bool  pixelLighting = true;    // sombras y luz por texel de 1/16 de bloque (pixel art)
+  float edgeHighlight = 1.36f;     // bordes iluminados (estilo Dungeons): brillo extra del canto, 0 = no, 0-2
+  int   edgeWidth = 8;            // grosor del borde en píxeles de pantalla (1-8)
 
   // --- Agua (shader de agua: olas, Fresnel, refracción, absorción y dispersión en el volumen) ---
   // Valores por defecto = estilo Cozy (applyWaterStyle pone los de cada estilo)
   int       waterStyle = 1;         // 0 realista, 1 cozy/anime (cáusticas celulares y destellos en estrella)
   glm::vec3 waterColor{0.05f, 0.50f, 0.85f};  // transmitancia (lineal) tras recorrer 'waterClarity' bloques
-  float     waterClarity = 4.0f;    // bloques: distancia a la que el agua toma su color
+  float     waterClarity = 13.9f;    // bloques: distancia a la que el agua toma su color
   float     waterTurbidity = 1.6f;  // dispersión en el volumen (0 = agua cristalina, sin color propio)
   float     waveStrength = 0.35f;   // pendiente de las olas (0 = espejo)
-  float     waveScale = 4.0f;       // longitud de la ola dominante en bloques
-  float     waterFoam = 0.6f;       // espuma en las orillas (0 = sin espuma)
+  float     waveScale = 3.0f;       // longitud de la ola dominante en bloques
+  float     waterFoam = 0.67f;       // espuma en las orillas (0 = sin espuma)
   float     waterSparkles = 0.0f;   // destellos en estrella (solo estilo cozy)
-  float     waterCaustics = 1.0f;   // intensidad de las cáusticas
-  float     waterWhitecaps = 0.4f;  // espuma en las crestas de las olas (océano)
+  float     waterCaustics = 1.35f;   // intensidad de las cáusticas
+  float     waterWhitecaps = 0.93f;  // espuma en las crestas de las olas (océano)
   float     waterShore = 0.6f;      // franja clara donde el agua es poco profunda
   float     waterFalls = 0.7f;      // vetas y espuma en cascadas y agua inclinada
-  bool      waterPixelArt = false;  // agua en píxeles de 1/16 de bloque (como las texturas)
+  bool      waterPixelArt = true;   // agua en píxeles de 1/16 de bloque (como las texturas)
   bool      ocean = true;           // plano de agua infinito (fitOceanToScene lo pone a la altura de la escena)
   float     oceanY = 62.9f;         // altura de su superficie (Y de la escena)
 
@@ -82,9 +82,9 @@ struct RenderSettings {
   bool  restirTemporal = true;    // reuso temporal (frame anterior)
 
   // --- Denoisers ---
-  bool  dlssRR = false;
+  bool  dlssRR = true;
   int   dlssPreset = 6;           // modelo de RR: 6 = F (DLSS 4.5), 5 = E, 4 = D, 0 = el del driver
-  bool  optixDenoiser = false;
+  bool  optixDenoiser = true;
   int   optixEveryNFrames = 4;
 
   // --- Cámara ---
