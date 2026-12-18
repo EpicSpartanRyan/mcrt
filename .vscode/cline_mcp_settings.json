@@ -6,7 +6,11 @@
       ],
       "autoApprove": [
         "atuin_history",
-        "atuin_output"
+        "atuin_output",
+        "atuin_output_search",
+        "atuin_threads_search",
+        "atuin_threads_list",
+        "atuin_threads_read"
       ],
       "command": "atuin",
       "disabled": false,
