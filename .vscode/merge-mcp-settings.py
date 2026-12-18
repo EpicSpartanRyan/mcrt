@@ -18,7 +18,7 @@ is not installed.
 
 Usage: python merge-mcp-settings.py <repo-cline_mcp_settings.json> <workspace>
 """
-import json, os, sys
+import json, os, shutil, sys
 from pathlib import Path
 
 CLINE_ONLY_KEYS = ("autoApprove", "disabled", "timeout")
@@ -29,6 +29,27 @@ def find_blackbox():
     legacy = Path.home() / ".blackbox" / "blackbox-mcp.js"
     if legacy.exists():
         hits.append(legacy)
+    return str(hits[-1]) if hits else None
+
+def find_winget_exe(name, package_id):
+    """Full path of a CLI installed by winget, even when it is not on PATH yet.
+
+    winget installs portable (zip) packages such as Atuin under
+    %LOCALAPPDATA%\\Microsoft\\WinGet and only adds a Links folder to the
+    user PATH, which editors and terminals opened before the install don't
+    see. Writing the absolute path into the MCP config avoids depending on
+    PATH at all."""
+    found = shutil.which(name)
+    if found:
+        return found
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    winget = Path(local) / "Microsoft" / "WinGet"
+    link = winget / "Links" / f"{name}.exe"
+    if link.exists():
+        return str(link)
+    hits = sorted((winget / "Packages").glob(f"{package_id}_*/**/{name}.exe"))
     return str(hits[-1]) if hits else None
 
 def resolve(node, mapping):
@@ -85,6 +106,12 @@ def main():
         print("WARN: blackbox-debug extension not found, skipping blackbox MCP. "
               "Install akash-cx.blackbox-debug and re-run.")
         del servers["blackbox"]
+    if "atuin" in servers:
+        atuin = find_winget_exe("atuin", "Atuinsh.Atuin")
+        if atuin:
+            servers["atuin"]["command"] = atuin
+        else:
+            print("WARN: atuin not found (winget install -e Atuinsh.Atuin); its MCP server will fail to start.")
     servers = resolve(servers, {"HOME": str(Path.home()), "WORKSPACE": workspace,
                                 "BLACKBOX_MCP": blackbox or ""})
     for dest in cline_settings_files():
