@@ -18,7 +18,7 @@ Requires: git, uv, Ollama running on localhost:11434.
 First run downloads Qdrant (~31 MB), all doc sources and, if missing,
 the Ollama embedding model (~274 MB).
 """
-import argparse, hashlib, html, json, os, shutil, subprocess, sys, tempfile, time, urllib.request, zipfile
+import argparse, hashlib, html, json, os, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -182,15 +182,36 @@ def stage_clone(src, stage):
                 count += 1
         log(f"staged {count} files from clone")
 
+def fetch_url(url):
+    """GET url. Python's ssl module does not download missing intermediate
+    certificates (AIA), so a server that sends an incomplete chain fails
+    with CERTIFICATE_VERIFY_FAILED even though browsers accept it. On that
+    error, retry with Windows' own curl.exe (Schannel), which verifies
+    through the Windows certificate engine like the browser does.
+    Verification stays on in both paths."""
+    req = urllib.request.Request(url, headers={"User-Agent": "mcrt-rag/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read()
+    except urllib.error.URLError as e:
+        if not isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError):
+            raise
+        curl = shutil.which("curl")
+        if not curl:
+            raise
+        log(f"python TLS verification failed ({e.reason.verify_message}); retrying with {curl}")
+        out = subprocess.run([curl, "-fsSL", "--max-time", "120", "-A", "mcrt-rag/1.0", url],
+                             capture_output=True)
+        if out.returncode != 0:
+            raise RuntimeError(f"curl failed too: {out.stderr.decode(errors='replace').strip()}")
+        return out.stdout
+
 def stage_fetches(src, stage):
     ok = 0
     for entry in src["fetches"]:
         log(f"fetch {entry['url']}")
         try:
-            req = urllib.request.Request(entry["url"],
-                                         headers={"User-Agent": "mcrt-rag/1.0"})
-            with urllib.request.urlopen(req, timeout=120) as r:
-                raw = r.read()
+            raw = fetch_url(entry["url"])
         except Exception as e:
             log(f"WARN: fetch failed ({e}), skipping")
             continue
@@ -264,7 +285,8 @@ def main():
             log(f"=== [{src['slug']}] FAILED: {e} ===")
             failed.append(src["slug"])
     if failed:
-        log(f"FAILED sources: {', '.join(failed)} (re-run with --resume)")
+        log(f"FAILED sources: {', '.join(failed)}. The others are indexed and usable; "
+            "retry only the failed ones with the 'RAG: Build (resume)' task (--resume)")
         return 1
     out = subprocess.run([str(VENV_PY), str(SCRIPT_DIR / "query-rag.py"),
                           "VK_KHR_ray_query acceleration structure",

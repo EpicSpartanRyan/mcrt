@@ -9,7 +9,8 @@ $ErrorActionPreference = "Stop"
 function Skip-Optional([string]$why) {
     Write-Warning "RAG not built: $why"
     Write-Warning "The rest of the setup is fine. mcrt builds and runs without the RAG; only the docs-rag MCP tools need it."
-    Write-Warning "Start Ollama (ollama serve) and run the 'RAG: Build' task when you want it."
+    Write-Warning "If only some sources failed, the rest are indexed: retry them with the 'RAG: Build (resume)' task."
+    Write-Warning "If nothing was built, check Ollama is running (ollama serve) and run 'RAG: Build'."
     exit 0
 }
 

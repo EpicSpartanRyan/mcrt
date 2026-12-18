@@ -135,6 +135,29 @@
       }
     },
     {
+      "label": "RAG: Build (resume)",
+      "detail": "Reintenta solo las fuentes que fallaron o faltan; no borra lo ya indexado",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\.rag\\build-rag.ps1",
+        "-Resume"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
       "label": "RAG: Build (optional)",
       "detail": "Igual que RAG: Build, pero si falla (sin Ollama, sin Python) solo muestra un warning; lo usa Initial setup",
       "hide": true,
