@@ -8,6 +8,9 @@ cpp-httplib 0.71.0 (MCP server), mcschemora v0.3.1 Rust CLI for
 .schem/.litematic/.nbt -> GLB conversion, native Anvil reader for
 Java world .zip zones. Windows native; no devcontainer, no Docker.
 
+Start with `docs/project-status.md`: how Ryan works (Spanish, one
+command per block, PRs to master), what is done and what is open.
+
 ## Environment
 
 - Everything runs through VS Code tasks — no manual commands.
