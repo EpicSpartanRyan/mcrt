@@ -54,11 +54,6 @@
       "source": "JuliusBrussee/caveman",
       "sourceType": "github"
     },
-    "measure-before-claiming": {
-      "computedHash": "290402d055f33a9bf5438a3236b6c626b8ed67abe63606b259f07e27fab6954e",
-      "source": "./skills/measure-before-claiming",
-      "sourceType": "local"
-    },
     "qdrant-clients-sdk": {
       "commit": "489d3eb7fbd5648eada66c102876733e84aaf0bf",
       "computedHash": "aa29e2981ab1c69336182f1ea385b6547ff19065c1c8b60a1d85885bcf6279cb",
