@@ -125,7 +125,7 @@ json settingsSchema() {
                         {"saturation", num("Saturación (UI: 0-2)", 0, 4)},
                         {"vibrance", num("Vibrance (UI: -1-1.5)", -1, 4)},
                         {"gamma", num("Gamma", 0.5, 5)},
-                        {"tonemapper", integer("0 lineal, 1 ACES, 2 curva HDR ajustable, 3 Reinhard", 0, 3)},
+                        {"tonemapper", integer("0 lineal, 1 ACES 1.0 fitted, 2 curva HDR ajustable, 3 Reinhard, 4 AgX Punchy, 5 ACES 2.0 (aproximación en shader)", 0, 5)},
                         {"hdrPeak", num("Curva HDR: valor que llega a blanco", 1.01, 1000)},
                         {"hdrShoulder", num("Curva HDR: hombro", 0.5, 2)},
                         {"hdrContrast", num("Curva HDR: contraste", 0.5, 4)},
@@ -359,10 +359,10 @@ void App::registerMcpTools() {
                false,
                [this, onMain](const json& args) {
                  return onMain([this, args]() -> json {
-                   if (args.value("frame_scene", false) && tracer_.hasScene())
-                     camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
                    if (args.contains("yaw")) camera_.yaw = args["yaw"].get<float>();
                    if (args.contains("pitch")) camera_.pitch = std::clamp(args["pitch"].get<float>(), -89.0f, 89.0f);
+                   if (args.value("frame_scene", false) && tracer_.hasScene())  // después del yaw: el pivote depende de él
+                     camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
                    if (args.contains("distance")) camera_.distance = std::clamp(args["distance"].get<float>(), 0.5f, 4000.0f);
                    if (args.contains("target") && args["target"].is_array() && args["target"].size() == 3)
                      camera_.target = {args["target"][0].get<float>(), args["target"][1].get<float>(), args["target"][2].get<float>()};

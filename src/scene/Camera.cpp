@@ -42,8 +42,13 @@ void Camera::move(const glm::vec3& d) {
 }
 
 void Camera::frame(const glm::vec3& bmin, const glm::vec3& bmax) {
-  target = (bmin + bmax) * 0.5f;
   float radius = glm::length(bmax - bmin) * 0.5f;
+  // Desplazamiento del pivote medido en la vista de inicio de demo_house (yaw 311.7, pitch 26.4):
+  // 0.365 del radio hacia la cámara, 0.212 a la derecha y 0.137 abajo
+  const float kBack = 0.3647f, kRight = 0.2117f, kUp = -0.1367f;
+  const float y = glm::radians(yaw);
+  const glm::vec3 back(std::sin(y), 0.0f, std::cos(y)), side(std::cos(y), 0.0f, -std::sin(y));
+  target = (bmin + bmax) * 0.5f + radius * (kBack * back + kRight * side + glm::vec3(0.0f, kUp, 0.0f));
   distance = std::max(2.0f, radius / std::tan(glm::radians(fovY) * 0.5f) * 0.95f);
   farPlane = std::max(1000.0f, distance * 20.0f);
 }

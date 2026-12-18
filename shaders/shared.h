@@ -135,7 +135,7 @@ struct PostParams {   // push constants del pase de post
   float saturation;
   float vibrance;
   float gamma;
-  uint  tonemapper;   // 0 lineal, 1 ACES, 2 curva HDR (Lottes), 3 Reinhard
+  uint  tonemapper;   // 0 lineal, 1 ACES 1.0 fitted, 2 curva HDR (Lottes), 3 Reinhard, 4 AgX Punchy, 5 ACES 2.0 (aprox.)
   float hdrPeak;      // blanco/peak de la curva
   float hdrShoulder;  // hombro de la curva HDR
   float hdrContrast;  // contraste de la curva HDR

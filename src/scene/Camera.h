@@ -7,8 +7,9 @@ namespace mcrt {
 
 struct Camera {
   glm::vec3 target{0.0f};
-  float     yaw = 45.0f;     // grados alrededor de Y
-  float     pitch = 30.0f;   // grados sobre el horizonte
+  // Vista de inicio: la que eligió el usuario en demo_house (frame() la reproduce en cualquier escena)
+  float     yaw = 311.7f;    // grados alrededor de Y
+  float     pitch = 26.4f;   // grados sobre el horizonte
   float     distance = 30.0f;
   float     fovY = 60.0f;    // grados
   float     nearPlane = 0.05f, farPlane = 5000.0f;
@@ -23,7 +24,9 @@ struct Camera {
   void pan(float dx, float dy);         // en fracciones de la distancia
   void zoom(float steps);
   void move(const glm::vec3& localDelta);  // x = derecha, y = arriba (mundo), z = adelante (plano)
-  void frame(const glm::vec3& bmin, const glm::vec3& bmax);  // encuadra la escena
+  // Encuadra la escena con el yaw/pitch actuales: distancia para que quepa y pivote desplazado del
+  // centro (hacia la cámara, a la derecha y abajo, en fracciones del radio) como en la vista de inicio
+  void frame(const glm::vec3& bmin, const glm::vec3& bmax);
 
   bool operator==(const Camera&) const = default;
 };

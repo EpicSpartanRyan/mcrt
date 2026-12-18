@@ -132,9 +132,17 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::SliderFloat("Vibrance", &s.vibrance, -1.0f, 1.5f);
     help("Satura más los colores apagados que los ya intensos (equivalente a RTX/Digital Vibrance).");
     ImGui::SliderFloat("Gamma", &s.gamma, 1.0f, 3.0f);
-    const char* tms[] = {"Lineal (recorte)", "ACES", "Curva HDR ajustable", "Reinhard extendido"};
+    const char* tms[kTonemapperCount] = {"Lineal (recorte)", "ACES 1.0 (fitted)", "Curva HDR ajustable",
+                                         "Reinhard extendido", "AgX Punchy", "ACES 2.0 (aprox.)"};
     int tm = int(s.tonemapper);
-    if (ImGui::Combo("Tonemapper", &tm, tms, 4)) s.tonemapper = Tonemapper(tm);
+    if (ImGui::Combo("Tonemapper", &tm, tms, kTonemapperCount)) s.tonemapper = Tonemapper(tm);
+    if (s.tonemapper == Tonemapper::AgXPunchy)
+      help("AgX de Troy Sobotka (ajuste polinómico) con el look Punchy de Blender: las luces fuertes van a\n"
+           "blanco de forma natural, pero los rojos muy saturados giran hacia naranja (la lava de demo_house,\n"
+           "+21° de tono y -32% de saturación). Para lava roja, ACES 2.0 o la curva HDR.");
+    if (s.tonemapper == Tonemapper::ACES2)
+      help("Aproximación en shader de ACES 2.0: su curva de tono exacta (SDR 100 nits) con el color en Oklab y\n"
+           "el tono fijo, en vez de su espacio JMh y sus tablas de gamut. No es la transformada de referencia.");
     if (s.tonemapper == Tonemapper::HDRCurve || s.tonemapper == Tonemapper::Reinhard) {
       ImGui::SliderFloat("Peak / blanco", &s.hdrPeak, 1.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
       help("Valor HDR que se mapea al blanco. Más alto = más detalle en luces fuertes.");

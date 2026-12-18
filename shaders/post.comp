@@ -30,6 +30,78 @@ float lottes(float x, float peak, float shoulder, float contrast) {
   return clamp(xa / (pow(xa, d) * b + c), 0.0, 1.0);
 }
 
+// --- AgX (Troy Sobotka; ajuste polinómico de Benjamin Wrensch) con el look "Punchy" de Blender ------
+vec3 agxContrast(vec3 x) {  // sigmoide de AgX aproximada con un polinomio de grado 6
+  vec3 x2 = x * x, x4 = x2 * x2;
+  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+vec3 agxPunchy(vec3 c) {
+  const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                          0.0784335999999992, 0.878468636469772, 0.0784336,
+                          0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+  const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                           -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                           -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+  const float minEv = -12.47393, maxEv = 4.026069;
+  vec3 v = inset * c;
+  v = (clamp(log2(max(v, vec3(1e-10))), minEv, maxEv) - minEv) / (maxEv - minEv);
+  v = clamp(agxContrast(v), 0.0, 1.0);
+  // Look Punchy (Blender): potencia 1.35 y saturación 1.4 en el espacio codificado
+  float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  v = pow(v, vec3(1.35));
+  v = luma + 1.4 * (v - luma);
+  v = outset * max(v, vec3(0.0));
+  return clamp(pow(max(v, vec3(0.0)), vec3(2.2)), 0.0, 1.0);  // a lineal de pantalla
+}
+
+// --- ACES 2.0 (aproximación) ------------------------------------------------------------------------
+// Curva de tono exacta de ACES 2.0 para SDR de 100 nits (gris 0.18 -> 10 nits, 128 -> blanco) aplicada a
+// la luminancia. El color se mantiene en Oklab con el tono (hue) fijo, en vez del espacio JMh de
+// Hellwig 2022 de la referencia; la saturación sigue a la luminosidad y lo que se sale de sRGB se lleva
+// hacia un punto de luminosidad 0.3 (como el "focus" de ACES 2.0): un rojo brillante pierde algo de luz
+// antes que volverse rosa (lava de demo_house: tono +1.3°, 90% de la saturación del HDR; con 0.6, 76%).
+// Sin las tablas de cúspide ni la compresión de croma de la referencia.
+float aces2Tonescale(float x) {
+  const float g = 1.15, t1 = 0.04, m2 = 1.04710, s2 = 0.91986;  // n = n_r = 100 nits (derivadas en C)
+  float f = m2 * pow(max(x, 0.0) / (x + s2), g);
+  return max(0.0, f * f / (f + t1));
+}
+vec3 linToOklab(vec3 c) {
+  vec3 lms = vec3(dot(c, vec3(0.4122214708, 0.5363325363, 0.0514459929)),
+                  dot(c, vec3(0.2119034982, 0.6806995451, 0.1073969566)),
+                  dot(c, vec3(0.0883024619, 0.2817188376, 0.6299787005)));
+  lms = sign(lms) * pow(abs(lms), vec3(1.0 / 3.0));
+  return vec3(dot(lms, vec3(0.2104542553, 0.7936177850, -0.0040720468)),
+              dot(lms, vec3(1.9779984951, -2.4285922050, 0.4505937099)),
+              dot(lms, vec3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+vec3 oklabToLin(vec3 c) {
+  vec3 lms = vec3(c.x + 0.3963377774 * c.y + 0.2158037573 * c.z,
+                  c.x - 0.1055613458 * c.y - 0.0638541728 * c.z,
+                  c.x - 0.0894841775 * c.y - 1.2914855480 * c.z);
+  lms = lms * lms * lms;
+  return vec3(dot(lms, vec3(4.0767416621, -3.3077115913, 0.2309699292)),
+              dot(lms, vec3(-1.2684380046, 2.6097574011, -0.3413193965)),
+              dot(lms, vec3(-0.0041960863, -0.7034186147, 1.7076147010)));
+}
+bool inGamut(vec3 c) { return all(greaterThanEqual(c, vec3(-1e-4))) && all(lessThanEqual(c, vec3(1.0 + 1e-4))); }
+vec3 aces2(vec3 c) {
+  float Y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (Y <= 1e-8) return vec3(0.0);
+  vec3 lab = linToOklab(c);
+  float Lt = pow(aces2Tonescale(Y), 1.0 / 3.0);   // L de Oklab de un gris con la luminancia de salida
+  vec2 ab = lab.yz * (Lt / max(lab.x, 1e-6));      // misma saturación relativa (C/L) y mismo tono
+  vec3 o = vec3(Lt, ab);
+  if (inGamut(oklabToLin(o))) return clamp(oklabToLin(o), 0.0, 1.0);
+  // Fuera de sRGB: búsqueda binaria hacia (Lf, 0) con el tono fijo
+  float Lf = min(Lt, 0.3), lo = 0.0, hi = 1.0;
+  for (int i = 0; i < 12; ++i) {
+    float s = 0.5 * (lo + hi);
+    if (inGamut(oklabToLin(vec3(mix(Lt, Lf, s), ab * (1.0 - s))))) hi = s; else lo = s;
+  }
+  return clamp(oklabToLin(vec3(mix(Lt, Lf, hi), ab * (1.0 - hi))), 0.0, 1.0);
+}
+
 vec3 tonemap(vec3 c) {
   if (pp.tonemapper == 1u) return acesFitted(c);
   if (pp.tonemapper == 2u) {
@@ -39,6 +111,8 @@ vec3 tonemap(vec3 c) {
     float mapped = lottes(m, pp.hdrPeak, pp.hdrShoulder, pp.hdrContrast);
     return c * (mapped / m);
   }
+  if (pp.tonemapper == 4u) return agxPunchy(c);
+  if (pp.tonemapper == 5u) return aces2(c);
   if (pp.tonemapper == 3u) {
     float w2 = pp.hdrPeak * pp.hdrPeak;
     return clamp(c * (1.0 + c / w2) / (1.0 + c), 0.0, 1.0);

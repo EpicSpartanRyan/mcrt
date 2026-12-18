@@ -157,7 +157,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "warmth", s.warmth); get(o, "bloom", s.bloom); get(o, "bloomIntensity", s.bloomIntensity);
       get(o, "bloomThreshold", s.bloomThreshold); get(o, "bloomRadius", s.bloomRadius);
       get(o, "bloomLocalContrast", s.bloomLocalContrast);
-      s.tonemapper = Tonemapper(std::clamp(tm, 0, 3));
+      s.tonemapper = Tonemapper(std::clamp(tm, 0, kTonemapperCount - 1));
     }
     if (j.contains("export")) {
       auto& o = j["export"];

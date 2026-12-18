@@ -7,7 +7,8 @@
 
 namespace mcrt {
 
-enum class Tonemapper : int { Linear = 0, ACES = 1, HDRCurve = 2, Reinhard = 3 };
+enum class Tonemapper : int { Linear = 0, ACES = 1, HDRCurve = 2, Reinhard = 3, AgXPunchy = 4, ACES2 = 5 };
+constexpr int kTonemapperCount = 6;
 
 struct RenderSettings {
   // --- Sol y cielo (reinician la acumulación) ---
@@ -94,12 +95,12 @@ struct RenderSettings {
   float moveSpeed = 1.0f;
 
   // --- Post (no reinician la acumulación) ---
-  float      exposure = 0.0f;     // EV
+  float      exposure = 0.55f;    // EV (+0.55 con ACES 2.0: misma luma media que la curva HDR a 0 EV en demo_house)
   float      contrast = 1.0f;
   float      saturation = 1.0f;
   float      vibrance = 0.15f;
   float      gamma = 2.2f;
-  Tonemapper tonemapper = Tonemapper::HDRCurve;
+  Tonemapper tonemapper = Tonemapper::ACES2;  // tono de la lava preservado (+1.3°), sol a blanco limpio
   float      hdrPeak = 16.0f;
   float      hdrShoulder = 0.97f;
   float      hdrContrast = 1.35f;
@@ -107,12 +108,12 @@ struct RenderSettings {
   // Bloom dual-Kawase en HDR (antes del tonemapping)
   bool       bloom = true;
   // Calibrado en demo_house y forest2: una cara al sol vale 0.2-0.5 en HDR, la sombra 0.06-0.1, el
-  // cielo ~0.9, la lava ~5. Con umbral 0.15 y contraste local 1.4 brillan cantos y bordes al sol y no
-  // el cielo ni el agua lisa.
-  float      bloomIntensity = 2.5f;   // cuánto se suma el halo
-  float      bloomThreshold = 0.15f;  // brillo (ya expuesto) a partir del que algo brilla
+  // cielo ~0.9, la lava ~5. Contraste local > 1 hace que brillen cantos y bordes al sol y no el cielo
+  // ni el agua lisa. Valores por defecto: los que el usuario ajustó a ojo en demo_house con ACES 2.0.
+  float      bloomIntensity = 1.9f;   // cuánto se suma el halo
+  float      bloomThreshold = 0.07f;  // brillo (ya expuesto) a partir del que algo brilla
   float      bloomRadius = 0.7f;      // 0-1: halo pegado al objeto -> halo muy ancho
-  float      bloomLocalContrast = 1.4f; // brilla solo lo que supera k veces su entorno (0 = umbral absoluto)
+  float      bloomLocalContrast = 2.05f; // brilla solo lo que supera k veces su entorno (0 = umbral absoluto)
 
   // --- Exportación ---
   int exportWidth = 1920, exportHeight = 1080, exportSamples = 512;
