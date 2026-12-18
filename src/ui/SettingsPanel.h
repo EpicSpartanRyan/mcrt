@@ -24,6 +24,7 @@ struct UiStats {
   bool        converting = false;
   std::string convertStage, convertLog;
   std::string message;
+  std::string vramNote;   // la imagen de render se creó más pequeña / sin ReSTIR para que quepa la escena
   bool        exporting = false;
   float       exportProgress = 0.0f;
   std::string exportCommandHint;

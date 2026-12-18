@@ -104,7 +104,7 @@ int App::run(const AppOptions& opts) {
     std::string msg;
     auto res = converter_.poll(scene, msg);
     std::string uploadErr;
-    if (res == Converter::Result::Ready && !tracer_.setScene(scene, uploadErr)) {
+    if (res == Converter::Result::Ready && !uploadScene(scene, uploadErr)) {
       stats_.message = "ERROR: " + uploadErr;
       std::fprintf(stderr, "%s\n", stats_.message.c_str());
       ++convertSerial_;
@@ -165,6 +165,7 @@ int App::run(const AppOptions& opts) {
     stats_.hdriLoaded = loadedHdri_;
     stats_.sharcAvailable = tracer_.sharcAvailable();
     stats_.sharcStatus = tracer_.sharcStatus();
+    stats_.vramNote = viewBudget_.note;
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
     drawAiButtonAndPanel();
@@ -405,6 +406,118 @@ void App::openFile(const std::string& path, bool pickZone) {
     return;
   }
   stats_.message = "Abriendo " + pathToUtf8(u8path(path).filename()) + "...";
+}
+
+// ---------------------------------------------------------------------------------------------
+// VRAM de la imagen de render (~264 B por píxel de render con ReSTIR completo): con escenas enormes
+// se libera antes de subir la escena y se recrea al mayor tamaño que quepa, avisando en la UI.
+namespace {
+// Lo que la imagen no cuenta: DLSS-RR u OptiX al activarse. Medido en la RTX 3060 (driver 621) a 1600x900
+// y 2560x1400: DLSS-RR 245/571 MB (~26 MB + 152 B/px), OptiX 436/1052 MB (~22 MB + 287 B/px). Con margen.
+uint64_t denoiserBytes(bool dlss, bool optix, VkExtent2D rs, VkExtent2D os) {
+  const uint64_t base = 128ull << 20;  // swapchain, ImGui, imprecisión del presupuesto del driver
+  if (dlss) return base + (32ull << 20) + uint64_t(os.width) * os.height * 160;
+  if (optix) return base + (32ull << 20) + uint64_t(rs.width) * rs.height * 300;
+  return base;
+}
+struct ViewOption {
+  float        scale;
+  RestirMemory restir;
+};
+std::vector<ViewOption> viewOptions(float user) {
+  return {{user, RestirMemory::Full},
+          {user, RestirMemory::Reduced},
+          {user, RestirMemory::Off},
+          {std::min(user, 0.75f), RestirMemory::Off},
+          {std::min(user, 0.5f), RestirMemory::Off}};
+}
+VkExtent2D scaledExtent(VkExtent2D os, float s) {
+  return {std::max(1u, uint32_t(os.width * s)), std::max(1u, uint32_t(os.height * s))};
+}
+}  // namespace
+
+bool App::uploadScene(const SceneData& scene, std::string& error) {
+  vkDeviceWaitIdle(ctx_.device);
+  tracer_.destroyTarget(view_);  // se recrea en el siguiente renderFrame
+  const VkExtent2D os = swap_.extent;
+  const ViewOption smallest = viewOptions(std::clamp(settings_.renderScale, 0.25f, 1.0f)).back();
+  const VkExtent2D rsMin = scaledExtent(os, smallest.scale);
+  const uint64_t reserve = PathTracer::estimateTargetBytes(rsMin, os, smallest.restir) +
+                           denoiserBytes(settings_.dlssRR && dlss_.available(), settings_.optixDenoiser && optix_.available(), rsMin, os);
+  const bool ok = tracer_.setScene(scene, error, reserve);
+  planViewBudget();
+  return ok;
+}
+
+void App::planViewBudget() {
+  viewBudget_ = ViewBudget{};
+  const uint64_t free = ctx_.freeDeviceMemory();  // con view_ sin crear
+  if (!free || !tracer_.hasScene()) return;       // sin VK_EXT_memory_budget no se limita
+  const VkExtent2D os = swap_.extent;
+  const float user = std::clamp(settings_.renderScale, 0.25f, 1.0f);
+  const auto opts = viewOptions(user);
+  size_t pick = opts.size() - 1;  // la más pequeña ya se reservó en setScene
+  const bool dlss = settings_.dlssRR && dlss_.available(), optix = settings_.optixDenoiser && optix_.available();
+  for (size_t i = 0; i < opts.size(); ++i) {
+    const VkExtent2D rs = scaledExtent(os, opts[i].scale);
+    if (PathTracer::estimateTargetBytes(rs, os, opts[i].restir) + denoiserBytes(dlss, optix, rs, os) <= free) {
+      pick = i;
+      break;
+    }
+  }
+  if (pick == 0) return;
+  viewBudget_.maxScale = opts[pick].scale;
+  viewBudget_.restir = opts[pick].restir;
+  std::string what;
+  if (opts[pick].scale < user) what = "render interno al " + std::to_string(int(opts[pick].scale * 100 + 0.5f)) + " % de la ventana";
+  if (settings_.restir && opts[pick].restir != RestirMemory::Full)
+    what += std::string(what.empty() ? "" : " y ") +
+            (opts[pick].restir == RestirMemory::Off ? "ReSTIR apagado" : "ReSTIR sin reuso temporal");
+  if (!what.empty())
+    viewBudget_.note = "AVISO: la escena deja poca VRAM libre (" + std::to_string(free >> 20) + " MB): " + what +
+                       ". Con menos zona o menos altura vuelve a la calidad normal.";
+}
+
+bool App::ensureViewTarget() {
+  const VkExtent2D os = swap_.extent;
+  const float user = std::clamp(settings_.renderScale, 0.25f, 1.0f);
+  const VkExtent2D rs = scaledExtent(os, std::min(user, viewBudget_.maxScale));
+  if (view_.valid() && view_.renderSize.width == rs.width && view_.renderSize.height == rs.height &&
+      view_.outputSize.width == os.width && view_.outputSize.height == os.height &&
+      view_.restirMemory == viewBudget_.restir)
+    return true;
+  const uint64_t before = ctx_.deviceMemoryUsage();
+  try {
+    VkThrowScope throwOnFailure;
+    tracer_.createTarget(view_, rs, os, viewBudget_.restir);
+  } catch (const VkError& e) {  // createTarget ya liberó lo que llegó a reservar
+    // No cabe (ventana más grande, otra app ocupó VRAM...): el siguiente escalón, y si no hay, sin imagen
+    const auto opts = viewOptions(user);
+    size_t next = 0;
+    while (next < opts.size() && !(opts[next].scale < std::min(user, viewBudget_.maxScale) ||
+                                   (opts[next].scale == std::min(user, viewBudget_.maxScale) &&
+                                    int(opts[next].restir) > int(viewBudget_.restir))))
+      ++next;
+    if (next >= opts.size()) {
+      stats_.message = std::string("ERROR: no cabe la imagen de render en la VRAM (") + e.what() +
+                       "). Reduce la zona o cierra otras aplicaciones que usen la GPU.";
+      return false;
+    }
+    viewBudget_.maxScale = opts[next].scale;
+    viewBudget_.restir = opts[next].restir;
+    viewBudget_.note = "AVISO: no cabía la imagen de render en la VRAM: se crea al " +
+                       std::to_string(int(opts[next].scale * 100 + 0.5f)) + " % de la ventana" +
+                       (opts[next].restir == RestirMemory::Full ? "" : opts[next].restir == RestirMemory::Off ? ", sin ReSTIR" : ", ReSTIR sin reuso temporal") + ".";
+    return false;
+  }
+  const uint64_t after = ctx_.deviceMemoryUsage();
+  std::printf("[vram] imagen de render %ux%u -> %ux%u (ReSTIR %s): +%.0f MB (estimado %.0f)\n", rs.width, rs.height,
+              os.width, os.height,
+              view_.restirMemory == RestirMemory::Full ? "completo" : view_.restirMemory == RestirMemory::Off ? "apagado" : "reducido",
+              after > before ? double(after - before) / double(1 << 20) : 0.0,
+              double(PathTracer::estimateTargetBytes(rs, os, view_.restirMemory)) / double(1 << 20));
+  needReset_ = true;
+  return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -763,6 +876,9 @@ void App::renderFrame() {
     pendingQuickShot_.clear();
   }
 
+  // La imagen de render antes de adquirir el swapchain: si no cabe, este frame no se dibuja
+  if (!ensureViewTarget()) return;
+
   uint32_t imageIndex = 0;
   VkResult ar = vkAcquireNextImageKHR(ctx_.device, swap_.handle, UINT64_MAX, acquireSem_, VK_NULL_HANDLE, &imageIndex);
   if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -771,19 +887,17 @@ void App::renderFrame() {
   }
   VK_CHECK(vkResetFences(ctx_.device, 1, &frameFence_));
 
-  // Tamaños: salida = ventana, render = ventana * escala
-  VkExtent2D os = swap_.extent;
-  float scale = std::clamp(settings_.renderScale, 0.25f, 1.0f);
-  VkExtent2D rs = {std::max(1u, uint32_t(os.width * scale)), std::max(1u, uint32_t(os.height * scale))};
-  if (!view_.valid() || view_.renderSize.width != rs.width || view_.renderSize.height != rs.height ||
-      view_.outputSize.width != os.width || view_.outputSize.height != os.height) {
-    tracer_.createTarget(view_, rs, os);
-    needReset_ = true;
-  }
+  // Tamaños: salida = ventana, render = ventana * escala (ver ensureViewTarget)
+  const VkExtent2D os = view_.outputSize, rs = view_.renderSize;
 
+  // DLSS-RR y OptiX reservan su memoria al activarse: se apunta lo que ocupan (calibra denoiserBytes)
+  const uint64_t usageBefore = ctx_.deviceMemoryUsage();
   bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os, settings_.dlssPreset);
   bool optixActive = !dlssActive && settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
                      optix_.ensureSize(rs);
+  if (const uint64_t usageAfter = ctx_.deviceMemoryUsage(); usageAfter > usageBefore + (16ull << 20))
+    std::printf("[vram] %s %ux%u: +%.0f MB\n", dlssActive ? "DLSS-RR" : "OptiX", rs.width, rs.height,
+                double(usageAfter - usageBefore) / double(1 << 20));
   stats_.dlssActive = dlssActive;
   stats_.optixActive = optixActive;
 

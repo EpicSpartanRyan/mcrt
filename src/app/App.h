@@ -57,6 +57,10 @@ private:
   void handleInput(float dt);
   void processUiRequests();
   void renderFrame();
+  // Sube la escena con la imagen de render liberada y después elige el tamaño de imagen que cabe
+  bool uploadScene(const SceneData& scene, std::string& error);
+  void planViewBudget();     // viewBudget_ según la VRAM libre (sin imagen de render creada)
+  bool ensureViewTarget();   // crea view_ si hace falta; false = no cabía (se baja el presupuesto)
   void finishExport();
   // false (con el error en stats_.message) si no cabe en la VRAM: el visor sigue igual
   bool startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
@@ -97,6 +101,12 @@ private:
   RenderSettings  settings_;
   UiRequests      requests_;
   UiStats         stats_;
+  // Tamaño de la imagen de render que cabe junto a la escena (ver planViewBudget)
+  struct ViewBudget {
+    float        maxScale = 1.0f;
+    RestirMemory restir = RestirMemory::Full;
+    std::string  note;
+  } viewBudget_;
   // Selector de zona (mapa 2D desde arriba)
   ZoneSelector    zone_;
   MapBuilder      mapBuilder_;

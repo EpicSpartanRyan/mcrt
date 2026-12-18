@@ -52,7 +52,11 @@ public:
   void destroy();
 
   // Sube geometría/texturas y construye BLAS/TLAS. false (sin escena) si no cabe en la VRAM.
-  bool setScene(const SceneData& scene, std::string& error);
+  // reserveBytes: VRAM que tiene que quedar libre después (la imagen de render más pequeña que se
+  // aceptaría crear): si no, la escena se rechaza con el error antes de reservar nada.
+  bool setScene(const SceneData& scene, std::string& error, uint64_t reserveBytes = 0);
+  // VRAM que ocuparía 'scene' en la GPU (estimación calibrada; ver SceneAccel::estimateBytes)
+  static uint64_t estimateSceneBytes(const SceneData& scene);
   void clearScene();
   // HDRI de iluminación (nullptr = ninguno: textura negra 1x1). Reinicia la acumulación.
   void setEnvironment(const EnvironmentData* env);
@@ -116,6 +120,7 @@ private:
   std::vector<Image> textures_;
   SceneAccel accel_;
   uint32_t lightCount_ = 0;
+  float    posScale_ = 1.0f;  // tamaño (bloques) de la unidad de PackedVertex
 
   // HDRI
   Image envImage_;

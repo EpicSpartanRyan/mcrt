@@ -1,5 +1,7 @@
 #include "renderer/AccelStructure.h"
 
+#include "renderer/VertexPacking.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -35,36 +37,63 @@ static void asBarrier(VkCommandBuffer cmd) {
 }
 
 uint64_t SceneAccel::estimateBytes(uint32_t triCount, uint32_t vertexCount) {
-  // Cifras orientativas de GPUs RTX: ~64 B/triángulo sin compactar, ~45% tras compactar, y la
-  // construcción de un bloque necesita su BLAS sin compactar más la memoria temporal.
+  // Medido en una RTX 3060 (driver 621) con mundos reales (MD.zip, 4.4 M y 24 M triángulos): 20.5-20.6
+  // B/triángulo compactado; construir un bloque de 2 M necesita 182 MB (BLAS sin compactar + temporal).
   (void)vertexCount;
   uint64_t chunk = std::min<uint64_t>(triCount, kTrisPerBlas);
-  return uint64_t(triCount) * 29 + chunk * 64 * 2;
+  return uint64_t(triCount) * 21 + chunk * 96;
 }
 
-void SceneAccel::build(const VulkanContext& ctx, const Buffer& vertices, uint32_t vertexCount, uint32_t vertexStride,
-                       const Buffer& indices, uint32_t triCount, uint32_t opaqueTris) {
+void SceneAccel::build(const VulkanContext& ctx, const std::vector<gpu::Vertex>& vertices,
+                       const std::vector<uint32_t>& indices, float positionScale, uint32_t triCount, uint32_t opaqueTris) {
   // --- Bloques de triángulos contiguos, sin mezclar opacos y alpha test --------------------
-  struct Part { uint32_t first, count; bool opaque; };
+  // vmin/vmax: rango de vértices que usa el bloque (compactVertices los numera por primer uso, así
+  // que es casi contiguo); la copia temporal de posiciones cubre solo ese rango.
+  struct Part { uint32_t first, count; bool opaque; uint32_t vmin = 0, vmax = 0; };
   std::vector<Part> parts;
   uint32_t perBlas = kTrisPerBlas;
   if (const char* e = std::getenv("MCRT_BLAS_TRIS")) perBlas = std::max(1024u, uint32_t(std::atoi(e)));  // pruebas
   for (Part range : {Part{0, opaqueTris, true}, Part{opaqueTris, triCount - opaqueTris, false}})
     for (uint32_t f = 0; f < range.count; f += perBlas)
       parts.push_back({range.first + f, std::min(perBlas, range.count - f), range.opaque});
+  for (Part& p : parts) {
+    p.vmin = UINT32_MAX;
+    for (size_t i = size_t(p.first) * 3; i < size_t(p.first + p.count) * 3; ++i) {
+      p.vmin = std::min(p.vmin, indices[i]);
+      p.vmax = std::max(p.vmax, indices[i]);
+    }
+    if (p.vmin > p.vmax) p.vmin = p.vmax = 0;
+  }
+  const float invScale = 1.0f / positionScale;
+  constexpr VkBufferUsageFlags inputUsage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+  // Posiciones (float) e índices locales del bloque, en memoria visible por CPU
+  auto makeInputs = [&](const Part& part, Buffer& vbuf, Buffer& ibuf) {
+    const uint32_t nv = part.vmax - part.vmin + 1;
+    vbuf = createBuffer(ctx, VkDeviceSize(nv) * 12, inputUsage, MemoryUsage::CpuToGpu);
+    float* pos = static_cast<float*>(vbuf.mapped);
+    for (uint32_t v = 0; v < nv; ++v) {
+      const glm::vec3 p = unpackPosition(packVertex(vertices[part.vmin + v], positionScale), invScale);
+      pos[v * 3 + 0] = p.x;
+      pos[v * 3 + 1] = p.y;
+      pos[v * 3 + 2] = p.z;
+    }
+    ibuf = createBuffer(ctx, VkDeviceSize(part.count) * 12, inputUsage, MemoryUsage::CpuToGpu);
+    uint32_t* idx = static_cast<uint32_t*>(ibuf.mapped);
+    for (size_t i = 0; i < size_t(part.count) * 3; ++i) idx[i] = indices[size_t(part.first) * 3 + i] - part.vmin;
+  };
 
-  auto geometryFor = [&](const Part& part) {
+  auto geometryFor = [&](const Part& part, VkDeviceAddress vertexAddr = 0, VkDeviceAddress indexAddr = 0) {
     VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
     g.flags = part.opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
     auto& t = g.geometry.triangles;
     t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
     t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-    t.vertexData.deviceAddress = vertices.address;
-    t.vertexStride = vertexStride;
-    t.maxVertex = vertexCount ? vertexCount - 1 : 0;
+    t.vertexData.deviceAddress = vertexAddr;
+    t.vertexStride = 12;
+    t.maxVertex = part.vmax - part.vmin;
     t.indexType = VK_INDEX_TYPE_UINT32;
-    t.indexData.deviceAddress = indices.address + VkDeviceAddress(part.first) * 3 * sizeof(uint32_t);
+    t.indexData.deviceAddress = indexAddr;
     return g;
   };
   auto buildInfo = [](const VkAccelerationStructureGeometryKHR* g) {
@@ -89,13 +118,17 @@ void SceneAccel::build(const VulkanContext& ctx, const Buffer& vertices, uint32_
     asSizes[i] = sizes.accelerationStructureSize;
     maxScratch = std::max(maxScratch, sizes.buildScratchSize);
   }
+  buildPeakBytes = maxScratch + (asSizes.empty() ? 0 : *std::max_element(asSizes.begin(), asSizes.end()));
+  size_t maxInput = 0;  // las entradas temporales van a la RAM del sistema (CpuToGpu grande), no a la VRAM
+  for (const Part& p : parts) maxInput = std::max(maxInput, size_t(p.vmax - p.vmin + 1) * 12 + size_t(p.count) * 12);
+  buildInputBytes = maxInput;
 
   VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
   qci.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
   qci.queryCount = 1;
   VkQueryPool query = VK_NULL_HANDLE;
   VK_CHECK(vkCreateQueryPool(ctx.device, &qci, nullptr, &query));
-  Buffer scratch;
+  Buffer scratch, vin, iin;
   AccelStructure tmp;
   try {
     scratch = createBuffer(ctx, maxScratch + ctx.asScratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::GpuOnly);
@@ -105,7 +138,8 @@ void SceneAccel::build(const VulkanContext& ctx, const Buffer& vertices, uint32_
     for (size_t i = 0; i < parts.size(); ++i) {
       // 1) construir sin compactar
       createAS(ctx, tmp, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, asSizes[i]);
-      auto g = geometryFor(parts[i]);
+      makeInputs(parts[i], vin, iin);
+      auto g = geometryFor(parts[i], vin.address, iin.address);
       auto bi = buildInfo(&g);
       bi.dstAccelerationStructure = tmp.handle;
       bi.scratchData.deviceAddress = alignUp(scratch.address, ctx.asScratchAlignment);
@@ -117,7 +151,9 @@ void SceneAccel::build(const VulkanContext& ctx, const Buffer& vertices, uint32_
       vkx.cmdBuildAS(cmd, 1, &bi, &pr);
       asBarrier(cmd);
       vkx.cmdWriteASProperties(cmd, 1, &tmp.handle, VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, query, 0);
-      ctx.endOneTime(cmd);
+      ctx.endOneTime(cmd);  // síncrono: las entradas ya no hacen falta
+      destroyBuffer(ctx, vin);
+      destroyBuffer(ctx, iin);
       VkDeviceSize compact = 0;
       VK_CHECK(vkGetQueryPoolResults(ctx.device, query, 0, 1, sizeof(compact), &compact, sizeof(compact),
                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
@@ -178,6 +214,8 @@ void SceneAccel::build(const VulkanContext& ctx, const Buffer& vertices, uint32_
     vkDeviceWaitIdle(ctx.device);
     destroyAS(ctx, tmp);
     destroyBuffer(ctx, scratch);
+    destroyBuffer(ctx, vin);
+    destroyBuffer(ctx, iin);
     vkDestroyQueryPool(ctx.device, query, nullptr);
     destroy(ctx);
     throw;

@@ -19,6 +19,7 @@ struct MeshTri {
   uint32_t material;
   uint32_t tile = 0;   // 0 = UV normales; si no, índice+1 en tileRects (cara fusionada)
   uint32_t randomRotation = 0;  // el bloque tiene variantes de rotación aleatoria en Minecraft
+  uint32_t leaves = 0;          // cara de un bloque de hojas (ver cullInteriorFaces)
 };
 
 // Bloques cuyas variantes de modelo en Minecraft son rotaciones/espejos al azar (blockstates)
@@ -33,6 +34,10 @@ struct GreedyStats {
 GreedyStats greedyMerge(std::vector<MeshTri>& tris, std::vector<gpu::Vertex>& verts,
                         const std::vector<gpu::Material>& materials, std::vector<glm::vec4>& tileRects,
                         uint32_t maxSize = 64);
+
+// Quita las caras 1x1 que dos bloques marcados con 'leaves' comparten (la +X de uno y la -X del vecino en
+// el mismo plano...): nunca se ven desde fuera de la copa del árbol. Devuelve cuántas caras quitó.
+size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts);
 
 // Elimina los vértices que ningún triángulo usa y renumera los índices.
 void compactVertices(std::vector<std::vector<MeshTri>*> lists, std::vector<gpu::Vertex>& verts);

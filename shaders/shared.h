@@ -44,11 +44,21 @@ using uint  = uint32_t;
 
 #define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 
-// 16 bytes: con decenas de millones de triángulos los vértices son lo que más VRAM ocupa.
+// Vértice en CPU (cargador, greedy meshing) y ya decodificado en el shader.
 // Sin normal: el cargador ordena cada triángulo para que su winding dé la normal del GLB.
 struct Vertex {
   vec3  pos;
   uint  uv;          // UV del atlas como unorm16x2
+};
+
+// Vértice en la GPU: 12 bytes (con decenas de millones de triángulos los vértices son lo que más VRAM
+// ocupa). Posición en enteros de FrameUniforms::posScale (1/512 de bloque si la escena cabe):
+// p0 = x (22 bits con signo) | bits 0-9 de y << 22; p1 = z (22 bits con signo) | bits 10-19 de y << 22.
+// El BLAS se construye con las mismas posiciones decodificadas (VertexPacking.h).
+struct PackedVertex {
+  uint  p0;
+  uint  p1;
+  uint  uv;
 };
 
 // triMaterial[t] = índice de material (16 bits bajos) | pdf de luz por área en bfloat16 (16 altos)
@@ -93,7 +103,7 @@ struct FrameUniforms {
   uint  lightCount;
   uint  flags;
   uint  instanceCount; // instancias del TLAS (un BLAS por bloque de triángulos)
-  uint  pad0;
+  float posScale;     // tamaño de la unidad de PackedVertex en bloques (1/2^k)
   vec4  envParams;    // HDRI: x = rotación (rad), y = intensidad, z = ancho, w = alto de la distribución
   // SHaRC (caché de radiancia): direcciones de buffer como (lo, hi)
   vec4  sharcParams;  // x = escala de escena (1/tamaño de vóxel), y = escala de radiancia, z = frames de acumulación, w = frames sin muestras antes de desalojar

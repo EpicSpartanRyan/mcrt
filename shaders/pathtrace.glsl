@@ -41,7 +41,7 @@
 #endif
 
 layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
-layout(set = 0, binding = 1, std430) readonly buffer Vertices  { Vertex vertices[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Vertices  { PackedVertex vertices[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Indices   { uint indices[]; };
 layout(set = 0, binding = 3, std430) readonly buffer TriMat    { uint triMaterial[]; };
 layout(set = 0, binding = 4, std430) readonly buffer Materials { Material materials[]; };
@@ -109,6 +109,18 @@ Material triMat(uint tri) { return materials[triMaterial[tri] & TRI_MATERIAL_MAS
 // pdf (por unidad de área) de elegir este triángulo como luz en la NEE; 0 si no es luz
 float triLightPdfArea(uint tri) { return uintBitsToFloat(triMaterial[tri] & 0xFFFF0000u); }
 vec2 vertexUV(Vertex v) { return unpackUnorm2x16(v.uv); }
+// Decodifica un PackedVertex (igual que unpackPosition en VertexPacking.h: el BLAS usa las mismas posiciones)
+Vertex vtx(uint i) {
+  PackedVertex p = vertices[i];
+  int x = int(p.p0 << 10) >> 10;
+  int z = int(p.p1 << 10) >> 10;
+  uint uy = (p.p0 >> 22) | ((p.p1 >> 22) << 10);
+  int y = int(uy << 12) >> 12;
+  Vertex v;
+  v.pos = vec3(float(x), float(y), float(z)) * fu.posScale;
+  v.uv = p.uv;
+  return v;
+}
 
 // Caras fusionadas por el greedy meshing: los vértices guardan coordenadas enteras en "baldosas"
 // (+32768) y el triángulo su rectángulo del atlas; la textura se repite una vez por bloque.
@@ -143,9 +155,9 @@ vec2 surfaceUV(uint tri, Vertex a, Vertex b, Vertex c, vec2 bary) {
 }
 
 vec2 triUV(uint tri, vec2 bary) {
-  Vertex a = vertices[indices[tri * 3u + 0u]];
-  Vertex b = vertices[indices[tri * 3u + 1u]];
-  Vertex c = vertices[indices[tri * 3u + 2u]];
+  Vertex a = vtx(indices[tri * 3u + 0u]);
+  Vertex b = vtx(indices[tri * 3u + 1u]);
+  Vertex c = vtx(indices[tri * 3u + 2u]);
   return surfaceUV(tri, a, b, c, bary);
 }
 
@@ -252,9 +264,9 @@ struct LightSample { vec3 pos; vec3 n; vec3 Le; float pdfArea; };
 
 LightSample lightSample(uint li, vec2 r2) {
   LightTri lt = lights[li];
-  Vertex la = vertices[indices[lt.tri * 3u + 0u]];
-  Vertex lb = vertices[indices[lt.tri * 3u + 1u]];
-  Vertex lc = vertices[indices[lt.tri * 3u + 2u]];
+  Vertex la = vtx(indices[lt.tri * 3u + 0u]);
+  Vertex lb = vtx(indices[lt.tri * 3u + 1u]);
+  Vertex lc = vtx(indices[lt.tri * 3u + 2u]);
   float su = sqrt(r2.x);
   vec2 b = vec2(su * (1.0 - r2.y), su * r2.y);
   float b0 = 1.0 - b.x - b.y;
@@ -360,9 +372,9 @@ vec3 skyRadiance(vec3 d, bool withSunDisk) {
 // Posición, UV y normal geométrica. El cargador ordena los vértices de cada triángulo para que su
 // winding dé la normal del GLB (no depende de la convención de caras del hardware RT). front = el rayo llega por fuera.
 void hitGeometry(uint tri, vec2 bary, vec3 rd, out vec3 p, out vec2 uv, out vec3 ng, out float area2, out bool front) {
-  Vertex va = vertices[indices[tri * 3u + 0u]];
-  Vertex vb = vertices[indices[tri * 3u + 1u]];
-  Vertex vc = vertices[indices[tri * 3u + 2u]];
+  Vertex va = vtx(indices[tri * 3u + 0u]);
+  Vertex vb = vtx(indices[tri * 3u + 1u]);
+  Vertex vc = vtx(indices[tri * 3u + 2u]);
   float w0 = 1.0 - bary.x - bary.y;
   p  = va.pos * w0 + vb.pos * bary.x + vc.pos * bary.y;
   uv = surfaceUV(tri, va, vb, vc, bary);

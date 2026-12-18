@@ -1,6 +1,7 @@
 #include "renderer/PathTracer.h"
 
 #include "convert/Process.h"
+#include "renderer/VertexPacking.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -264,29 +265,51 @@ void PathTracer::setEnvironment(const EnvironmentData* env) {
   sharcNeedsClear_ = true;
 }
 
-bool PathTracer::setScene(const SceneData& s, std::string& error) {
+uint64_t PathTracer::estimateSceneBytes(const SceneData& s) {
+  uint64_t texBytes = 0;
+  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4;
+  return uint64_t(s.vertices.size()) * sizeof(gpu::PackedVertex) + uint64_t(s.indices.size()) * 4 +
+         uint64_t(s.triMaterial.size()) * 4 + texBytes +
+         SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
+}
+
+bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reserveBytes) {
   clearScene();
+  auto gb = [](uint64_t b) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.1f GB", double(b) / 1e9); return std::string(buf); };
+  // Posiciones en enteros de 1/2^k bloque (vértices de 12 bytes)
+  const int posBits = packedPositionBits(s.vertices);
+  if (posBits < 0) {
+    error = "La escena es demasiado grande para las posiciones de 22 bits (más de 131072 bloques desde el centro).";
+    return false;
+  }
+  const float posScale = std::ldexp(1.0f, posBits);
   // Comprobación previa de VRAM (si el driver informa del presupuesto): mejor un aviso claro que
   // quedarse sin memoria a mitad de la subida.
   uint64_t texBytes = 0;
   for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4;
-  const uint64_t need = uint64_t(s.vertices.size()) * sizeof(gpu::Vertex) + uint64_t(s.indices.size()) * 4 +
-                        uint64_t(s.triMaterial.size()) * 4 + texBytes +
-                        SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
+  const uint64_t need = estimateSceneBytes(s);
   const uint64_t avail = ctx_->freeDeviceMemory();
-  auto gb = [](uint64_t b) { char buf[32]; std::snprintf(buf, sizeof(buf), "%.1f GB", double(b) / 1e9); return std::string(buf); };
-  std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s\n", s.triangleCount(), gb(need).c_str(),
-              avail ? (", " + gb(avail) + " libres").c_str() : "");
-  if (avail && need > avail) {
-    error = "La escena no cabe en la VRAM: necesita ~" + gb(need) + " y hay " + gb(avail) + " libres (" +
-            std::to_string(s.triangleCount() / 1000000) + " M triángulos). Reduce el radio o el rango de altura.";
+  std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s%s; posiciones a 1/%d de bloque\n", s.triangleCount(),
+              gb(need).c_str(), reserveBytes ? (" + " + gb(reserveBytes) + " para la imagen").c_str() : "",
+              avail ? (", " + gb(avail) + " libres").c_str() : "", 1 << posBits);
+  if (avail && need + reserveBytes > avail) {
+    error = "La escena no cabe en la VRAM: necesita ~" + gb(need) +
+            (reserveBytes ? " (+" + gb(reserveBytes) + " para la imagen a la resolución mínima)" : std::string()) +
+            " y hay " + gb(avail) + " libres (" + std::to_string(s.triangleCount() / 1000000) +
+            " M triángulos). Reduce la zona o el rango de altura.";
     return false;
   }
+  const uint64_t usageBefore = ctx_->deviceMemoryUsage();
   VkThrowScope throwOnFailure;
   try {
-    const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    vertices_ = createDeviceBuffer(*ctx_, s.vertices.data(), s.vertices.size() * sizeof(gpu::Vertex), geomUsage);
+    const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    vertices_ = createDeviceBufferFilled(*ctx_, s.vertices.size() * sizeof(gpu::PackedVertex), sizeof(gpu::PackedVertex),
+                                         geomUsage, [&](uint8_t* dst, VkDeviceSize off, VkDeviceSize n) {
+                                           auto* out = reinterpret_cast<gpu::PackedVertex*>(dst);
+                                           const size_t first = size_t(off / sizeof(gpu::PackedVertex));
+                                           const size_t count = size_t(n / sizeof(gpu::PackedVertex));
+                                           for (size_t i = 0; i < count; ++i) out[i] = packVertex(s.vertices[first + i], posScale);
+                                         });
     indices_ = createDeviceBuffer(*ctx_, s.indices.data(), s.indices.size() * sizeof(uint32_t), geomUsage);
     triMaterial_ = createDeviceBuffer(*ctx_, s.triMaterial.data(), s.triMaterial.size() * sizeof(uint32_t),
                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -297,17 +320,30 @@ bool PathTracer::setScene(const SceneData& s, std::string& error) {
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
-    accel_.build(*ctx_, vertices_, uint32_t(s.vertices.size()), sizeof(gpu::Vertex), indices_, s.triangleCount(),
-                 s.opaqueTriCount);
+    accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {
     vkDeviceWaitIdle(ctx_->device);
     clearScene();
     error = std::string("Sin memoria de GPU al subir la escena (") + e.what() + "). Necesita ~" + gb(need) +
-            "; reduce el radio o el rango de altura.";
+            "; reduce la zona o el rango de altura.";
     return false;
   }
   lightCount_ = uint32_t(s.lights.size());
-  std::printf("[escena] %zu BLAS compactados: %s\n", accel_.blas.size(), gb(accel_.blasBytes).c_str());
+  posScale_ = 1.0f / posScale;
+  {  // Desglose real (MB) para calibrar estimateBytes y ver qué ocupa la VRAM
+    const double tris = std::max(1.0, double(s.triangleCount()));
+    auto mb = [](uint64_t b) { return double(b) / double(1 << 20); };
+    const uint64_t usageAfter = ctx_->deviceMemoryUsage();
+    std::printf("[escena] VRAM: vértices %.0f MB (%.1f B/tri), índices %.0f MB, material %.0f MB, texturas %.0f MB, "
+                "%zu BLAS compactados %.0f MB (%.1f B/tri; estimado %.1f), pico de construcción %.0f MB (+%.0f MB de entradas en RAM); "
+                "uso del proceso %+.0f MB (%.1f B/tri)\n",
+                mb(vertices_.size), double(vertices_.size) / tris, mb(indices_.size), mb(triMaterial_.size), mb(texBytes),
+                accel_.blas.size(), mb(accel_.blasBytes), double(accel_.blasBytes) / tris,
+                double(SceneAccel::estimateBytes(s.triangleCount(), 0) -
+                       std::min<uint64_t>(s.triangleCount(), SceneAccel::kTrisPerBlas) * 96) / tris,
+                mb(accel_.buildPeakBytes), mb(accel_.buildInputBytes), usageAfter >= usageBefore ? mb(usageAfter - usageBefore) : -mb(usageBefore - usageAfter),
+                usageAfter >= usageBefore ? double(usageAfter - usageBefore) / tris : 0.0);
+  }
 
   sceneCopyLite_ = SceneData{};
   sceneCopyLite_.boundsMin = s.boundsMin;
@@ -527,6 +563,7 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
   fu.accumulated = (fu.flags & FLAG_ACCUMULATE) ? t.accumulated : 0;
   fu.lightCount = lightCount_;
   fu.instanceCount = uint32_t(accel_.blas.size());
+  fu.posScale = posScale_;
   fu.sceneAddr = glm::uvec4(uint32_t(accel_.instanceBase.address), uint32_t(accel_.instanceBase.address >> 32),
                             uint32_t(tileRects_.address), uint32_t(tileRects_.address >> 32));
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));

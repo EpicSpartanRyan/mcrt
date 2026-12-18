@@ -79,6 +79,11 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copia el error y el log de conversión al portapapeles");
     }
   }
+  if (!st.vramNote.empty()) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "%s", st.vramNote.c_str());
+    ImGui::PopTextWrapPos();
+  }
   ImGui::Separator();
 
   // --- Sol y cielo ----------------------------------------------------------------

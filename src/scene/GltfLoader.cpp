@@ -192,6 +192,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
     if (node.mesh >= 0) {
       BlockInfo block = classifyBlock(name);
       const uint32_t randomRot = hasRandomRotation(block.id) ? 1u : 0u;
+      const uint32_t leaves = block.id.find("leaves") != std::string::npos ? 1u : 0u;
       ++out.blockCount;
       if (block.emitMode) ++out.emissiveBlockCount;
       glm::mat3 nrm = glm::transpose(glm::inverse(glm::mat3(world)));
@@ -261,7 +262,7 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
             const glm::vec3 &pa = out.vertices[base + a].pos, &pb = out.vertices[base + b].pos, &pc = out.vertices[base + c].pos;
             if (glm::dot(glm::cross(pb - pa, pc - pa), normals[a] + normals[b] + normals[c]) < 0.0f) std::swap(b, c);
           }
-          dst.push_back({base + a, base + b, base + c, mat, 0, randomRot});
+          dst.push_back({base + a, base + b, base + c, mat, 0, randomRot, leaves});
         }
       }
     }
@@ -283,6 +284,15 @@ bool loadGlbScenes(const std::vector<std::string>& paths, SceneData& out, std::s
   if (out.materials.size() > TRI_MATERIAL_MASK) {
     error = "Demasiados materiales distintos (" + std::to_string(out.materials.size()) + ")";
     return false;
+  }
+
+  // Caras entre dos bloques de hojas: no se ven desde fuera de la copa (MCRT_KEEP_LEAF_FACES=1 las deja)
+  if (!std::getenv("MCRT_KEEP_LEAF_FACES")) {
+    const size_t before = otherTris.size();
+    const size_t faces = cullInteriorFaces(otherTris, out.vertices);
+    if (faces)
+      std::printf("[escena] hojas: %zu caras interiores quitadas (%zu -> %zu triángulos con transparencia)\n", faces,
+                  before, otherTris.size());
   }
 
   // Greedy meshing: caras de bloque vecinas con la misma textura -> rectángulos grandes

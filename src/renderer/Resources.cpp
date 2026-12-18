@@ -72,10 +72,20 @@ void destroyBuffer(const VulkanContext& ctx, Buffer& b) {
 }
 
 Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSize size, VkBufferUsageFlags usage) {
-  if (size == 0) size = 16;  // los buffers vacíos siguen necesitando un binding válido
+  return createDeviceBufferFilled(ctx, size, 1, usage, [&](uint8_t* dst, VkDeviceSize off, VkDeviceSize n) {
+    if (data) std::memcpy(dst, static_cast<const uint8_t*>(data) + off, size_t(n));
+    else std::memset(dst, 0, size_t(n));
+  });
+}
+
+Buffer createDeviceBufferFilled(const VulkanContext& ctx, VkDeviceSize size, VkDeviceSize elemSize,
+                                VkBufferUsageFlags usage, const BufferFill& fill) {
+  const bool empty = size == 0;
+  if (empty) size = 16;  // los buffers vacíos siguen necesitando un binding válido
   Buffer dst = createBuffer(ctx, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuOnly);
-  // Subida por trozos de 64 MiB: no hace falta una copia completa en memoria compartida
-  const VkDeviceSize chunk = std::min<VkDeviceSize>(size, 64ull << 20);
+  // Subida por trozos de ~64 MiB (elementos enteros): no hace falta una copia completa en memoria compartida
+  elemSize = std::max<VkDeviceSize>(1, elemSize);
+  const VkDeviceSize chunk = std::min<VkDeviceSize>(size, std::max(elemSize, ((64ull << 20) / elemSize) * elemSize));
   Buffer staging;
   try {
     staging = createBuffer(ctx, chunk, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
@@ -85,8 +95,8 @@ Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSi
   }
   for (VkDeviceSize off = 0; off < size; off += chunk) {
     VkDeviceSize n = std::min(chunk, size - off);
-    if (data) std::memcpy(staging.mapped, static_cast<const uint8_t*>(data) + off, size_t(n));
-    else std::memset(staging.mapped, 0, size_t(n));
+    if (empty) std::memset(staging.mapped, 0, size_t(n));
+    else fill(static_cast<uint8_t*>(staging.mapped), off, n);
     VkCommandBuffer cmd = ctx.beginOneTime();
     VkBufferCopy region{0, off, n};
     vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &region);

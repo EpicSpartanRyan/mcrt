@@ -243,6 +243,70 @@ GreedyStats greedyMerge(std::vector<MeshTri>& tris, std::vector<gpu::Vertex>& ve
   return st;
 }
 
+size_t cullInteriorFaces(std::vector<MeshTri>& tris, const std::vector<gpu::Vertex>& verts) {
+  // Clave: eje, plano y celda (enteros) de una cara 1x1 alineada a la rejilla -> primer triángulo de
+  // cada cara con normal positiva / negativa
+  struct Faces { int64_t pos = -1, neg = -1; };
+  std::unordered_map<uint64_t, Faces> faces;
+  auto key = [](int axis, int64_t plane, int64_t u, int64_t v) {
+    // 20 bits por coordenada (+-524288 bloques) y 2 de eje: sobra para cualquier escena que quepa en VRAM
+    auto c = [](int64_t x) { return uint64_t(x + (1 << 19)) & 0xFFFFF; };
+    return uint64_t(axis) << 60 | c(plane) << 40 | c(u) << 20 | c(v);
+  };
+  auto isInt = [](float x) { return std::abs(x - std::round(x)) < 1e-4f; };
+  for (size_t i = 0; i + 1 < tris.size(); ++i) {
+    const MeshTri& t0 = tris[i];
+    const MeshTri& t1 = tris[i + 1];
+    if (!t0.leaves || !t1.leaves || t0.tile || t1.tile) continue;
+    uint32_t ids[4];
+    int n = 0;
+    for (uint32_t v : {t0.a, t0.b, t0.c, t1.a, t1.b, t1.c}) {
+      bool seen = false;
+      for (int k = 0; k < n; ++k) seen = seen || ids[k] == v;
+      if (!seen) {
+        if (n == 4) { n = 5; break; }
+        ids[n++] = v;
+      }
+    }
+    if (n != 4) continue;
+    glm::vec3 mn(verts[ids[0]].pos), mx(mn);
+    for (int k = 1; k < 4; ++k) {
+      mn = glm::min(mn, verts[ids[k]].pos);
+      mx = glm::max(mx, verts[ids[k]].pos);
+    }
+    const glm::vec3 ext = mx - mn;
+    int axis = -1, flat = 0;
+    for (int a = 0; a < 3; ++a)
+      if (ext[a] < 1e-4f) { axis = a; ++flat; }
+    if (flat != 1) continue;
+    const int ua = (axis + 1) % 3, va = (axis + 2) % 3;
+    if (std::abs(ext[ua] - 1.0f) > 1e-4f || std::abs(ext[va] - 1.0f) > 1e-4f) continue;
+    if (!isInt(mn[axis]) || !isInt(mn[ua]) || !isInt(mn[va])) continue;
+    auto sign = [&](const MeshTri& t) {
+      return glm::cross(verts[t.b].pos - verts[t.a].pos, verts[t.c].pos - verts[t.a].pos)[axis] > 0.0f;
+    };
+    const bool positive = sign(t0);
+    if (sign(t1) != positive) continue;
+    Faces& f = faces[key(axis, std::llround(mn[axis]), std::llround(mn[ua]), std::llround(mn[va]))];
+    (positive ? f.pos : f.neg) = int64_t(i);
+    ++i;  // el segundo triángulo del quad
+  }
+  std::vector<char> drop(tris.size(), 0);
+  size_t culled = 0;
+  for (auto& [k, f] : faces)
+    if (f.pos >= 0 && f.neg >= 0) {
+      for (int64_t i : {f.pos, f.neg}) drop[size_t(i)] = drop[size_t(i) + 1] = 1;
+      culled += 2;
+    }
+  if (culled) {
+    size_t w = 0;
+    for (size_t i = 0; i < tris.size(); ++i)
+      if (!drop[i]) tris[w++] = tris[i];
+    tris.resize(w);
+  }
+  return culled;
+}
+
 void compactVertices(std::vector<std::vector<MeshTri>*> lists, std::vector<gpu::Vertex>& verts) {
   std::vector<uint32_t> remap(verts.size(), UINT32_MAX);
   std::vector<gpu::Vertex> out;

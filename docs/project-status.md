@@ -57,6 +57,11 @@ the app is open (Reconnect it from the MCP panel after opening mcrt).
   (only screenshots with the dialog opened from the command line), the
   schematic dialog on screen, a big world map (only `demo_world`, 4 regions),
   `.litematic`/`.mcstructure` input, and the Nether/End maps.
+- VRAM, not covered yet: turning DLSS-RR/OptiX on *after* loading a scene that
+  left little VRAM is not re-planned (the image budget is chosen at load time
+  with the denoiser setting of that moment). Leaf culling makes canopies
+  slightly brighter/flatter close up (`MCRT_KEEP_LEAF_FACES=1` disables it);
+  maybe a UI option.
 - Ideas not started: live link with the game, LabPBR textures,
   volumetric clouds, tiled export above 4K, NTC texture compression,
   geometric LOD.

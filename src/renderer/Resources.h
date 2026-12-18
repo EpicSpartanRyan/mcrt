@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 namespace mcrt {
 
@@ -32,6 +33,11 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
 void   destroyBuffer(const VulkanContext& ctx, Buffer& b);
 // Sube datos a un buffer GPU-only mediante staging (síncrono).
 Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSize size, VkBufferUsageFlags usage);
+// Igual, pero el contenido lo escribe 'fill' directamente en la memoria de subida, por trozos de
+// elementos enteros de 'elemSize' bytes (sin una copia completa en RAM): fill(destino, primer byte, bytes).
+using BufferFill = std::function<void(uint8_t* dst, VkDeviceSize offset, VkDeviceSize bytes)>;
+Buffer createDeviceBufferFilled(const VulkanContext& ctx, VkDeviceSize size, VkDeviceSize elemSize,
+                                VkBufferUsageFlags usage, const BufferFill& fill);
 
 Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage);
 void  destroyImage(const VulkanContext& ctx, Image& img);
