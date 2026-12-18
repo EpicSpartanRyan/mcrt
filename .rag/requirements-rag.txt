@@ -4,3 +4,5 @@
 # tokenizers and numpy; build-rag.py does not install them.
 qdrant-client
 mcp
+# PDF text extraction for PDF fetch sources (OptiX programming guide)
+pypdf>=6

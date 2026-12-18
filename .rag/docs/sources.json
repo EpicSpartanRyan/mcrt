@@ -39,23 +39,30 @@
     },
     {
       "slug": "optix-docs",
-      "name": "NVIDIA OptiX 9 programming guide",
-      "kind": "fetch",
-      "version": "9.1",
+      "name": "NVIDIA OptiX 9.1 programming guide",
+      "kind": "mixed",
+      "version": "9.1.0",
+      "repo": "https://github.com/NVIDIA/optix-dev.git",
+      "ref": "v9.1.0",
+      "sha": "f1f6dd803f3159992d248178f6e09421c6eb8b6d",
+      "paths": [
+        "include/optix_host.h",
+        "include/optix_types.h",
+        "include/optix_device.h",
+        "include/optix_denoiser_tiling.h",
+        "include/optix_micromap.h",
+        "include/optix_stack_size.h"
+      ],
       "fetches": [
         {
           "file": "optix9-guide.txt",
-          "format": "html",
-          "url": "https://raytracing-docs.nvidia.com/optix9/guide/index.html"
-        },
-        {
-          "file": "optix9-api.txt",
-          "format": "html",
-          "url": "https://raytracing-docs.nvidia.com/optix9/api/index.html"
+          "format": "pdf",
+          "url": "https://raytracing-docs.nvidia.com/optix9/guide/optix_guide.251219.A4.pdf",
+          "sha256": "0235cb03e3b1750da25bd6b7adfdf873fc4b900a7ec912f2e91fbe1c9073df16"
         }
       ],
-      "license": "NVIDIA proprietary docs",
-      "note": "OptiX denoiser guide and API index. No cloneable docs repo."
+      "license": "NVIDIA proprietary docs; headers under the NVIDIA OptiX SDK license",
+      "note": "Same headers tools/fetch_sdks.ps1 puts in external/optix-dev (tag v9.1.0), with their API comments, plus the 19 Dec 2025 programming guide PDF (chapter 16: AI denoiser, albedo/normal guide layers). The HTML guide needs JavaScript and only staged its table of contents."
     },
     {
       "slug": "sharc-docs",

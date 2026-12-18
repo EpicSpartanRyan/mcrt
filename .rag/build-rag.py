@@ -2,8 +2,9 @@
 """Build the mcrt docs RAG in Qdrant, Windows-native (no Docker).
 
 Downloads a pinned Qdrant 1.20.2 Windows binary (sha256-verified),
-starts it warm on http://localhost:6333, stages every source from
-.rag/docs/sources.json (sparse clone at pinned ref, or fetch), chunks
+starts it warm on http://localhost:6333 (.rag/rag_qdrant.py, shared with
+the docs-rag MCP server), stages every source from .rag/docs/sources.json
+(sparse clone at pinned ref, fetch, or PDF with text extraction), chunks
 and embeds with Ollama nomic-embed-text (768-dim) and upserts into the
 `mcrt-docs` collection (hybrid BM25+RRF, int8 quantization — see
 rag_search.py / rag-ingest.py).
@@ -18,15 +19,14 @@ Requires: git, uv, Ollama running on localhost:11434.
 First run downloads Qdrant (~31 MB), all doc sources and, if missing,
 the Ollama embedding model (~274 MB).
 """
-import argparse, hashlib, html, json, os, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import argparse, hashlib, html, json, os, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-QDRANT_VERSION = "1.20.2"
-QDRANT_ZIP_URL = ("https://github.com/qdrant/qdrant/releases/download/"
-                  "v1.20.2/qdrant-x86_64-pc-windows-msvc.zip")
-QDRANT_ZIP_SHA256 = "7a5290b9ef1b204b250a1626ddafec580647ba3cc62ba1630b3a8efdc2718b32"
-QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rag_qdrant
+from rag_qdrant import QDRANT_URL, RAG_DIR, http_ok
+
 COLLECTION = "mcrt-docs"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = "nomic-embed-text"
@@ -36,60 +36,25 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 SOURCES_JSON = SCRIPT_DIR / "docs" / "sources.json"
 STAGE_DIR = REPO_ROOT / ".rag" / "docs" / "sources"
-QDRANT_DATA = REPO_ROOT / ".rag" / "docs" / "qdrant"
-RAG_DIR = Path(os.environ.get("RAG_DIR", Path.home() / ".mcrt-rag"))
-QDRANT_BIN = RAG_DIR / "bin" / "qdrant.exe"
 VENV_PY = RAG_DIR / "venv" / "Scripts" / "python.exe"
-STATE_DIR, LOG_DIR = RAG_DIR / "state", RAG_DIR / "logs"
+STATE_DIR = RAG_DIR / "state"
+# Text of pages that only load with JavaScript (the OptiX HTML guide staged
+# just its table of contents plus this notice). Such a page is not staged.
+JS_SHELL_MARKERS = ("page cannot be loaded", "javascript is disabled",
+                    "enable javascript", "requires javascript")
 STAGE_EXTS = {".md": ".md", ".mdx": ".md", ".rst": ".txt", ".txt": ".txt",
               ".adoc": ".txt", ".h": ".txt", ".hpp": ".txt", ".json": ".txt"}
 
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
-def http_ok(url, timeout=3):
+def start_qdrant():
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return r.status < 400
-    except Exception:
-        return False
-
-def install_qdrant():
-    if QDRANT_BIN.exists():
-        out = subprocess.run([str(QDRANT_BIN), "--version"], capture_output=True, text=True)
-        if QDRANT_VERSION in out.stdout:
-            log(f"qdrant {QDRANT_VERSION} already installed")
-            return
-    log(f"installing qdrant {QDRANT_VERSION} (Windows binary) ...")
-    with tempfile.TemporaryDirectory() as tmp:
-        zpath = Path(tmp) / "qdrant.zip"
-        urllib.request.urlretrieve(QDRANT_ZIP_URL, zpath)
-        digest = hashlib.sha256(zpath.read_bytes()).hexdigest()
-        if digest != QDRANT_ZIP_SHA256:
-            sys.exit(f"ERROR: sha256 mismatch for qdrant zip: {digest}")
-        QDRANT_BIN.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(zpath) as z:
-            z.extract("qdrant.exe", QDRANT_BIN.parent)
-    log("qdrant installed")
-
-def ensure_qdrant():
-    if http_ok(QDRANT_URL + "/readyz") or http_ok(QDRANT_URL + "/"):
+        pid = rag_qdrant.ensure_qdrant(log)
+    except RuntimeError as e:
+        sys.exit(f"ERROR: {e}")
+    if pid is None:
         log(f"qdrant already listening at {QDRANT_URL}")
-        return
-    install_qdrant()
-    QDRANT_DATA.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, QDRANT__STORAGE__STORAGE_PATH=str(QDRANT_DATA))
-    with open(LOG_DIR / "qdrant.log", "ab") as lf:
-        proc = subprocess.Popen([str(QDRANT_BIN)], env=env, stdout=lf, stderr=lf,
-                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    (RAG_DIR / "qdrant.pid").write_text(str(proc.pid))
-    for _ in range(60):
-        if http_ok(QDRANT_URL + "/readyz"):
-            log(f"qdrant up at {QDRANT_URL} (pid {proc.pid})")
-            return
-        time.sleep(1)
-    sys.exit(f"ERROR: qdrant did not become ready (see {LOG_DIR / 'qdrant.log'})")
 
 def ensure_python_deps():
     uv = shutil.which("uv")
@@ -98,7 +63,7 @@ def ensure_python_deps():
     if not VENV_PY.exists():
         subprocess.run([uv, "venv", str(RAG_DIR / "venv")], check=True)
     subprocess.run([uv, "pip", "install", "--python", str(VENV_PY),
-                    "qdrant-client", "mcp"], check=True)
+                    "qdrant-client", "mcp", "pypdf>=6"], check=True)
 
 def ensure_ollama():
     if not http_ok(OLLAMA_URL + "/api/tags", timeout=5):
@@ -206,6 +171,20 @@ def fetch_url(url):
             raise RuntimeError(f"curl failed too: {out.stderr.decode(errors='replace').strip()}")
         return out.stdout
 
+def pdf_to_text(raw, title):
+    """PDF bytes -> UTF-8 text via .rag/pdf_to_text.py under the venv (pypdf)."""
+    if not raw.startswith(b"%PDF-"):
+        raise RuntimeError("not a PDF (no %PDF- header)")
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf, txt = Path(tmp) / "in.pdf", Path(tmp) / "out.txt"
+        pdf.write_bytes(raw)
+        out = subprocess.run([str(VENV_PY), str(SCRIPT_DIR / "pdf_to_text.py"), str(pdf),
+                              str(txt), "--title", title], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise RuntimeError(f"PDF text extraction failed: {out.stderr.strip()[-500:]}")
+        log(f"pdf: {out.stdout.strip()}")
+        return txt.read_bytes()
+
 def stage_fetches(src, stage):
     ok = 0
     for entry in src["fetches"]:
@@ -215,12 +194,30 @@ def stage_fetches(src, stage):
         except Exception as e:
             log(f"WARN: fetch failed ({e}), skipping")
             continue
+        want = entry.get("sha256")
+        if want and hashlib.sha256(raw).hexdigest() != want:
+            log(f"WARN: sha256 mismatch (got {hashlib.sha256(raw).hexdigest()}, "
+                f"pinned {want}): the file changed upstream, skipping. Check it "
+                "and update the pin in sources.json")
+            continue
         if entry["format"] == "html":
             parser = TextExtractor()
             parser.feed(raw.decode("utf-8", "replace"))
             text = html.unescape("".join(parser.out))
             lines = [" ".join(l.split()) for l in text.splitlines()]
-            raw = "\n".join(l for l in lines if l).encode()
+            text = "\n".join(l for l in lines if l)
+            marker = next((m for m in JS_SHELL_MARKERS if m in text.lower()), None)
+            if marker:
+                log(f"WARN: page only loads with JavaScript (contains {marker!r}); "
+                    "not staged. Use a static source (PDF, headers, .txt) instead")
+                continue
+            raw = text.encode()
+        elif entry["format"] == "pdf":
+            try:
+                raw = pdf_to_text(raw, src["name"])
+            except Exception as e:
+                log(f"WARN: {e}, skipping")
+                continue
         if len(raw) < 1024:
             log("WARN: fetched page suspiciously small, skipping")
             continue
@@ -256,7 +253,7 @@ def main():
     os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1")
     RAG_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.mkdir(exist_ok=True)
-    ensure_qdrant()
+    start_qdrant()
     if args.start_only:
         return 0
     ensure_python_deps()

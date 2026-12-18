@@ -35,7 +35,8 @@ decision changes.
 | #11 | Review of the Muse agentic-flow commit: Claude Code support (`.claude/`, `.mcp.json`), skill hash fixes, leftovers removed; RAG step in Initial setup only warns |
 | #12 | RAG sources fixed (nlohmann path, OptiX TLS via curl.exe, CMake FetchContent) and the `RAG: Build (resume)` task |
 | #13 | atuin MCP started by full path (winget PATH not visible to VS Code) |
-| `export-vram-guard` | PNG export when VRAM is almost full: VRAM estimate vs `VK_EXT_memory_budget` before starting, ReSTIR reduced (3 of 6 buffers) or off for export and said in the UI, out-of-memory shown as a copyable error instead of closing the app. Test env vars: `MCRT_VRAM_LIMIT_MB` (fake free VRAM), `MCRT_VRAM_BALLAST_MB` (really fill VRAM) |
+| #15 | PNG export when VRAM is almost full: VRAM estimate vs `VK_EXT_memory_budget` before starting, ReSTIR reduced (3 of 6 buffers) or off for export and said in the UI, out-of-memory shown as a copyable error instead of closing the app. Test env vars: `MCRT_VRAM_LIMIT_MB` (fake free VRAM), `MCRT_VRAM_BALLAST_MB` (really fill VRAM) |
+| `rag-optix-autostart` | docs-rag starts Qdrant itself when it is not running (`.rag/rag_qdrant.py`, shared with `build-rag.py`); optix-docs is now the OptiX 9.1.0 headers + programming guide PDF (the HTML guide needed JavaScript and only staged its index); JS-only pages are rejected; re-ingest deletes a source's old points; `query_docs` description listed another project's stack (Next.js, Prisma...) |
 
 Verified on his machine: radius-2048 worlds render correctly. All 7
 project MCP servers connect in Claude Code; `mcrt` only connects while
@@ -43,9 +44,6 @@ the app is open (Reconnect it from the MCP panel after opening mcrt).
 
 ## Open items
 
-- RAG: after #12, run `RAG: Build (resume)` (optix-docs,
-  nlohmann-json-docs) and `RAG: Re-ingest one source` → `cmake-docs`.
-  Confirm OptiX downloads through the curl.exe fallback.
 - `atuin setup` to enable PowerShell history capture (optional).
 - Export features: render passes + ZIP + PSD, with OptiX AOV denoise.
 - Export hardening: confirm on a real radius-2048 world (only verified with
