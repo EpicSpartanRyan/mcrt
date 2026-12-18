@@ -753,6 +753,38 @@ vec3 traceShadow(vec3 o, vec3 d, float tmax) {
   return T * exp(-waterAbsorption() * max(waterLen, 0.0));
 }
 
+// Bordes iluminados (como el modo "Dungeons" de Super Duper Vanilla), en espacio de pantalla:
+// rayos de cámara a ±styleParams.y píxeles del punto visible p (normal n). Si alguno cae por
+// detrás del plano de la cara (o al cielo), p está junto a un canto convexo o una silueta. Las
+// esquinas interiores dan vecinos por delante del plano y no se marcan. El grosor es en píxeles,
+// igual cerca que lejos.
+bool screenEdge(vec3 p, vec3 n) {
+  vec3 cam = fu.viewInverse[3].xyz;
+  mat3 V = mat3(fu.viewInverse);
+  vec3 v = transpose(V) * normalize(p - cam);  // dirección en espacio de vista
+  if (v.z > -1e-4) return false;
+  vec4 tc = fu.projInverse * vec4(1.0, 1.0, 1.0, 1.0);
+  vec3 tv = tc.xyz / tc.w;
+  vec2 tanH = tv.xy / -tv.z;                     // semiancho del frustum (con su signo)
+  vec2 ndc = (v.xy / -v.z) / tanH;
+  vec2 step = 2.0 * fu.styleParams.y / vec2(fu.renderSize);
+  float dist = distance(p, cam);
+  float tol = 0.01 + 0.002 * dist;
+  for (int k = 0; k < 4; ++k) {
+    vec2 o = k < 2 ? vec2(step.x * (k == 0 ? 1.0 : -1.0), 0.0) : vec2(0.0, step.y * (k == 2 ? 1.0 : -1.0));
+    vec2 q = ndc + o;
+    vec3 d = normalize(V * vec3(q * tanH, -1.0));
+    // Rayo opaco (sin alpha test ni océano): barato, y los huecos de las hojas no cuentan como cantos
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, tlas, gl_RayFlagsOpaqueEXT, 0xFF, cam, 0.0, d, 1e30);
+    while (rayQueryProceedEXT(rq)) {}
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return true;  // silueta contra el cielo
+    float t = rayQueryGetIntersectionTEXT(rq, true);
+    if (dot(cam + d * t - p, n) < -tol) return true;
+  }
+  return false;
+}
+
 // Distancia a lo sólido (opaco, recortado con alpha o cristal) a lo largo de d; ignora el agua
 float probeSolid(vec3 o, vec3 d, float tmax) {
   rayQueryEXT rq;
@@ -1485,7 +1517,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 
     // --- Difuso (opaco / alpha test) -------------------------------------------
     vec3 albedo = clamp(tx.rgb, 0.0, 0.98);
-    writeGuides(g, albedo, nf, 1.0, p, vec3(0.0));
+    vec3 albedoGuide = albedo;
+    if (bounce == 0u && passes == 0u && fu.styleParams.x > 0.0 && screenEdge(p, nf)) {  // bordes iluminados
+      albedo *= 1.0 + fu.styleParams.x;
+      albedoGuide = min(albedo, vec3(1.0));
+    }
+    writeGuides(g, albedoGuide, nf, 1.0, p, vec3(0.0));
 #if SHARC_QUERY
     // Caché de radiancia: en impactos indirectos (no vistos por la cámara) con un segmento más
     // largo que el vóxel, la radiancia guardada sustituye al resto del camino.

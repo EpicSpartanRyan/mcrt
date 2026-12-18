@@ -167,6 +167,13 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     help("La luz (sol, cielo, emisivos y rebotes) se calcula una vez por texel de 1/16 de bloque:\n"
          "cada píxel de la textura queda entero en luz o en sombra y el borde de las sombras\n"
          "sigue la rejilla de las texturas. Solo en caras alineadas con los ejes.");
+    ImGui::SliderFloat("Bordes iluminados", &s.edgeHighlight, 0.0f, 2.0f, s.edgeHighlight > 0.0f ? "%.2f" : "no");
+    ImGui::BeginDisabled(s.edgeHighlight <= 0.0f);
+    ImGui::SliderInt("Grosor del borde", &s.edgeWidth, 1, 8, "%d px");
+    ImGui::EndDisabled();
+    help("Como el modo \"Dungeons\" de Super Duper Vanilla: los cantos convexos y las siluetas\n"
+         "se aclaran (1 = el doble de brillo) en una línea de grosor fijo en pantalla.\n"
+         "Las juntas entre bloques al mismo nivel y las esquinas interiores no se marcan.");
   }
 
   // --- Agua --------------------------------------------------------------------------

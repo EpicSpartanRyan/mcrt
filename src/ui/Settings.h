@@ -45,6 +45,8 @@ struct RenderSettings {
   float emissiveScale = 1.0f;
   bool  waterReflective = true;
   bool  pixelLighting = false;   // sombras y luz por texel de 1/16 de bloque (pixel art)
+  float edgeHighlight = 0.0f;     // bordes iluminados (estilo Dungeons): brillo extra del canto, 0 = no, 0-2
+  int   edgeWidth = 4;            // grosor del borde en píxeles de pantalla (1-8)
 
   // --- Agua (shader de agua: olas, Fresnel, refracción, absorción y dispersión en el volumen) ---
   // Valores por defecto = estilo Cozy (applyWaterStyle pone los de cada estilo)

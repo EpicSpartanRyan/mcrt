@@ -102,6 +102,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
     fu.waterExtraColor = glm::vec4(s.waterColor, 0.0f);
     fu.waterStyle = glm::vec4(float(s.waterStyle), s.waterFoam, s.waterStyle == 1 ? s.waterSparkles : 0.0f, s.waterCaustics);
   }
+  // Bordes iluminados: el grosor se da en píxeles de salida; el path tracer trabaja a renderScale
+  fu.styleParams = glm::vec4(s.edgeHighlight, 0.5f * float(s.edgeWidth) * s.renderScale, 0.0f, 0.0f);
   // SHaRC: la escala de radiancia cuantiza la suma atómica en u32 (1e3 = resolución 0.001 por muestra)
   fu.sharcParams = glm::vec4(s.sharcSceneScale, 1000.0f, float(s.sharcAccumFrames), 64.0f);
   fu.restirParams = glm::uvec4(uint32_t(s.restirCandidates), uint32_t(s.restirSpatial), s.restirTemporal ? 20u : 0u, 16u);

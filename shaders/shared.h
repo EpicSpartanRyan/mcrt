@@ -124,6 +124,7 @@ struct FrameUniforms {
   vec4  waterStyle;   // x = estilo (0 realista, 1 cozy), y = espuma, z = destellos, w = cáusticas
   vec4  waterExtra;   // x = crestas de espuma, y = orilla clara, z = cascadas, w = pixel art (1/0)
   vec4  waterExtraColor; // rgb = color del agua elegido (para las capas claras estilizadas)
+  vec4  styleParams;  // x = bordes iluminados (0-1), y = grosor del borde (bloques), zw = libres
 };
 
 struct PostParams {   // push constants del pase de post
