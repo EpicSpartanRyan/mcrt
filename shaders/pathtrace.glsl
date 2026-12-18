@@ -302,14 +302,102 @@ float oceanSwellH(vec2 x) { vec2 g; return oceanSwell(x, g); }
 
 // Intersección con la superficie desplazada del océano: búsqueda lineal entre los planos de
 // cresta y valle y bisección. Devuelve t o -1; front = el rayo llega desde arriba.
+// --- Océano de vóxeles (modo pixel art): columnas de 1/16 de bloque con tapa plana a una altura
+// en pasos de 1/16. La altura sale del oleaje, interpolada desde las 4 esquinas de cada bloque.
+vec3 gOceanNormal = vec3(0.0, 1.0, 0.0);  // normal (hacia fuera del agua) del último impacto del océano
+bool oceanVoxels() { return waterPixel(); }
+// Altura de las 4 esquinas del bloque b (las columnas interpolan entre ellas)
+vec4 voxCorners(ivec2 b) {
+  vec2 c0 = vec2(b);
+  return vec4(oceanSwellH(c0), oceanSwellH(c0 + vec2(1.0, 0.0)), oceanSwellH(c0 + vec2(0.0, 1.0)),
+              oceanSwellH(c0 + vec2(1.0, 1.0)));
+}
+float voxQuant(float h) { return floor((fu.waterWaves.z + h) * 16.0 + 0.5) * (1.0 / 16.0); }
+float voxColumnH(ivec2 cell, vec4 hc) {
+  vec2 f = (vec2(cell & 15) + 0.5) * (1.0 / 16.0);
+  return voxQuant(mix(mix(hc.x, hc.y, f.x), mix(hc.z, hc.w, f.x), f.y));
+}
+// Recorre el océano como columnas de 1/16 de bloque (altura redondeada a 1/16). Dos niveles: por
+// bloques, y solo entra en las 16x16 columnas de un bloque si el rayo pasa por su rango de alturas.
+float oceanVoxelMarch(vec3 o, vec3 d, inout float ma, float mb, out bool front, out vec3 n) {
+  const float CS = 1.0 / 16.0;
+  n = vec3(0.0, 1.0, 0.0);
+  ivec2 stp = ivec2(d.x >= 0.0 ? 1 : -1, d.z >= 0.0 ? 1 : -1);
+  vec2 invd = vec2(abs(d.x) > 1e-9 ? 1.0 / d.x : 1e30, abs(d.z) > 1e-9 ? 1.0 / d.z : 1e30);
+  vec2 sgn01 = vec2(stp.x > 0 ? 1.0 : 0.0, stp.y > 0 ? 1.0 : 0.0);
+  vec3 P = o + d * ma;
+  ivec2 blk = ivec2(floor(P.xz));
+  vec4 hc = voxCorners(blk);
+  bool above = P.y > voxColumnH(ivec2(floor(P.xz * 16.0)), hc);
+  front = above;
+  float tCur = ma;
+  int budget = 400;
+  for (int bi = 0; bi < 160 && budget > 0; ++bi) {
+    // Salida del bloque actual
+    vec2 tbx = ((vec2(blk) + sgn01) - o.xz) * invd;
+    if (abs(d.x) <= 1e-9) tbx.x = 1e30;
+    if (abs(d.z) <= 1e-9) tbx.y = 1e30;
+    float tOut = min(min(tbx.x, tbx.y), mb);
+    float hlo = voxQuant(min(min(hc.x, hc.y), min(hc.z, hc.w)));
+    float hhi = voxQuant(max(max(hc.x, hc.y), max(hc.z, hc.w)));
+    float y0 = o.y + d.y * tCur, y1 = o.y + d.y * tOut;
+    bool skip = above ? min(y0, y1) > hhi : max(y0, y1) < hlo;
+    if (!skip) {  // DDA por columnas dentro del bloque
+      vec3 Q = o + d * tCur;
+      ivec2 cell = clamp(ivec2(floor(Q.xz * 16.0)), blk * 16, blk * 16 + 15);
+      vec2 tMax = ((vec2(cell) + sgn01) * CS - o.xz) * invd;
+      if (abs(d.x) <= 1e-9) tMax.x = 1e30;
+      if (abs(d.z) <= 1e-9) tMax.y = 1e30;
+      vec2 tDelta = abs(invd) * CS;
+      float h = voxColumnH(cell, hc);
+      float tc = tCur;
+      for (int i = 0; i < 32 && budget > 0; ++i, --budget) {
+        float tNext = min(min(tMax.x, tMax.y), tOut);
+        if (abs(d.y) > 1e-9) {  // tapa de la columna dentro de esta celda
+          float th = (h - o.y) / d.y;
+          if (th >= tc && th <= tNext) return th;
+        }
+        if (tNext >= tOut) break;
+        bool ax = tMax.x < tMax.y;
+        if (ax) { cell.x += stp.x; tMax.x += tDelta.x; } else { cell.y += stp.y; tMax.y += tDelta.y; }
+        tc = tNext;
+        h = voxColumnH(cell, hc);
+        if ((o.y + d.y * tc > h) != above) {  // pared lateral de la columna
+          vec3 sd = ax ? vec3(float(stp.x), 0.0, 0.0) : vec3(0.0, 0.0, float(stp.y));
+          n = above ? -sd : sd;
+          return tc;
+        }
+      }
+    }
+    --budget;
+    if (tOut >= mb) { ma = mb; return -1.0; }
+    // Al bloque siguiente; la pared entre bloques se mira con la primera columna del nuevo bloque
+    bool bx = tbx.x < tbx.y;
+    vec3 Pb = o + d * tOut;
+    ivec2 cell0 = clamp(ivec2(floor(Pb.xz * 16.0)), blk * 16, blk * 16 + 15);
+    if (bx) { blk.x += stp.x; cell0.x += stp.x; } else { blk.y += stp.y; cell0.y += stp.y; }
+    tCur = tOut;
+    hc = voxCorners(blk);
+    if ((Pb.y > voxColumnH(cell0, hc)) != above) {
+      vec3 sd = bx ? vec3(float(stp.x), 0.0, 0.0) : vec3(0.0, 0.0, float(stp.y));
+      n = above ? -sd : sd;
+      return tOut;
+    }
+  }
+  ma = tCur;
+  return -1.0;
+}
+
 float oceanIntersect(vec3 o, vec3 d, float tmax, out bool front) {
+  gOceanNormal = vec3(0.0, 1.0, 0.0);
   float y0 = fu.waterWaves.z;
   float A = swellAmp();
   front = d.y < 0.0;
   float tp = abs(d.y) > 1e-8 ? (y0 - o.y) / d.y : -1.0;  // plano (sin relieve)
   bool flatHit = tp > 1e-4 && tp < tmax;
   if (A <= 0.0 || !gOceanDetail) return flatHit ? tp : -1.0;
-  float yTop = y0 + 0.5 * A + 1e-3, yBot = y0 - 0.5 * A - 1e-3;
+  float marg = oceanVoxels() ? 1.0 / 16.0 : 1e-3;  // los vóxeles redondean la altura a 1/16
+  float yTop = y0 + 0.5 * A + marg, yBot = y0 - 0.5 * A - marg;
   float ta, tb;
   if (abs(d.y) < 1e-6) {
     if (o.y > yTop || o.y < yBot) return -1.0;
@@ -333,6 +421,12 @@ float oceanIntersect(vec3 o, vec3 d, float tmax, out bool front) {
   float ma = max(ta, t0), mb = min(tb, t1);
   if (mb <= ma) return flatHit ? tp : -1.0;
   if (flatHit && tp < ma) return tp;
+  if (oceanVoxels()) {
+    float tv = oceanVoxelMarch(o, d, ma, mb, front, gOceanNormal);
+    if (tv > 1e-4) return tv;
+    gOceanNormal = vec3(0.0, 1.0, 0.0);
+    if (ma >= mb) { front = d.y < 0.0; return (flatHit && tp > mb) ? tp : -1.0; }
+  }
   float fa = o.y + d.y * ma - (y0 + oceanSwellH(o.xz + d.xz * ma));
   front = fa > 0.0;
   // Pasos según lo que el rayo recorre en horizontal dentro de la franja (la cresta mide ~L)
@@ -1240,8 +1334,8 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     Material m;
     vec4 tx;
     if (ocean) {
-      p = ro + rd * t; uv = vec2(0.0); ng = vec3(0.0, 1.0, 0.0); area2 = 1.0;
-      if (gOceanDetail) p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
+      p = ro + rd * t; uv = vec2(0.0); ng = gOceanNormal; area2 = 1.0;
+      if (gOceanDetail && !oceanVoxels()) p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
       m.baseColor = vec4(1.0); m.emission = vec3(0.0); m.emitMode = EMIT_NONE; m.texture = 0u;
       m.type = MAT_WATER; m.alphaCutoff = 0.0; m.ior = waterIor();
       tx = vec4(1.0);
@@ -1280,7 +1374,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       float foam = 0.0, light = 0.0;
       vec3 paint = waterTone(0.3);  // agua clara de la orilla
       vec3 pw = waterPixel() ? texelSnap3(p, ng) : p;  // pixel art: un valor por texel
-      if (ng.y > 0.9) {
+      if (ocean && ng.y < 0.5) {  // pared de un vóxel del océano: sin espuma, un tono más oscuro (como las caras laterales de Minecraft)
+        light = 0.6;
+        paint = waterTone(-0.3);
+      } else if (ng.y > 0.9) {
         foam = max(shoreFoam(pw), fallBaseFoam(pw));
         if (ocean) {
           vec2 wc = whitecapFoam(pw.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
@@ -1323,12 +1420,25 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         if (ocean) {  // pendiente del oleaje desplazado
           vec2 sg;
           oceanSwell(xw, sg);  // se apaga con la distancia junto con el relieve
+          if (oceanVoxels()) sg = vec2(0.0);  // vóxeles: la forma la dan las columnas (tapas planas)
           // Cozy: en mar abierto manda el oleaje grande; las ondas quedan suaves (sin aspecto arrugado)
           // y lejos se apagan casi del todo (vistas de lejos parecen arrugas)
           float rk = waterCozy() ? 0.35 * (1.0 - 0.65 * smoothstep(20.0, 90.0, distance(p, fu.camPos.xyz))) : 1.0;
           wn = normalize(vec3(wn.x / wn.y * rk - sg.x, 1.0, wn.z / wn.y * rk - sg.y));
         }
+        // Pixel art: la pendiente va por saltos (el reflejo se desplaza en escalones, sin deformarse suave)
+        if (px) wn = normalize(vec3(round(wn.x / wn.y * 24.0) / 24.0, 1.0, round(wn.z / wn.y * 24.0) / 24.0));
         nw = ng.y > 0.0 ? wn : vec3(wn.x, -wn.y, wn.z);
+      }
+      // Pixel art: reflejo y refracción salen del centro del texel con la dirección hacia ese centro,
+      // así todo el texel ve lo mismo (el reflejo queda en píxeles de 1/16 de bloque)
+      vec3 pr = p;
+      if (waterPixel()) {
+        pr = texelSnap3(p, ng);
+        // En el océano con relieve el centro del texel está a otra altura: se pone sobre la ola (si
+        // no, el rayo reflejado nacería bajo el agua y el texel saldría oscuro)
+        if (ocean && gOceanDetail && !oceanVoxels()) pr.y = oceanY() + oceanSwellH(pr.xz);
+        rd = normalize(pr - ro);
       }
       vec3 nfw = front ? nw : -nw;
       float cosI = -dot(rd, nfw);
@@ -1341,12 +1451,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       if (rnd(seed) < F) {
         rd = reflect(rd, nfw);
         if (dot(rd, nf) <= 0.0) rd -= 2.0 * dot(rd, nf) * nf;  // la ola la mandó bajo la superficie
-        ro = offsetRay(p, nf);
+        ro = offsetRay(pr, nf);
       } else {
         rd = refract(rd, nfw, eta);
         if (dot(rd, nf) >= 0.0) rd -= 2.0 * dot(rd, nf) * nf;
         rd = normalize(rd);
-        ro = offsetRay(p, -nf);
+        ro = offsetRay(pr, -nf);
         inWater = front;
       }
       continue;
