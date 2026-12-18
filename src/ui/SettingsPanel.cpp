@@ -188,13 +188,19 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     help("Luz que dispersa el propio volumen de agua: 0 = cristalina (se ve el fondo o negro si es\n"
          "profunda); más = azul lechoso y rayos de luz bajo el agua.");
     ImGui::SliderFloat("Olas", &s.waveStrength, 0.0f, 1.0f, "%.2f");
-    help("Pendiente de las olas. 0 = espejo. También controla la fuerza de las cáusticas.");
+    help("Pendiente de las olas. 0 = espejo. También controla la fuerza de las cáusticas y la altura del oleaje del océano (la superficie sube y baja).");
     ImGui::SliderFloat("Tamaño de olas", &s.waveScale, 1.0f, 32.0f, "%.1f bloques", ImGuiSliderFlags_Logarithmic);
     help("Longitud de las olas dominantes (hay oleaje más largo y suave, y rizos más pequeños).");
     ImGui::SliderFloat("Cáusticas", &s.waterCaustics, 0.0f, 2.0f, "%.2f");
     help("Luz concentrada por las olas sobre el fondo y en el agua.");
     ImGui::SliderFloat("Espuma", &s.waterFoam, 0.0f, 1.0f, "%.2f");
     help("Espuma blanca donde el agua toca bloques sólidos (orillas, paredes, rocas).");
+    ImGui::SliderFloat("Crestas de espuma", &s.waterWhitecaps, 0.0f, 1.0f, "%.2f");
+    help("Espuma tenue y estelas en las crestas del oleaje del océano.");
+    ImGui::SliderFloat("Orilla clara", &s.waterShore, 0.0f, 1.0f, "%.2f");
+    help("Franja de agua clara con borde nítido donde el agua es poco profunda. Más = franja más ancha.");
+    ImGui::SliderFloat("Cascadas", &s.waterFalls, 0.0f, 1.0f, "%.2f");
+    help("Vetas blancas en el agua que cae o corre por pendientes, y espuma al pie de las cascadas.");
     ImGui::BeginDisabled(s.waterStyle != 1);
     ImGui::SliderFloat("Destellos", &s.waterSparkles, 0.0f, 1.0f, "%.2f");
     help("Destellos en estrella donde las olas reflejan el sol (solo estilo cozy).");

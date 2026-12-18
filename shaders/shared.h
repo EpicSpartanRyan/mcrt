@@ -121,6 +121,8 @@ struct FrameUniforms {
   vec4  waterMedium;  // rgb = coeficiente de absorción, w = coeficiente de dispersión (gris)
   vec4  waterWaves;   // x = pendiente de las olas, y = longitud de la ola dominante, z = Y del océano, w = IOR
   vec4  waterStyle;   // x = estilo (0 realista, 1 cozy), y = espuma, z = destellos, w = cáusticas
+  vec4  waterExtra;   // x = crestas de espuma, y = orilla clara, z = cascadas
+  vec4  waterExtraColor; // rgb = color del agua elegido (para las capas claras estilizadas)
 };
 
 struct PostParams {   // push constants del pase de post

@@ -190,6 +190,15 @@ float waterScattering() { return fu.waterMedium.w; }
 float waterFoamAmount() { return fu.waterStyle.y; }
 float waterSparkleAmount() { return fu.waterStyle.z; }
 float waterCaustics() { return fu.waterStyle.w; }
+float waterWhitecapAmount() { return fu.waterExtra.x; }
+float waterShoreAmount() { return fu.waterExtra.y; }
+float waterFallAmount() { return fu.waterExtra.z; }
+// Colores pintados del agua: siempre el mismo tono que el agua, solo más claro u oscuro
+// (k < 0 oscurece hacia k = -1, k > 0 aclara hacia blanco en k = 1)
+vec3 waterTone(float k) {
+  vec3 c = fu.waterExtraColor.rgb;
+  return k < 0.0 ? c * (1.0 + 0.5 * k) : mix(c, vec3(0.95), k);
+}
 
 // Suma de ondas senoidales: direcciones pseudoaleatorias ±75° alrededor del viento y longitudes en
 // progresión geométrica desde 3x la ola dominante (fu.waterWaves.y) hasta ~1/18 de ella. La pendiente
@@ -198,12 +207,156 @@ float waterCaustics() { return fu.waterStyle.w; }
 // footprint: tamaño del píxel en la superficie; las ondas más pequeñas se apagan (sin aliasing ni ruido).
 // focusDepth > 0 (cáusticas): cada onda pesa menos pasada su distancia focal, donde su patrón ya se
 // ha mezclado con el de las demás.
-void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec3 hess) {
+// Ruido de valor 2D en [0, 1] (no periódico): rompe la repetición de la suma de senos
+float valueNoise(vec2 x) {
+  ivec2 c = ivec2(floor(x));
+  vec2 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  uint s00 = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u;
+  uint s10 = uint(c.x + 1) * 73856093u ^ uint(c.y) * 19349663u;
+  uint s01 = uint(c.x) * 73856093u ^ uint(c.y + 1) * 19349663u;
+  uint s11 = uint(c.x + 1) * 73856093u ^ uint(c.y + 1) * 19349663u;
+  float a = float(pcg(s00) & 0xFFFFu), b = float(pcg(s10) & 0xFFFFu);
+  float c0 = float(pcg(s01) & 0xFFFFu), d = float(pcg(s11) & 0xFFFFu);
+  return mix(mix(a, b, f.x), mix(c0, d, f.x), f.y) * (1.0 / 65535.0);
+}
+
+// Ráfagas de viento: zonas de agua más calma (0) y más picada (1)
+// FoamNoise (idea de Tommy Ettinger, SquidLib): tres value noise sobre ejes girados 120°, cada uno
+// desplazado por el anterior, promediados y con el contraste afilado. Da formas curvas y orgánicas
+// sin la rejilla del value noise ni las aristas rectas del Voronoi.
+float foamNoise(vec2 x, float seed) {
+  float p0 = x.x;
+  float p1 = -0.5 * x.x + 0.8660254 * x.y;
+  float p2 = -0.5 * x.x - 0.8660254 * x.y;
+  vec2 o = vec2(seed * 17.13, seed * 31.71);
+  float a = valueNoise(vec2(p2, p0) + o);
+  float b = valueNoise(vec2(p1 + a, p2) + o.yx);
+  float c = valueNoise(vec2(p0 + b, p1) - o);
+  float r = (a + b + c) * (1.0 / 3.0);
+  return r < 0.5 ? 0.5 * pow(2.0 * r, 2.2) : 1.0 - 0.5 * pow(2.0 - 2.0 * r, 2.2);
+}
+float foamFbm(vec2 x, float seed, int octaves) {
+  float v = 0.0, amp = 1.0, tot = 0.0;
+  for (int i = 0; i < octaves; ++i) {
+    v += amp * foamNoise(x, seed + float(i) * 3.7);
+    tot += amp;
+    x = mat2(1.6, 1.2, -1.2, 1.6) * x + vec2(1.7, -3.1);
+    amp *= 0.5;
+  }
+  return v / tot;
+}
+// Campo de FoamNoise con el dominio deformado por sí mismo: pliegues como de tela
+float foamWarped(vec2 q, float seed) {
+  vec2 w = vec2(foamFbm(q + vec2(5.2, 1.3), seed + 11.0, 2), foamFbm(q + vec2(-2.8, 7.7), seed + 23.0, 2));
+  return foamFbm(q + 1.8 * (w - 0.5), seed, 3);
+}
+
+vec2 waveWarp(vec2 x) {
+  float big = fu.waterWaves.y * 9.0;
+  return x + (vec2(valueNoise(x / big), valueNoise(x / big + 17.3)) - 0.5) * (fu.waterWaves.y * 1.6);
+}
+float windGust(vec2 xw) {
+  float big = fu.waterWaves.y * 9.0;
+  float gust = valueNoise(xw / (big * 1.7) + 5.1) * 0.6 + valueNoise(xw / (big * 0.6) + 9.7) * 0.4;
+  return smoothstep(0.2, 0.8, gust);
+}
+
+// Oleaje del océano: crestas largas perpendiculares al viento, curvadas con FoamNoise muy grande.
+// Es la misma fase que dibuja la espuma de las crestas, y además desplaza la superficie en Y.
+const vec2 SWELL_WIND = vec2(0.8253356, 0.5646425);  // ángulo 0.6 (dirección media de las olas)
+const float SWELL_R = 128.0;  // radio (bloques) alrededor de la cámara con relieve
+float swellPhase(vec2 xw) {
+  float L = fu.waterWaves.y;
+  return dot(xw, SWELL_WIND) / (L * 3.0) + (foamFbm(xw / (L * 8.0), 5.0, 2) - 0.5) * 1.8
+       + (foamNoise(xw / (L * 2.5), 8.0) - 0.5) * 0.45;  // curvas medianas: crestas nada rectas
+}
+float swellAmp() { return fu.waterWaves.x * fu.waterWaves.y * 0.9; }  // altura total cresta-valle
+// Altura (respecto a oceanY) y gradiente; cresta estrecha y valle ancho
+float oceanSwell(vec2 x, out vec2 grad) {
+  float A = swellAmp();
+  grad = vec2(0.0);
+  if (A <= 0.0) return 0.0;
+  float L = fu.waterWaves.y;
+  float db = (fract(swellPhase(waveWarp(x))) - 0.5) * L * 3.0;  // bloques hasta la cresta
+  float w = L * 0.9;
+  float g = exp(-db * db / (w * w));
+  // Lejos de la cámara el relieve se apaga (no se distingue y los rayos rasantes darían saltos)
+  float fade = 1.0 - smoothstep(48.0, SWELL_R, distance(x, fu.camPos.xz));
+  grad = fade * A * g * (-2.0 * db / (w * w)) * SWELL_WIND;
+  return fade * A * (g - 0.5);
+}
+float oceanSwellH(vec2 x) { vec2 g; return oceanSwell(x, g); }
+
+// Intersección con la superficie desplazada del océano: búsqueda lineal entre los planos de
+// cresta y valle y bisección. Devuelve t o -1; front = el rayo llega desde arriba.
+float oceanIntersect(vec3 o, vec3 d, float tmax, out bool front) {
+  float y0 = fu.waterWaves.z;
+  float A = swellAmp();
+  front = d.y < 0.0;
+  float tp = abs(d.y) > 1e-8 ? (y0 - o.y) / d.y : -1.0;  // plano (sin relieve)
+  bool flatHit = tp > 1e-4 && tp < tmax;
+  if (A <= 0.0) return flatHit ? tp : -1.0;
+  float yTop = y0 + 0.5 * A + 1e-3, yBot = y0 - 0.5 * A - 1e-3;
+  float ta, tb;
+  if (abs(d.y) < 1e-6) {
+    if (o.y > yTop || o.y < yBot) return -1.0;
+    ta = 0.0; tb = tmax;
+  } else {
+    float t1 = (yTop - o.y) / d.y, t2 = (yBot - o.y) / d.y;
+    ta = max(min(t1, t2), 0.0); tb = min(max(t1, t2), tmax);
+  }
+  if (tb <= ta) return -1.0;
+  // El relieve solo existe dentro del disco SWELL_R alrededor de la cámara; fuera es el plano
+  vec2 oc = o.xz - fu.camPos.xz;
+  float a2 = dot(d.xz, d.xz);
+  float t0 = 1e30, t1 = -1e30;
+  if (a2 > 1e-12) {
+    float bq = dot(oc, d.xz) / a2;
+    float disc = bq * bq - (dot(oc, oc) - SWELL_R * SWELL_R) / a2;
+    if (disc > 0.0) { float sq = sqrt(disc); t0 = -bq - sq; t1 = -bq + sq; }
+  } else if (dot(oc, oc) < SWELL_R * SWELL_R) {
+    t0 = -1e30; t1 = 1e30;
+  }
+  float ma = max(ta, t0), mb = min(tb, t1);
+  if (mb <= ma) return flatHit ? tp : -1.0;
+  if (flatHit && tp < ma) return tp;
+  float fa = o.y + d.y * ma - (y0 + oceanSwellH(o.xz + d.xz * ma));
+  front = fa > 0.0;
+  // Pasos según lo que el rayo recorre en horizontal dentro de la franja (la cresta mide ~L)
+  float run = (mb - ma) * sqrt(a2);
+  int steps = clamp(int(ceil(run / (fu.waterWaves.y * 0.35))), 1, 64);
+  float tPrev = ma, fPrev = fa;
+  for (int i = 1; i <= steps; ++i) {
+    float tc = mix(ma, mb, float(i) / float(steps));
+    float fc = o.y + d.y * tc - (y0 + oceanSwellH(o.xz + d.xz * tc));
+    if ((fc > 0.0) != (fPrev > 0.0)) {
+      float lo = tPrev, hi = tc, flo = fPrev, fhi = fc;
+      for (int k = 0; k < 5; ++k) {
+        float tm = 0.5 * (lo + hi);
+        float fm = o.y + d.y * tm - (y0 + oceanSwellH(o.xz + d.xz * tm));
+        if ((fm > 0.0) == (flo > 0.0)) { lo = tm; flo = fm; } else { hi = tm; fhi = fm; }
+      }
+      float th = lo + (hi - lo) * flo / (flo - fhi);  // secante
+      return th > 1e-4 ? th : -1.0;
+    }
+    tPrev = tc; fPrev = fc;
+  }
+  front = d.y < 0.0;
+  return (flatHit && tp > mb) ? tp : -1.0;
+}
+
+void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec3 hess, out float height) {
   grad = vec2(0.0);
   hess = vec3(0.0);
+  height = 0.0;
   float strength = fu.waterWaves.x;
   if (strength <= 0.0) return;
   float dominant = fu.waterWaves.y;
+  // Sin repetición: el dominio se deforma con ruido de baja frecuencia y la fuerza de las olas varía
+  // por zonas (manchas de agua más calma y más picada, como las ráfagas de viento sobre el mar)
+  x = waveWarp(x);
+  strength *= mix(0.35, 1.45, windGust(x));
   float lambda = dominant * 3.0;
   float bend = 1.0 - 1.0 / waterIor();
   for (int i = 0; i < WAVE_COUNT; ++i, lambda *= 0.84) {
@@ -226,6 +379,7 @@ void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec
     }
     float c = cos(ph), s = sin(ph);
     grad += slope * c * dir;
+    height += slope / k * s;
     hess += (-slope * k * s * w) * vec3(dir.x * dir.x, dir.x * dir.y, dir.y * dir.y);
   }
 }
@@ -233,7 +387,8 @@ void waveField(vec2 x, float footprint, float focusDepth, out vec2 grad, out vec
 // Normal de la superficie del agua (hacia arriba) en el punto x
 vec3 waveNormal(vec2 x, float footprint) {
   vec2 g; vec3 h;
-  waveField(x, footprint, 0.0, g, h);
+  float ht;
+  waveField(x, footprint, 0.0, g, h, ht);
   return normalize(vec3(-g.x, 1.0, -g.y));
 }
 
@@ -243,7 +398,8 @@ vec3 waveNormal(vec2 x, float footprint) {
 float physicalCaustic(vec2 x, float depth) {
   if (fu.waterWaves.x <= 0.0 || depth <= 0.0) return 1.0;
   vec2 g; vec3 h;
-  waveField(x, 0.0, depth, g, h);
+  float ht;
+  waveField(x, 0.0, depth, g, h, ht);
   float s = depth * (1.0 - 1.0 / waterIor());
   float j = (1.0 + s * h.x) * (1.0 + s * h.z) - s * s * h.y * h.y;
   return min(1.0 / max(abs(j), 0.2), 4.0);
@@ -259,7 +415,8 @@ vec2 cellHash(ivec2 c) {
 }
 
 // Distancia al borde de la celda de Voronoi más cercana (F2 - F1): 0 en las aristas
-float voronoiEdge(vec2 x) {
+// Voronoi: x = distancia al centro más cercano (F1), y = al segundo (F2)
+vec2 voronoi2(vec2 x) {
   ivec2 c = ivec2(floor(x));
   vec2 f = fract(x);
   float d1 = 8.0, d2 = 8.0;
@@ -269,12 +426,41 @@ float voronoiEdge(vec2 x) {
       float d = length(o - f);
       if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
     }
-  return d2 - d1;
+  return vec2(d1, d2);
+}
+float voronoiEdge(vec2 x) { vec2 v = voronoi2(x); return v.y - v.x; }
+
+// Voronoi con distancia real a la arista (dos pasadas, grosor de línea uniforme):
+// x = distancia al borde, y = distancia al centro (F1), z = valor al azar de la celda
+vec3 voronoiBorder(vec2 x) {
+  ivec2 c = ivec2(floor(x));
+  vec2 f = fract(x);
+  vec2 mr = vec2(0.0);
+  ivec2 mc = c;
+  float md = 8.0;
+  for (int j = -1; j <= 1; ++j)
+    for (int i = -1; i <= 1; ++i) {
+      ivec2 cc = c + ivec2(i, j);
+      vec2 r = vec2(i, j) + 0.1 + 0.8 * cellHash(cc) - f;
+      float d = dot(r, r);
+      if (d < md) { md = d; mr = r; mc = cc; }
+    }
+  float be = 8.0;
+  for (int j = -2; j <= 2; ++j)
+    for (int i = -2; i <= 2; ++i) {
+      ivec2 cc = mc + ivec2(i, j);
+      vec2 r = vec2(cc - c) + 0.1 + 0.8 * cellHash(cc) - f;
+      vec2 dr = r - mr;
+      if (dot(dr, dr) > 1e-6) be = min(be, dot(0.5 * (mr + r), normalize(dr)));
+    }
+  return vec3(be, sqrt(md), cellHash(mc + ivec2(31, 17)).x);
 }
 
 // Deformación suave y barata del dominio (las celdas no son polígonos rectos)
 vec2 cozyWarp(vec2 q) {
-  return q + 0.22 * vec2(sin(q.y * 1.9 + sin(q.x * 0.7) * 1.3), sin(q.x * 1.7 + sin(q.y * 0.9) * 1.1));
+  q += 0.22 * vec2(sin(q.y * 1.9 + sin(q.x * 0.7) * 1.3), sin(q.x * 1.7 + sin(q.y * 0.9) * 1.1));
+  // FoamNoise curva las aristas de las celdas (sin tramos rectos)
+  return q + (vec2(foamNoise(q * 0.45, 1.0), foamNoise(q * 0.45 + 7.3, 2.0)) - 0.5) * 0.75;
 }
 
 // Cáusticas estilizadas: red de líneas blancas (aristas de Voronoi) que se ensanchan y apagan con
@@ -283,18 +469,21 @@ float cozyCaustic(vec2 x, float depth) {
   float cell = max(fu.waterWaves.y * 0.45, 0.4);
   vec2 q = cozyWarp(x / cell);
   float e = voronoiEdge(q);
-  float width = 0.11 + depth * 0.015;
+  float width = 0.07 + depth * 0.012;
   float line = 1.0 - smoothstep(width * 0.5, width, e);
   float fade = exp(-depth * 0.06) * clamp(fu.waterWaves.x * 3.0, 0.0, 1.0);
-  return 0.7 + 3.5 * line * fade;
+  return 0.8 + 2.2 * line * fade;
 }
 
 bool gShadowCaustics = true;  // las sombras proyectan cáusticas (se apaga en dispersiones múltiples)
+bool gVolumeCaustics = false; // la sombra sale de un punto del volumen (no del fondo)
 
 float causticFactor(vec2 x, float depth) {
   float c = waterCaustics();
   if (c <= 0.0 || !gShadowCaustics) return 1.0;
-  float f = waterCozy() ? cozyCaustic(x, depth) : physicalCaustic(x, depth);
+  // La red cozy se dibuja en el fondo; dentro del volumen (agua abierta) serían celdas flotando, así
+  // que ahí se usan las cáusticas físicas suaves (rayos de luz)
+  float f = (waterCozy() && !gVolumeCaustics) ? cozyCaustic(x, depth) : physicalCaustic(x, depth);
   return max(1.0 + c * (f - 1.0), 0.0);
 }
 
@@ -371,10 +560,11 @@ bool traceClosest(vec3 o, vec3 d, float tmax, out uint tri, out vec2 bary, out f
   }
   bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
   float tHit = hit ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
-  if (oceanOn() && abs(d.y) > 1e-8) {
-    float tp = (oceanY() - o.y) / d.y;
-    if (tp > 0.0 && tp < tHit) {
-      tri = OCEAN_TRI; bary = vec2(0.0); t = tp; front = d.y < 0.0;
+  if (oceanOn()) {
+    bool fo;
+    float tp = oceanIntersect(o, d, tHit, fo);
+    if (tp > 0.0) {
+      tri = OCEAN_TRI; bary = vec2(0.0); t = tp; front = fo;
       return true;
     }
   }
@@ -469,13 +659,22 @@ float probeSolid(vec3 o, vec3 d, float tmax) {
              ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
 }
 
+// Red de espuma: celdas de agua redondeadas separadas por espuma blanca. t = 0 junto a la orilla
+// (red gruesa) .. 1 lejos (los huecos crecen hasta que la red desaparece).
+float foamCells(vec2 x, float t) {
+  vec3 vb = voronoiBorder(cozyWarp(x));
+  float rad = mix(0.3, 0.72, t) * (0.9 + 0.2 * vb.z);
+  float hole = (1.0 - smoothstep(rad - 0.03, rad + 0.03, vb.y)) * smoothstep(0.02, 0.05, vb.x);
+  return (1.0 - hole) * (1.0 - step(0.999, t));
+}
+
 // Espuma de orilla en el punto p de la superficie (hacia arriba): distancia a lo sólido justo bajo
-// la superficie en 8 direcciones. Banda pegada a la orilla, rota con ruido celular, y una segunda
-// línea fina separada (como el oleaje que llega a la playa en el agua estilizada).
+// la superficie en 8 direcciones. Borde blanco grueso pegado a la arena (la punta de la ola que
+// llega a la playa) y detrás un encaje fino de venas que se adelgaza mar adentro.
 float shoreFoam(vec3 p) {
   float amount = waterFoamAmount();
   if (amount <= 0.0) return 0.0;
-  const float R = 1.6;
+  const float R = 3.0;
   vec3 o = vec3(p.x, p.y - 0.1, p.z);
   float dist = R;
   for (int k = 0; k < 8; ++k) {
@@ -483,49 +682,257 @@ float shoreFoam(vec3 p) {
     dist = min(dist, probeSolid(o, vec3(cos(a), 0.0, sin(a)), dist));
   }
   if (dist >= R) return 0.0;
-  float n = voronoiEdge(cozyWarp(p.xz * 2.6));    // 0 en aristas -> la espuma se rompe en celdas
-  float w = 0.06 + 0.28 * amount;                 // ancho de la banda
-  float band = 1.0 - smoothstep(w * 0.8, w, dist + (0.2 - n) * 0.2);
-  float d2 = abs(dist - w * 1.8) / (0.035 + 0.035 * amount);
-  float line2 = (1.0 - smoothstep(0.6, 1.0, d2)) * step(0.12, n) * step(0.6, amount + 0.25);
-  return clamp(max(band, line2), 0.0, 1.0);
+  // Borde: ancho que ondula despacio a lo largo de la costa
+  float wob = foamNoise(p.xz * 0.3, 21.0) - 0.5;
+  float edge = 0.2 + 0.25 * amount + 0.2 * wob;
+  float rim = 1.0 - smoothstep(edge - 0.02, edge + 0.02, dist);
+  // Encaje detrás del borde
+  float len = (0.35 + 0.75 * amount) * (0.75 + 0.5 * foamNoise(p.xz * 0.12, 23.0));
+  float tt = clamp((dist - edge) / len, 0.0, 1.0);
+  float lace = foamCells(p.xz * 2.2, tt) * step(edge, dist);
+  return max(rim, lace);
+}
+
+// Distancia a la primera cara de agua a lo largo de d (cualquier orientación)
+float probeWater(vec3 o, vec3 d, float tmax) {
+  rayQueryEXT rq;
+  rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoneEXT, 0xFF, o, 0.0, d, tmax);
+  while (rayQueryProceedEXT(rq)) {
+    if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+      uint ct = globalTri(uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)),
+                          uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, false)));
+      if (triMat(ct).type == MAT_WATER) rayQueryConfirmIntersectionEXT(rq);
+    }
+  }
+  return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT
+             ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
+}
+
+// Encaje de espuma: venas por las aristas de Voronoi y agujeros redondos (burbujas) en las celdas
+float foamLace(vec2 x, float coverage) {
+  vec2 v = voronoi2(cozyWarp(x));
+  float veins = 1.0 - smoothstep(0.0, 0.09, v.y - v.x);
+  float holes = smoothstep(0.10, 0.17, v.x);
+  return clamp(coverage + veins * 0.55, 0.0, 1.0) * mix(1.0, holes, smoothstep(0.6, 1.0, coverage));
+}
+
+// Crestas de espuma (océano): manchas irregulares (ruido fractal sesgado por la altura de las olas
+// grandes y por el viento) con núcleo blanco, agujeros redondos de burbuja y venas finas alrededor.
+vec2 whitecapFoam(vec2 x) {
+  float amount = waterWhitecapAmount();
+  if (amount <= 0.0 || fu.waterWaves.x <= 0.0) return vec2(0.0);
+  float L = fu.waterWaves.y;
+  // Todo sigue al viento (la misma dirección media que las olas): crestas largas perpendiculares
+  const vec2 side = vec2(-0.5646425, 0.8253356);
+  vec2 xw = waveWarp(x);
+  float spacing = L * 3.0;
+  // Las crestas del oleaje (las mismas que desplazan la superficie)
+  float ph = swellPhase(xw);
+  float band = floor(ph);
+  float fb = cellHash(ivec2(int(band), 911)).x;
+  // Cada cresta lleva su espuma a lo largo: el grosor varía suave con un ruido en la dirección de
+  // la cresta (distinto en cada una) y donde se acaba se afina en punta, sin tramos sueltos
+  float along = dot(xw, side) / (L * 3.2);
+  float gust = windGust(xw);
+  // Todas las crestas llevan espuma de grosor parecido; solo hay huecos ocasionales (en punta)
+  float wn = foamFbm(vec2(along, fb * 37.0), 51.0, 2) + (gust - 0.5) * 0.12;
+  float gapT = 0.38 - 0.3 * amount;
+  float size = smoothstep(0.45, 0.75, wn);
+  float prof = smoothstep(gapT, gapT + 0.12, wn) * mix(0.55, 1.0, size);
+  float present = step(1e-3, prof);
+  vec2 hs = vec2(0.0, size);
+  // Distancia (en bloques) a la cresta, + hacia donde va la ola; el centro va adelantado (media luna)
+  float d = (fract(ph) - 0.5) * spacing + 0.6 * prof * prof;
+  // Borde frontal que ondula suave con un festoneado fino (igual en todas las crestas)
+  float wob = (foamNoise(x / (L * 0.25), 3.0) - 0.5) * 0.3;
+  float scallop = (foamNoise(x / (L * 0.07), 13.0) - 0.5) * 0.08;
+  float width = (0.25 + (0.45 + 0.5 * hs.y) * amount) * prof;
+  float core = (1.0 - smoothstep(-0.025, 0.025, d + wob * 0.5 + scallop)) * smoothstep(-width - 0.025, -width + 0.025, d + wob - scallop);
+  // Burbujas en el frente
+  vec3 bb = voronoiBorder(x / (L * 0.16));
+  float rad = 0.12 + 0.22 * fract(bb.z * 7.3);
+  core *= 1.0 - (1.0 - smoothstep(rad - 0.02, rad + 0.02, bb.y)) * step(0.6, bb.z) * step(0.25, width);
+  // Estela de encaje detrás de la cresta, cada vez más fina hasta desaparecer
+  float trail = (2.6 + 3.2 * hs.y) * prof;
+  float tt = clamp((-d - width) / max(trail, 1e-3), 0.0, 1.0);
+  float inTrail = step(width, -d) * step(-d, width + trail) * present;
+  // Estela: líneas finas paralelas a la cresta, cada vez más finas y entrecortadas hacia atrás
+  float lace = 0.0, laceGlow = 0.0;
+  if (inTrail > 0.0) {
+    float q = -d - width;                                     // bloques por detrás del frente
+    float gap = 0.4 + 0.15 * amount;
+    float lc = q / gap + (foamNoise(vec2(along * 3.0, 7.7), 59.0) - 0.5) * 0.9 + (foamNoise(vec2(along * 9.0, q * 0.8), 63.0) - 0.5) * 0.35;
+    float li = floor(lc);
+    float lf = abs(fract(lc) - 0.5) * gap;                    // distancia a la línea más cercana
+    float brk = smoothstep(0.28, 0.5, foamNoise(vec2(along * 5.0, li * 3.1 + fb * 11.0), 61.0));
+    float lw = mix(0.08, 0.012, tt) * prof * brk;
+    lace = (1.0 - smoothstep(lw - 0.008, lw + 0.008, lf)) * step(0.5, lc) * inTrail;
+    laceGlow = (1.0 - tt) * inTrail;
+  }
+  float foam = max(core, lace);
+  // Cian claro en la cara de la ola delante de la cresta (y un poco en toda la línea de cresta)
+  float ahead = smoothstep(1.6, 0.0, d) * step(-0.05, d);
+  float glow = max(ahead * mix(0.18, 0.8, prof), laceGlow * 0.45 * prof);
+  return vec2(foam, glow * smoothstep(0.0, 0.3, amount));
+}
+
+// Orilla clara: donde el agua es poco profunda, una franja de turquesa claro con borde nítido y
+// ondulado (rayo hacia abajo hasta el fondo) con manchas celulares dentro.
+float shallowBand(vec3 p) {
+  float amount = waterShoreAmount();
+  if (amount <= 0.0) return 0.0;
+  float d = probeSolid(p - vec3(0.0, 0.02, 0.0), vec3(0.0, -1.0, 0.0), 3.0);
+  float edge = 0.6 + 1.2 * amount + 0.9 * (valueNoise(p.xz * 0.35) - 0.5);
+  float shelf = 1.0 - smoothstep(edge - 0.05, edge + 0.05, d);
+  if (shelf <= 0.0) return 0.0;
+  vec2 v = voronoi2(cozyWarp(p.xz * 0.8));
+  float blobs = smoothstep(0.10, 0.16, v.y - v.x);
+  return shelf * mix(0.25, 0.7, blobs);
+}
+
+// Cascadas: en caras de agua inclinadas o verticales, vetas blancas largas en la dirección de caída
+// y bandas de agua clara (x = espuma blanca, y = capa clara).
+// Cascada (caras de agua verticales): cortina pintada (azul con manchas claras y líneas de caída),
+// banda blanca arriba con goteras, bordes blancos y nube de espuma abajo.
+// x = probabilidad de espuma, y = probabilidad de pintar la cortina.
+vec2 waterfallPattern(vec3 p, vec3 n, out vec3 paint) {
+  float amount = waterFallAmount();
+  paint = vec3(0.0);
+  if (amount <= 0.0) return vec2(0.0);
+  vec3 fall = normalize(vec3(0.0, -1.0, 0.0) + n * n.y);
+  vec3 across = normalize(cross(n, fall));
+  float u = dot(p, across);
+  vec3 inside = p - n * 0.05;
+  float top = probeWater(inside, vec3(0.0, 1.0, 0.0), 6.0);       // distancia al borde de arriba
+  float toPool = probeWater(p + n * 0.05, vec3(0.0, -1.0, 0.0), 6.0);  // y a la poza (por fuera)
+  float side = min(probeWater(inside, across, 0.5), probeWater(inside, -across, 0.5));
+  vec3 deep = waterTone(-0.3);
+  vec3 lite = waterTone(0.45);
+  float fallH = top + toPool;                                       // altura de la cortina
+  float down = clamp(top / max(fallH, 1e-3), 0.0, 1.0);             // 0 arriba, 1 abajo
+  // Vetas de agua que cae: ruido muy estirado en la caída, tres capas de grosor distinto
+  float s1 = valueNoise(vec2(u * 2.3, top * 0.22 + 3.1));
+  float s2 = valueNoise(vec2(u * 5.1 + 7.0, top * 0.35));
+  float s3 = valueNoise(vec2(u * 11.0 + 2.0, top * 0.6));
+  float flow = s1 * 0.5 + s2 * 0.3 + s3 * 0.2;
+  float streak = smoothstep(0.56, 0.6, flow);                        // vetas claras
+  float thin = smoothstep(0.7, 0.74, s3) * (1.0 - streak);           // hilos finos
+  // Arriba el agua se dobla sobre el borde: franja clara justo bajo el labio
+  float bend = exp(-max(top - 0.25, 0.0) * 2.2);
+  paint = mix(deep, lite, clamp(0.25 * bend + 0.55 * streak + 0.3 * thin, 0.0, 1.0));
+  // Labio blanco arriba: borde curvo y continuo
+  float lip = 1.0 - smoothstep(0.17, 0.2, top + 0.07 * (foamNoise(vec2(u * 1.7, 0.0), 4.0) - 0.5));
+  // Abajo las vetas se rompen en espuma blanca
+  // Bordes blancos de la cortina
+  float rimW = 0.04 + 0.05 * amount;
+  float rim = 1.0 - smoothstep(rimW - 0.015, rimW + 0.015, side);
+  // Abajo las vetas se vuelven blancas (el agua rompe al llegar)
+  float breakUp = smoothstep(0.45, 0.95, down);
+  float whiteStreak = smoothstep(0.62 - 0.22 * breakUp, 0.65 - 0.22 * breakUp, flow) * breakUp;
+  paint = mix(paint, lite, breakUp * 0.35);
+  // Salpicadura baja al pie, de borde roto (sin formas redondas)
+  float splashH = 0.2 + 0.35 * amount + 0.22 * (foamNoise(vec2(u * 1.8, 0.0), 9.0) - 0.5)
+                + 0.1 * (valueNoise(vec2(u * 9.0, 1.3)) - 0.5);
+  float cloud = max(1.0 - smoothstep(splashH - 0.02, splashH + 0.02, toPool), whiteStreak);
+  float cloudTop = splashH + 0.15;
+  // Gotitas sueltas sobre la salpicadura
+  vec3 dv = voronoiBorder(vec2(u, toPool) * 5.0);
+  float drop = (1.0 - smoothstep(0.06, 0.09, dv.y)) * step(0.7, dv.z) * (1.0 - smoothstep(cloudTop, cloudTop + 0.6, toPool)) * step(splashH, toPool);
+  float foam = max(lip, max(rim, max(cloud, drop)));
+  return vec2(foam, 0.5 + 0.25 * amount);  // cortina semitransparente (la espuma es opaca)
+}
+
+// Espuma al pie de las cascadas: agua que cae junto a este punto de la superficie (caras de agua
+// por encima del nivel de la superficie en 8 direcciones)
+float fallBaseFoam(vec3 p) {
+  float amount = waterFallAmount();
+  if (amount <= 0.0) return 0.0;
+  float R = 1.4 + 2.6 * amount;
+  vec3 o = p + vec3(0.0, 0.35, 0.0);
+  float dist = R;
+  vec2 toFall = vec2(1.0, 0.0);
+  for (int k = 0; k < 8; ++k) {
+    float a = float(k) * (PI * 0.25);
+    vec2 dir = vec2(cos(a), sin(a));
+    float h = probeWater(o, vec3(dir.x, 0.0, dir.y), dist);
+    if (h < dist) { dist = h; toFall = dir; }
+  }
+  if (dist >= R) return 0.0;
+  // Junto al impacto, espuma maciza de borde ondulado
+  float ring = 0.15 + 0.25 * amount + (foamNoise(p.xz * 1.6, 5.0) - 0.5) * 0.25;
+  float core = 1.0 - smoothstep(ring - 0.025, ring + 0.025, dist);
+  // Alrededor: anillos de onda concéntricos, finos y entrecortados, que se apagan al alejarse
+  float tt = clamp((dist - ring) / max(R - ring, 0.1), 0.0, 1.0);
+  float rs = 0.42 + 0.18 * amount;                                   // separación entre anillos
+  // Puntos de impacto repartidos a lo largo de la cascada, un poco dentro de ella: los anillos
+  // son arcos concéntricos alrededor de cada uno (como gotas cayendo), no paralelos a la cara
+  float along = dot(p.xz, vec2(-toFall.y, toFall.x));
+  const float S = 1.3, r0 = 0.7;
+  float rr = 1e9;
+  for (int k = -1; k <= 1; ++k) {
+    float c = floor(along / S) + float(k);
+    vec2 hc = cellHash(ivec2(int(c), 57));
+    float cx = (c + 0.5 + (hc.x - 0.5) * 0.6) * S;
+    float back = r0 * (0.6 + 0.8 * hc.y);
+    rr = min(rr, length(vec2(dist + back, along - cx)) - back);
+  }
+  float rd = rr - ring + (foamNoise(p.xz * 0.8, 7.0) - 0.5) * 0.2;
+  float k = rd / rs;
+  float rf = abs(fract(k) - 0.5) * rs;                               // distancia al anillo más cercano
+  float rw = 0.055 * (1.0 - tt);
+  float brk = smoothstep(0.3, 0.5, foamNoise(p.xz * 1.3 + floor(k) * 3.1, 9.0));
+  float rings = (1.0 - smoothstep(rw - 0.012, rw + 0.012, rf)) * brk * step(0.5, k) * step(0.012, rw);
+  return max(core, rings);
 }
 
 // Destellos en estrella (estilo cozy): puntos repartidos por la superficie que brillan donde la ola
 // refleja el sol hacia la cámara. La estrella de 4 puntas se dibuja en los ejes de la pantalla.
-vec3 waterSparkles(vec3 p) {
+vec3 waterSparkles(vec3 p, bool ocean) {
   float amount = waterSparkleAmount();
   if (amount <= 0.0 || fu.sunDir.y <= -0.02) return vec3(0.0);
+  const float cell = 1.1;
   vec3 camP = fu.camPos.xyz;
-  vec3 right = normalize(vec3(fu.viewInverse[0]));
-  vec3 up = normalize(vec3(fu.viewInverse[1]));
-  // Tamaño constante en pantalla: las celdas crecen con la distancia (potencias de 2, estables)
-  float dist = distance(p, camP);
-  float lod = max(floor(log2(max(dist * 0.05, 1.0))), 0.0);
-  float cell = 1.1 * exp2(lod);
+  float pixelAngle = 2.0 * abs(fu.projInverse[1][1]) / float(fu.renderSize.y);
+  // Lejos, muchas celdas caben en un píxel: se apagan antes de convertirse en ruido
+  float cellPx = cell / max(distance(p, camP) * pixelAngle, 1e-6);
+  float far = smoothstep(6.0, 16.0, cellPx);
+  if (far <= 0.0) return vec3(0.0);
+  vec4 pc = fu.viewProj * vec4(p, 1.0);
+  vec2 pPx = pc.xy / pc.w * 0.5 * vec2(fu.renderSize);
   ivec2 c0 = ivec2(floor(p.xz / cell));
   float star = 0.0;
-  for (int j = -1; j <= 1; ++j)
-    for (int i = -1; i <= 1; ++i) {
+  for (int j = -2; j <= 2; ++j)
+    for (int i = -2; i <= 2; ++i) {
       ivec2 c = c0 + ivec2(i, j);
-      vec2 h2 = cellHash(c + ivec2(9127, 3319) + ivec2(int(lod) * 7919));
-      if (h2.x > amount * 0.32) continue;  // densidad
-      vec2 cp = (vec2(c) + 0.15 + 0.7 * cellHash(c + ivec2(int(lod) * 104729))) * cell;
-      vec3 center = vec3(cp.x, p.y, cp.y);
+      vec2 h2 = cellHash(c + ivec2(9127, 3319));
+      vec2 cp = (vec2(c) + 0.15 + 0.7 * cellHash(c)) * cell;
+      // En el océano la superficie tiene relieve: el centro va a la altura de la ola en ese punto
+      vec3 center = vec3(cp.x, ocean ? oceanY() + oceanSwellH(cp) : p.y, cp.y);
+      float dist = distance(center, camP);
+      // Cerca: estrellas por toda el agua. Lejos (océano): menos, y solo en el reflejo del sol
+      float nearW = 1.0 - smoothstep(40.0, 100.0, dist);
+      if (h2.x > amount * mix(0.25, 0.45, nearW)) continue;  // densidad
+      if (fract(h2.y * 7.31) < 0.35) continue;
+      float size = cell * (0.35 + 0.5 * h2.y) * clamp(dist * 0.02, 0.6, 3.0);
+      // Estrella en los ejes de la pantalla: distancia en píxeles entre el punto y el centro proyectado
+      vec4 cc = fu.viewProj * vec4(center, 1.0);
+      if (cc.w <= 0.0) continue;
+      vec2 cPx = cc.xy / cc.w * 0.5 * vec2(fu.renderSize);
+      float sizePx = min(size / (dist * pixelAngle), 0.03 * float(fu.renderSize.y));  // cerca no crecen sin fin
+      vec2 uv = (pPx - cPx) / sizePx;
+      vec2 a = abs(uv);
+      // Fuera de la cruz la estrella no aporta nada: se descarta antes de evaluar la ola (lo caro)
+      if (max(a.x, a.y) >= 1.0 || min(a.x, a.y) > 0.12) continue;
       vec3 v = normalize(center - camP);
       vec3 r = reflect(v, waveNormal(cp, cell));
       // Más brillo donde la ola refleja el sol, pero también algunos destellos en el resto (estilizado)
-      float glint = mix(0.12, 1.0, smoothstep(0.5, 0.97, dot(r, fu.sunDir.xyz))) * step(0.35, fract(h2.y * 7.31));
-      if (glint <= 0.0) continue;
-      float size = distance(center, camP) * 0.026 * (0.45 + h2.y);
-      vec3 d = p - center;
-      vec2 uv = vec2(dot(d, right), dot(d, up)) / size;
-      vec2 a = abs(uv);
+      float toSun = smoothstep(0.4, 0.97, dot(r, fu.sunDir.xyz));
+      float glint = mix(0.25 * nearW, 1.0, toSun);
       float arms = pow(max(1.0 - a.x, 0.0), 3.0) * exp(-a.y * 60.0) + pow(max(1.0 - a.y, 0.0), 3.0) * exp(-a.x * 60.0);
       float core = exp(-dot(uv, uv) * 120.0);
       star += glint * (arms + 2.0 * core);
     }
-  return fu.sunRadiance.rgb * (star * 6.0);
+  return fu.sunRadiance.rgb * (star * 6.0 * far);
 }
 
 // ---------------------------------------------------------------------------
@@ -735,8 +1142,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
           vec3 ld = sampleCone(fu.sunDir.xyz, fu.sunDir.w, rnd2(seed));
           // Cáusticas (rayos de luz) solo en la primera dispersión: después la luz ya está mezclada
           gShadowCaustics = !scatteredInWater;
+          gVolumeCaustics = true;
           vec3 tr = traceShadow(p, ld, 1e30);
           gShadowCaustics = true;
+          gVolumeCaustics = false;
           L += beta * tr * fu.sunRadiance.rgb * hgPhase(dot(rd, ld), WATER_PHASE_G);
         }
         scatteredInWater = true;
@@ -811,6 +1220,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     vec4 tx;
     if (ocean) {
       p = ro + rd * t; uv = vec2(0.0); ng = vec3(0.0, 1.0, 0.0); area2 = 1.0;
+      p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
       m.baseColor = vec4(1.0); m.emission = vec3(0.0); m.emitMode = EMIT_NONE; m.texture = 0u;
       m.type = MAT_WATER; m.alphaCutoff = 0.0; m.ior = waterIor();
       tx = vec4(1.0);
@@ -843,16 +1253,36 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     // --- Superficie del agua: olas, Fresnel, reflexión y refracción (no cuenta como rebote) ----
     // No cambia 'specular': tras un rebote difuso el sol ya llegó por NEE (las sombras atraviesan el
     // agua), así que verlo además a través de ella lo contaría dos veces.
-    bool foamHere = false;
-    if (m.type == MAT_WATER && (waterRefl || ocean) && primary && front && ng.y > 0.9) {
-      // Espuma de orilla (solo en el camino de cámara: cuesta 8 rayos cortos) y destellos
-      float foam = shoreFoam(p);
-      if (foam > 0.0 && rnd(seed) < foam) {
-        foamHere = true;
+    if (m.type == MAT_WATER && (waterRefl || ocean) && primary && front) {
+      // Capas estilizadas sobre el agua (solo en el camino de cámara: cuestan rayos cortos):
+      // espuma blanca (orilla, crestas, pie de cascada) y agua clara (orilla poco profunda, cascada)
+      float foam = 0.0, light = 0.0;
+      vec3 paint = waterTone(0.3);  // agua clara de la orilla
+      if (ng.y > 0.9) {
+        foam = max(shoreFoam(p), fallBaseFoam(p));
+        if (ocean) {
+          vec2 wc = whitecapFoam(p.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
+          foam = max(foam, wc.x * 0.4);   // mar abierto: crestas tenues, el blanco fuerte es de la orilla
+          light = wc.y * 0.5;
+          paint = waterTone(0.35);
+        }
+        if (foam < 1.0) {
+          float sb = shallowBand(p);
+          if (sb * 0.35 > light) { light = sb * 0.35; paint = waterTone(0.3); }
+        }
+      } else if (ng.y > -0.9) {
+        vec2 wf = waterfallPattern(p, ng, paint);
+        foam = wf.x; light = wf.y;
+      }
+      float u = rnd(seed);
+      if (u < foam) {
         m.type = MAT_OPAQUE;
         tx = vec4(vec3(0.92), 1.0);
-      } else if (specular && !sparkleDone && waterCozy()) {
-        L += beta * waterSparkles(p);
+      } else if (u < foam + (1.0 - foam) * light) {
+        m.type = MAT_OPAQUE;
+        tx = vec4(paint, 1.0);
+      } else if (ng.y > 0.9 && specular && !sparkleDone && waterCozy()) {
+        L += beta * waterSparkles(p, ocean);
         sparkleDone = true;
       }
     }
@@ -860,6 +1290,11 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       vec3 nw = ng;
       if (abs(ng.y) > 0.9) {  // cara horizontal: olas
         vec3 wn = waveNormal(p.xz, footprint);
+        if (ocean) {  // pendiente del oleaje desplazado
+          vec2 sg;
+          oceanSwell(p.xz, sg);
+          wn = normalize(wn / wn.y - vec3(sg.x, 0.0, sg.y));
+        }
         nw = ng.y > 0.0 ? wn : vec3(wn.x, -wn.y, wn.z);
       }
       vec3 nfw = front ? nw : -nw;

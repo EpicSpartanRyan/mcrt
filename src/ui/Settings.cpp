@@ -49,7 +49,8 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, restirCandidates); h = mix(h, restirSpatial); h = mix(h, restirTemporal);
   h = mix(h, waterColor); h = mix(h, waterClarity); h = mix(h, waterTurbidity); h = mix(h, waveStrength);
   h = mix(h, waveScale); h = mix(h, ocean); h = mix(h, oceanY); h = mix(h, waterStyle); h = mix(h, waterFoam);
-  h = mix(h, waterSparkles); h = mix(h, waterCaustics);
+  h = mix(h, waterSparkles); h = mix(h, waterCaustics); h = mix(h, waterWhitecaps); h = mix(h, waterShore);
+  h = mix(h, waterFalls);
   return h;
 }
 
@@ -68,7 +69,8 @@ static json settingsToJson(const RenderSettings& s) {
                      {"reflectiveWater", s.waterReflective}};
   j["water"] = {{"color", vec(s.waterColor)}, {"clarity", s.waterClarity}, {"turbidity", s.waterTurbidity},
                 {"waveStrength", s.waveStrength}, {"waveScale", s.waveScale}, {"ocean", s.ocean}, {"oceanY", s.oceanY},
-                {"style", s.waterStyle}, {"foam", s.waterFoam}, {"sparkles", s.waterSparkles}, {"caustics", s.waterCaustics}};
+                {"style", s.waterStyle}, {"foam", s.waterFoam}, {"sparkles", s.waterSparkles}, {"caustics", s.waterCaustics},
+                {"whitecaps", s.waterWhitecaps}, {"shore", s.waterShore}, {"falls", s.waterFalls}};
   j["advanced"] = {{"sharc", s.sharc}, {"sharcSceneScale", s.sharcSceneScale}, {"sharcAccumFrames", s.sharcAccumFrames},
                    {"restir", s.restir}, {"restirCandidates", s.restirCandidates}, {"restirSpatial", s.restirSpatial},
                    {"restirTemporal", s.restirTemporal}};
@@ -118,6 +120,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "waveStrength", s.waveStrength); get(o, "waveScale", s.waveScale); get(o, "ocean", s.ocean);
       get(o, "oceanY", s.oceanY); get(o, "style", s.waterStyle); get(o, "foam", s.waterFoam);
       get(o, "sparkles", s.waterSparkles); get(o, "caustics", s.waterCaustics);
+      get(o, "whitecaps", s.waterWhitecaps); get(o, "shore", s.waterShore); get(o, "falls", s.waterFalls);
     }
     if (j.contains("advanced")) {
       auto& o = j["advanced"];
@@ -166,6 +169,9 @@ void applyWaterStyle(RenderSettings& s, int style) {
     s.waterFoam = 0.0f;
     s.waterSparkles = 0.0f;
     s.waterCaustics = 1.0f;
+    s.waterWhitecaps = 0.0f;
+    s.waterShore = 0.0f;
+    s.waterFalls = 0.0f;
   } else {
     s.waterColor = d.waterColor;
     s.waterClarity = d.waterClarity;
@@ -175,6 +181,9 @@ void applyWaterStyle(RenderSettings& s, int style) {
     s.waterFoam = d.waterFoam;
     s.waterSparkles = d.waterSparkles;
     s.waterCaustics = d.waterCaustics;
+    s.waterWhitecaps = d.waterWhitecaps;
+    s.waterShore = d.waterShore;
+    s.waterFalls = d.waterFalls;
   }
 }
 
@@ -204,6 +213,9 @@ void clampSettings(RenderSettings& s) {
   s.waterFoam = std::clamp(s.waterFoam, 0.0f, 1.0f);
   s.waterSparkles = std::clamp(s.waterSparkles, 0.0f, 1.0f);
   s.waterCaustics = std::clamp(s.waterCaustics, 0.0f, 3.0f);
+  s.waterWhitecaps = std::clamp(s.waterWhitecaps, 0.0f, 1.0f);
+  s.waterShore = std::clamp(s.waterShore, 0.0f, 1.0f);
+  s.waterFalls = std::clamp(s.waterFalls, 0.0f, 1.0f);
   s.optixEveryNFrames = std::clamp(s.optixEveryNFrames, 1, 1024);
   s.sharcSceneScale = std::clamp(s.sharcSceneScale, 5.0f, 500.0f);
   s.sharcAccumFrames = std::clamp(s.sharcAccumFrames, 1, 1024);
