@@ -374,7 +374,7 @@ void App::registerMcpTools() {
                    if (args.contains("yaw")) camera_.yaw = args["yaw"].get<float>();
                    if (args.contains("pitch")) camera_.pitch = std::clamp(args["pitch"].get<float>(), -89.0f, 89.0f);
                    if (args.value("frame_scene", false) && tracer_.hasScene())  // después del yaw: el pivote depende de él
-                     camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
+                     camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax, cameraFloorY(settings_));
                    if (args.contains("distance")) camera_.distance = std::clamp(args["distance"].get<float>(), 0.5f, 4000.0f);
                    if (args.contains("target") && args["target"].is_array() && args["target"].size() == 3)
                      camera_.target = {args["target"][0].get<float>(), args["target"][1].get<float>(), args["target"][2].get<float>()};

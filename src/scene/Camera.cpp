@@ -41,7 +41,13 @@ void Camera::move(const glm::vec3& d) {
   target += right() * d.x + glm::vec3(0, 1, 0) * d.y + flat * d.z;
 }
 
-void Camera::frame(const glm::vec3& bmin, const glm::vec3& bmax) {
+void Camera::frame(const glm::vec3& bminIn, const glm::vec3& bmax, float floorY) {
+  glm::vec3 bmin = bminIn;
+  for (int pass = 0; pass < 2; ++pass) {
+    if (pass == 1) {  // la cámara quedó bajo el agua: solo cuenta lo que hay por encima de ella
+      if (floorY >= bmax.y) break;
+      bmin.y = std::max(bmin.y, floorY);
+    }
   float radius = glm::length(bmax - bmin) * 0.5f;
   // Desplazamiento del pivote medido en la vista de inicio de demo_house (yaw 311.7, pitch 26.4):
   // 0.365 del radio hacia la cámara, 0.212 a la derecha y 0.137 abajo
@@ -51,6 +57,8 @@ void Camera::frame(const glm::vec3& bmin, const glm::vec3& bmax) {
   target = (bmin + bmax) * 0.5f + radius * (kBack * back + kRight * side + glm::vec3(0.0f, kUp, 0.0f));
   distance = std::max(2.0f, radius / std::tan(glm::radians(fovY) * 0.5f) * 0.95f);
   farPlane = std::max(1000.0f, distance * 20.0f);
+    if (position().y > floorY + 1.0f) break;
+  }
 }
 
 }  // namespace mcrt

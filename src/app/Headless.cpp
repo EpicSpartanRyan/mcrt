@@ -229,7 +229,6 @@ int runHeadless(const HeadlessOptions& o) {
     Camera cam;
     if (o.yaw > -999.0f) cam.yaw = o.yaw;        // antes de frame(): el pivote se desplaza según el yaw
     if (o.pitch > -999.0f) cam.pitch = o.pitch;
-    cam.frame(scene.boundsMin, scene.boundsMax);
     std::printf("[headless] límites de la escena: (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", scene.boundsMin.x,
                 scene.boundsMin.y, scene.boundsMin.z, scene.boundsMax.x, scene.boundsMax.y, scene.boundsMax.z);
     if (fitCloudsToScene(settings, scene.boundsMin.y, scene.boundsMax.y))
@@ -238,6 +237,7 @@ int runHeadless(const HeadlessOptions& o) {
       std::printf("[headless] niebla: altura base ajustada a Y %.1f\n", settings.fogBaseY);
     if (fitOceanToScene(settings, scene.boundsMin.y, scene.boundsMax.y))
       std::printf("[headless] océano ajustado a Y %.1f (fuera de la escena)\n", settings.oceanY);
+    cam.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings));  // tras ajustar el océano
     if (o.hasTarget) cam.target = glm::vec3(o.target[0], o.target[1], o.target[2]);
     cam.distance *= o.zoom;
     settings.focusDistance = cam.distance;

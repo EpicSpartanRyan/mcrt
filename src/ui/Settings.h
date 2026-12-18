@@ -149,6 +149,8 @@ bool applySettingsJsonText(RenderSettings& s, const std::string& text, std::stri
 // Si el océano está activo y su altura queda fuera de la escena [minY, maxY], la ajusta: Y 62.9 (el mar
 // de Minecraft) si la escena llega ahí, si no 1.9 bloques sobre su base. Devuelve true si la cambió.
 bool fitOceanToScene(RenderSettings& s, float minY, float maxY);
+// Altura por debajo de la que la cámara no debe quedar al encuadrar (el océano, si está activo)
+inline float cameraFloorY(const RenderSettings& s) { return s.ocean ? s.oceanY : -1e30f; }
 // Igual para la altura base de la niebla; true si la cambió
 bool fitFogToScene(RenderSettings& s, float minY, float maxY);
 // Nubes: si su base corta la escena (< alto + 8) o queda más de 120 bloques por encima, la pone 50 sobre

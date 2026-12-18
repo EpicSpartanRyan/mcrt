@@ -26,7 +26,9 @@ struct Camera {
   void move(const glm::vec3& localDelta);  // x = derecha, y = arriba (mundo), z = adelante (plano)
   // Encuadra la escena con el yaw/pitch actuales: distancia para que quepa y pivote desplazado del
   // centro (hacia la cámara, a la derecha y abajo, en fracciones del radio) como en la vista de inicio
-  void frame(const glm::vec3& bmin, const glm::vec3& bmax);
+  // floorY: superficie del océano (o -inf). Si con el encuadre normal la cámara queda bajo el agua (zonas
+  // de mundo altas: el centro de los límites cae bajo el mar), se encuadra solo lo que asoma encima.
+  void frame(const glm::vec3& bmin, const glm::vec3& bmax, float floorY = -1e30f);
 
   bool operator==(const Camera&) const = default;
 };

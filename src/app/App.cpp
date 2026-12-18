@@ -112,8 +112,6 @@ int App::run(const AppOptions& opts) {
       lastConvertMsg_ = uploadErr;
       needReset_ = true;
     } else if (res == Converter::Result::Ready) {
-      camera_.frame(scene.boundsMin, scene.boundsMax);
-      settings_.focusDistance = camera_.distance;
       stats_.message = msg;
       fitFogToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
       fitCloudsToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
@@ -122,6 +120,8 @@ int App::run(const AppOptions& opts) {
         std::snprintf(buf, sizeof(buf), " | océano ajustado a Y %.1f", settings_.oceanY);
         stats_.message += buf;
       }
+      camera_.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings_));  // tras ajustar el océano
+      settings_.focusDistance = camera_.distance;
       needReset_ = true;
       ++convertSerial_;
       lastConvertOk_ = true;
@@ -718,7 +718,8 @@ void App::processUiRequests() {
     std::string p = openFileDialog(FileKind::Hdri);
     if (!p.empty()) openFile(p);
   }
-  if (r.frameScene && tracer_.hasScene()) camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax);
+  if (r.frameScene && tracer_.hasScene())
+    camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax, cameraFloorY(settings_));
   if (r.resetAccumulation) needReset_ = true;
   if (r.savePreset) {
     std::string p = saveFileDialog(FileKind::Preset, "preset.json");
