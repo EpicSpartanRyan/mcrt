@@ -50,7 +50,7 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, waterColor); h = mix(h, waterClarity); h = mix(h, waterTurbidity); h = mix(h, waveStrength);
   h = mix(h, waveScale); h = mix(h, ocean); h = mix(h, oceanY); h = mix(h, waterStyle); h = mix(h, waterFoam);
   h = mix(h, waterSparkles); h = mix(h, waterCaustics); h = mix(h, waterWhitecaps); h = mix(h, waterShore);
-  h = mix(h, waterFalls); h = mix(h, waterPixelArt);
+  h = mix(h, waterFalls); h = mix(h, waterPixelArt); h = mix(h, pixelLighting);
   return h;
 }
 
@@ -66,7 +66,7 @@ static json settingsToJson(const RenderSettings& s) {
   j["fog"] = {{"enabled", s.fogEnabled}, {"density", s.fogDensity}, {"color", vec(s.fogColor)}};
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
-                     {"reflectiveWater", s.waterReflective}};
+                     {"reflectiveWater", s.waterReflective}, {"pixelLighting", s.pixelLighting}};
   j["water"] = {{"color", vec(s.waterColor)}, {"clarity", s.waterClarity}, {"turbidity", s.waterTurbidity},
                 {"waveStrength", s.waveStrength}, {"waveScale", s.waveScale}, {"ocean", s.ocean}, {"oceanY", s.oceanY},
                 {"style", s.waterStyle}, {"foam", s.waterFoam}, {"sparkles", s.waterSparkles}, {"caustics", s.waterCaustics},
@@ -114,6 +114,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       get(o, "maxBounces", s.maxBounces); get(o, "samplesPerFrame", s.samplesPerFrame); get(o, "maxSamples", s.maxSamples);
       get(o, "renderScale", s.renderScale); get(o, "emissives", s.emissivesEnabled);
       get(o, "emissiveScale", s.emissiveScale); get(o, "reflectiveWater", s.waterReflective);
+      get(o, "pixelLighting", s.pixelLighting);
     }
     if (j.contains("water")) {
       auto& o = j["water"];

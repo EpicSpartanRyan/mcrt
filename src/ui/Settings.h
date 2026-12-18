@@ -44,6 +44,7 @@ struct RenderSettings {
   bool  emissivesEnabled = true;
   float emissiveScale = 1.0f;
   bool  waterReflective = true;
+  bool  pixelLighting = false;   // sombras y luz por texel de 1/16 de bloque (pixel art)
 
   // --- Agua (shader de agua: olas, Fresnel, refracción, absorción y dispersión en el volumen) ---
   // Valores por defecto = estilo Cozy (applyWaterStyle pone los de cada estilo)

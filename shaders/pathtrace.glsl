@@ -202,6 +202,13 @@ vec3 texelSnap3(vec3 p, vec3 n) {
   vec3 a = abs(n);
   return vec3(a.x > 0.5 ? p.x : q.x, a.y > 0.5 ? p.y : q.y, a.z > 0.5 ? p.z : q.z);
 }
+// Sombras pixel art: el punto desde el que se calcula la luz es el centro del texel de 1/16 de la
+// cara, así todo el texel recibe la misma luz (solo caras alineadas con los ejes, las de los bloques)
+vec3 pixelLightPoint(vec3 p, vec3 ng) {
+  if ((fu.flags & FLAG_PIXEL_LIGHT) == 0u) return p;
+  vec3 a = abs(ng);
+  return max(a.x, max(a.y, a.z)) > 0.999 ? texelSnap3(p, ng) : p;
+}
 // Colores pintados del agua: siempre el mismo tono que el agua, solo más claro u oscuro
 // (k < 0 oscurece hacia k = -1, k > 0 aclara hacia blanco en k = 1)
 vec3 waterTone(float k) {
@@ -1502,7 +1509,8 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 #else
     if (bounce >= fu.maxBounces) break;
 #endif
-    vec3 po = offsetRay(p, nf);
+    vec3 pl = pixelLightPoint(p, ng);  // = p salvo con sombras pixel art
+    vec3 po = offsetRay(pl, nf);
 
     // NEE: sol (cono de su radio angular -> penumbras suaves)
     if (sunUp()) {
@@ -1536,7 +1544,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         Reservoir r = resFinalBuf().r[restirPix];
         if (r.light != RES_INVALID && r.light < fu.lightCount && r.W > 0.0) {
           LightSample ls = lightSample(r.light, vec2(r.u, r.v));
-          vec3 wi = ls.pos - p;
+          vec3 wi = ls.pos - pl;
           float d2 = dot(wi, wi), dist = sqrt(d2);
           wi /= dist;
           float cosS = dot(nf, wi), cosL = dot(-wi, ls.n);
@@ -1550,7 +1558,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (!usedRestir && emissivesOn && fu.lightCount > 0u) {
       uint li = pickLight(rnd(seed));
       LightSample ls = lightSample(li, rnd2(seed));
-      vec3 wi = ls.pos - p;
+      vec3 wi = ls.pos - pl;
       float d2 = dot(wi, wi), dist = sqrt(d2);
       wi /= dist;
       float cosS = dot(nf, wi), cosL = dot(-wi, ls.n);
@@ -1679,9 +1687,10 @@ void restirInitialMain() {
         // Reuso de visibilidad: una muestra ocluida no se propaga a vecinos ni a frames futuros
         if (r.W > 0.0) {
           LightSample ls = lightSample(r.light, vec2(r.u, r.v));
-          vec3 d = ls.pos - p;
+          vec3 pl = pixelLightPoint(p, ng);
+          vec3 d = ls.pos - pl;
           float dist = length(d);
-          if (maxComp(traceShadow(offsetRay(p, nf), d / dist, dist * 0.999)) <= 0.0) r.W = 0.0;
+          if (maxComp(traceShadow(offsetRay(pl, nf), d / dist, dist * 0.999)) <= 0.0) r.W = 0.0;
         }
       }
     }

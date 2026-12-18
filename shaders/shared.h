@@ -42,6 +42,7 @@ using uint  = uint32_t;
 #define FLAG_RESTIR       1024u // ReSTIR DI para luces emisivas en el primer vértice
 #define FLAG_RESTIR_HISTORY 2048u // hay reservorios del frame anterior válidos (reuso temporal)
 #define FLAG_OCEAN        4096u // plano de agua infinito a la altura waterWaves.z
+#define FLAG_PIXEL_LIGHT  8192u // luz y sombras por texel de 1/16 (pixel art)
 
 #define MAX_TEXTURES 256   // un atlas por baldosa de mundo (se comparten si son idénticos)
 

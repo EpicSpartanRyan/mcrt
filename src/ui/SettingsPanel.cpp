@@ -163,6 +163,10 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     help("Escala de la resolución del path tracer respecto a la ventana. Con DLSS-RR es la resolución de entrada.");
     ImGui::Checkbox("Emisivos (glowstone, lava, linternas)", &s.emissivesEnabled);
     ImGui::SliderFloat("Fuerza emisiva", &s.emissiveScale, 0.0f, 8.0f);
+    ImGui::Checkbox("Sombras pixel art", &s.pixelLighting);
+    help("La luz (sol, cielo, emisivos y rebotes) se calcula una vez por texel de 1/16 de bloque:\n"
+         "cada píxel de la textura queda entero en luz o en sombra y el borde de las sombras\n"
+         "sigue la rejilla de las texturas. Solo en caras alineadas con los ejes.");
   }
 
   // --- Agua --------------------------------------------------------------------------

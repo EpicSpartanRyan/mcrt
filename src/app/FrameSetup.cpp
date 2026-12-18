@@ -90,7 +90,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
              (in.accumulate ? FLAG_ACCUMULATE : 0u) | (in.useJitter ? FLAG_JITTER : 0u) |
              (hdri ? FLAG_ENV_HDRI : 0u) | (hdri && s.hdriVisible ? FLAG_ENV_VISIBLE : 0u) |
              (hdri && s.hdriKeepSun ? FLAG_ENV_SUN : 0u) | (s.sharc ? FLAG_SHARC : 0u) |
-             (s.restir ? FLAG_RESTIR : 0u) | (s.ocean ? FLAG_OCEAN : 0u);
+             (s.restir ? FLAG_RESTIR : 0u) | (s.ocean ? FLAG_OCEAN : 0u) |
+             (s.pixelLighting ? FLAG_PIXEL_LIGHT : 0u);
   // Agua: el color es la transmitancia tras 'waterClarity' bloques -> absorción = -ln(color) / distancia
   {
     glm::vec3 c = glm::clamp(s.waterColor, glm::vec3(0.01f), glm::vec3(0.999f));
