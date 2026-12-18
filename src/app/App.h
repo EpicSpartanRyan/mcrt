@@ -52,7 +52,8 @@ private:
   void processUiRequests();
   void renderFrame();
   void finishExport();
-  void startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
+  // false (con el error en stats_.message) si no cabe en la VRAM: el visor sigue igual
+  bool startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
   void resetAccumulation() { needReset_ = true; }
   void updateEnvironment();   // carga/descarga el HDRI si cambió la selección
 
@@ -114,7 +115,11 @@ private:
     RenderTarget target;
     uint32_t     samplesDone = 0, total = 0;
     std::string  path;
+    std::string  restirNote;        // qué hizo con ReSTIR (planExportMemory)
+    uint64_t     vramBefore = 0;    // uso de VRAM del proceso antes de crear el target
+    uint64_t     vramEstimate = 0;
   } export_;
+  std::vector<Buffer> vramBallast_;  // pruebas: MCRT_VRAM_BALLAST_MB
   std::string pendingQuickShot_;
   std::vector<std::string> hdriNames_;
   std::string loadedHdri_;

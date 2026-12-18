@@ -35,6 +35,7 @@ decision changes.
 | #11 | Review of the Muse agentic-flow commit: Claude Code support (`.claude/`, `.mcp.json`), skill hash fixes, leftovers removed; RAG step in Initial setup only warns |
 | #12 | RAG sources fixed (nlohmann path, OptiX TLS via curl.exe, CMake FetchContent) and the `RAG: Build (resume)` task |
 | #13 | atuin MCP started by full path (winget PATH not visible to VS Code) |
+| `export-vram-guard` | PNG export when VRAM is almost full: VRAM estimate vs `VK_EXT_memory_budget` before starting, ReSTIR reduced (3 of 6 buffers) or off for export and said in the UI, out-of-memory shown as a copyable error instead of closing the app. Test env vars: `MCRT_VRAM_LIMIT_MB` (fake free VRAM), `MCRT_VRAM_BALLAST_MB` (really fill VRAM) |
 
 Verified on his machine: radius-2048 worlds render correctly. All 7
 project MCP servers connect in Claude Code; `mcrt` only connects while
@@ -47,7 +48,11 @@ the app is open (Reconnect it from the MCP panel after opening mcrt).
   Confirm OptiX downloads through the curl.exe fallback.
 - `atuin setup` to enable PowerShell history capture (optional).
 - Export features: render passes + ZIP + PSD, with OptiX AOV denoise.
-- Harden export when VRAM is almost full.
+- Export hardening: confirm on a real radius-2048 world (only verified with
+  `demo_world` + `MCRT_VRAM_BALLAST_MB`). OptiX running out of memory at
+  export size could not be forced on the RTX 3060 (WDDM pages instead of
+  failing); after an export with OptiX, ~0.9 GB stays in use (not checked
+  against master).
 - Ideas not started: live link with the game, LabPBR textures,
   volumetric clouds, tiled export above 4K, NTC texture compression,
   geometric LOD.

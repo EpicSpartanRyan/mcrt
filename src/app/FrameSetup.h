@@ -5,6 +5,8 @@
 #include "scene/Camera.h"
 #include "ui/Settings.h"
 
+#include <string>
+
 namespace mcrt {
 
 struct FrameInputs {
@@ -19,6 +21,25 @@ struct FrameInputs {
   bool                  envLoaded = false;      // hay un HDRI cargado en el path tracer
   glm::vec2             envDist{1.0f, 1.0f};    // tamaño de su distribución de muestreo
 };
+
+// Memoria de una exportación PNG, decidida antes de reservar nada. Bytes de VRAM.
+struct ExportMemoryInput {
+  uint64_t targetReduced = 0;   // target de exportación con ReSTIR reducido
+  uint64_t targetOff = 0;       // target de exportación sin ReSTIR
+  uint64_t optixExtra = 0;      // lo que OptiX crece al pasar al tamaño del PNG (0 si no se usa)
+  uint64_t freeBytes = 0;       // VRAM libre según VK_EXT_memory_budget (0 = desconocida)
+  bool     restirWanted = false;   // ReSTIR y emisivos activados en los ajustes
+  bool     sceneHasLights = false; // la escena tiene triángulos emisivos
+};
+struct ExportMemoryPlan {
+  bool         fits = false;
+  RestirMemory restir = RestirMemory::Off;
+  uint64_t     needBytes = 0;  // VRAM que necesita con esa elección (o sin ReSTIR, si no cabe)
+  std::string  restirNote;     // qué se hizo con ReSTIR y por qué; contiene "AVISO:" si hay que avisar
+};
+// Prueba ReSTIR reducido, luego sin ReSTIR; si ni así cabe, fits = false.
+ExportMemoryPlan planExportMemory(const ExportMemoryInput& in);
+std::string      formatGB(uint64_t bytes);
 
 gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in);
 gpu::PostParams    makePostParams(const RenderSettings& s, PostSource src);

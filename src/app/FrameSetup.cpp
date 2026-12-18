@@ -2,8 +2,41 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace mcrt {
+
+std::string formatGB(uint64_t bytes) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.2f GB", double(bytes) / 1e9);
+  return buf;
+}
+
+ExportMemoryPlan planExportMemory(const ExportMemoryInput& in) {
+  ExportMemoryPlan p;
+  const uint64_t needReduced = in.targetReduced + in.optixExtra;
+  const uint64_t needOff = in.targetOff + in.optixExtra;
+  const bool known = in.freeBytes > 0;
+  if (!in.restirWanted) {
+    p.restirNote = "sin ReSTIR (desactivado en los ajustes)";
+  } else if (!in.sceneHasLights) {
+    p.restirNote = "sin ReSTIR (la escena no tiene luces emisivas)";
+  } else if (!known || needReduced <= in.freeBytes) {
+    p.restir = RestirMemory::Reduced;
+    p.restirNote = "ReSTIR reducido para exportar: sin reuso temporal, " +
+                   std::to_string(restirBufferCount(RestirMemory::Reduced)) + " de " +
+                   std::to_string(restirBufferCount(RestirMemory::Full)) + " buffers (" +
+                   formatGB(in.targetReduced - in.targetOff) + ")";
+  } else {
+    p.restirNote = "AVISO: ReSTIR desactivado en la exportación: con ReSTIR reducido necesita ~" +
+                   formatGB(needReduced) + " y hay " + formatGB(in.freeBytes) + " libres";
+  }
+  p.needBytes = p.restir == RestirMemory::Reduced ? needReduced : needOff;
+  p.fits = !known || p.needBytes <= in.freeBytes;
+  if (!known)
+    p.restirNote += ". AVISO: VRAM libre desconocida (sin VK_EXT_memory_budget), no se pudo comprobar antes de empezar";
+  return p;
+}
 
 static float halton(uint32_t i, uint32_t b) {
   float f = 1.0f, r = 0.0f;
