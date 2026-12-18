@@ -16,3 +16,4 @@ __pycache__/
 .mcp.json
 .claude/skills/
 .claude/settings.local.json
+.qdrant-initialized
