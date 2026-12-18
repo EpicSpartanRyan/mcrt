@@ -386,14 +386,12 @@ void App::registerMcpTools() {
              WorldInfo info = converter_.queryWorld(path);
              if (!info.ok) return {{"error", "Mundo no válido: " + info.error}};
              WorldSelection sel;
-             sel.centerX = info.spawnX;
-             sel.centerZ = info.spawnZ;
              sel.minY = std::max(-64, info.spawnY - 40);
              sel.maxY = std::min(320, info.spawnY + 60);
              json w = args.value("world", json::object());
-             sel.centerX = w.value("center_x", sel.centerX);
-             sel.centerZ = w.value("center_z", sel.centerZ);
-             sel.radius = std::clamp(w.value("radius", sel.radius), 1, 1000000);
+             const int cx = w.value("center_x", info.spawnX), cz = w.value("center_z", info.spawnZ);
+             const int radius = std::clamp(w.value("radius", 48), 1, 1000000);
+             sel.setCenterRadius(cx, cz, radius);
              sel.minY = std::clamp(w.value("min_y", sel.minY), -64, 320);
              sel.maxY = std::clamp(w.value("max_y", sel.maxY), sel.minY, 320);
              sel.dimension = w.value("dimension", sel.dimension);
@@ -402,10 +400,11 @@ void App::registerMcpTools() {
              stats_.message = "Convirtiendo zona del mundo...";
              return {{"kind", "world"}, {"serial", serial},
                      {"world", {{"name", info.name}, {"version", info.version}, {"spawn", {info.spawnX, info.spawnY, info.spawnZ}},
-                                {"selection", {{"center_x", sel.centerX}, {"center_z", sel.centerZ}, {"radius", sel.radius},
+                                {"selection", {{"center_x", cx}, {"center_z", cz}, {"radius", radius},
+                                               {"x0", sel.x0}, {"z0", sel.z0}, {"x1", sel.x1}, {"z1", sel.z1},
                                                {"min_y", sel.minY}, {"max_y", sel.maxY}, {"dimension", sel.dimension}}}}}};
            }
-           openFile(path);
+           openFile(path, false);  // agentes: sin selector de zona
            if (!converter_.busy()) return {{"error", stats_.message}};
            return {{"kind", "scene"}, {"serial", serial}};
          });

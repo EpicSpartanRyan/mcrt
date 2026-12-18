@@ -36,6 +36,8 @@ Buffer createDeviceBuffer(const VulkanContext& ctx, const void* data, VkDeviceSi
 Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage);
 void  destroyImage(const VulkanContext& ctx, Image& img);
 Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb);
+// Reemplaza el contenido de una textura de createTextureRGBA8 del mismo tamaño (síncrono).
+void  updateTextureRGBA8(const VulkanContext& ctx, Image& img, const uint8_t* rgba);
 
 // Barrera de imagen (synchronization2) con transición de layout; actualiza img.layout.
 void transition(VkCommandBuffer cmd, Image& img, VkImageLayout newLayout,

@@ -7,6 +7,7 @@
 #include "scene/Camera.h"
 #include "ui/Settings.h"
 #include "ui/SettingsPanel.h"
+#include "ui/ZoneSelector.h"
 
 #include <memory>
 #include <string>
@@ -47,7 +48,12 @@ private:
   void initImGui();
   void shutdown();
   bool recreateSwapchain();
-  void openFile(const std::string& path);
+  // pickZone: schematics con el selector de zona (arrastrar, diálogo de abrir). Los mundos .zip siempre lo abren.
+  void openFile(const std::string& path, bool pickZone = true);
+  void openZoneSelector(ZoneSelector::Kind kind, const std::string& path);
+  void updateZoneMap();       // estado y textura del mapa del selector (inicio de cada frame)
+  void handleZoneResult();    // tras ImGui::Render: convertir la zona elegida
+  void releaseMapTexture();   // espera a la GPU: solo al principio del frame o al cerrar
   void handleInput(float dt);
   void processUiRequests();
   void renderFrame();
@@ -91,7 +97,16 @@ private:
   RenderSettings  settings_;
   UiRequests      requests_;
   UiStats         stats_;
-  WorldDialog     worldDialog_;
+  // Selector de zona (mapa 2D desde arriba)
+  ZoneSelector    zone_;
+  MapBuilder      mapBuilder_;
+  bool            zoneActive_ = false;        // diálogo abierto: seguir el estado del mapa
+  bool            pendingMapRelease_ = false; // liberar la textura al empezar el siguiente frame
+  Image           mapTex_;
+  VkSampler       mapSampler_ = VK_NULL_HANDLE;
+  VkDescriptorSet mapSet_ = VK_NULL_HANDLE;
+  MapImage        mapCpu_;
+  double          mapUploadTime_ = 0.0;
 
   // Estado de acumulación / denoise
   uint64_t  lastHash_ = 0;

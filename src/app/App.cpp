@@ -76,7 +76,7 @@ int App::run(const AppOptions& opts) {
   }
   converter_.configure(executableDir(), settings_.offlineConversion);
   for (auto& [name, path] : bundledEnvironments(executableDir())) hdriNames_.push_back(name);
-  if (!opts.inputFile.empty()) openFile(opts.inputFile);
+  if (!opts.inputFile.empty()) openFile(opts.inputFile, false);  // schematic directo; un .zip abre el selector
   mcpEnabled_ = opts.mcp;
   startMcp();
 
@@ -127,6 +127,8 @@ int App::run(const AppOptions& opts) {
     }
 
     handleInput(dt);
+    if (pendingMapRelease_) releaseMapTexture();
+    updateZoneMap();
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
@@ -164,10 +166,12 @@ int App::run(const AppOptions& opts) {
     stats_.sharcAvailable = tracer_.sharcAvailable();
     stats_.sharcStatus = tracer_.sharcStatus();
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
-    if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_, worldDialog_);
+    if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
     drawAiButtonAndPanel();
+    drawZoneSelector(zone_);  // también con la UI oculta (Tab)
     ImGui::Render();
 
+    handleZoneResult();
     processUiRequests();
     updateEnvironment();
     renderFrame();
@@ -301,16 +305,28 @@ void App::initImGui() {
   ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &swap_.format;
   ii.CheckVkResultFn = checkVk;
   ImGui_ImplVulkan_Init(&ii);
+
+  // Mapa del selector de zona: píxeles nítidos al acercar, filtrado al alejar
+  VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sci.magFilter = VK_FILTER_NEAREST;
+  sci.minFilter = VK_FILTER_LINEAR;
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  sci.maxLod = 0.0f;
+  VK_CHECK(vkCreateSampler(ctx_.device, &sci, nullptr, &mapSampler_));
 }
 
 void App::shutdown() {
   if (mcp_) mcp_->stop();  // antes de destruir nada que usen sus tareas
+  mapBuilder_.cancel();
   if (ctx_.device) vkDeviceWaitIdle(ctx_.device);
   if (ImGui::GetCurrentContext()) {
+    releaseMapTexture();
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
   }
+  if (mapSampler_) vkDestroySampler(ctx_.device, mapSampler_, nullptr);
   if (export_.target.valid()) tracer_.destroyTarget(export_.target);
   tracer_.destroyTarget(view_);
   for (Buffer& b : vramBallast_) destroyBuffer(ctx_, b);
@@ -352,7 +368,7 @@ void App::onScroll(double dy) {
   scrollAccum_ += float(dy);
 }
 
-void App::openFile(const std::string& path) {
+void App::openFile(const std::string& path, bool pickZone) {
   std::string ext = lowerExt(path);
   converter_.configure(executableDir(), settings_.offlineConversion);
   if (ext == ".hdr") {
@@ -370,26 +386,145 @@ void App::openFile(const std::string& path) {
     stats_.message = "Ya hay una conversión en curso";
     return;
   }
+  const bool schematic =
+      ext == ".schem" || ext == ".schematic" || ext == ".litematic" || ext == ".nbt" || ext == ".mcstructure";
   if (ext == ".glb" || ext == ".gltf") {
     converter_.startGlb(path);
   } else if (ext == ".zip") {
-    worldDialog_.zipPath = path;
-    worldDialog_.info = converter_.queryWorld(path);
-    if (worldDialog_.info.ok) {
-      worldDialog_.selection.centerX = worldDialog_.info.spawnX;
-      worldDialog_.selection.centerZ = worldDialog_.info.spawnZ;
-      // Rango Y por defecto alrededor del spawn: evita convertir la columna entera (-64..320)
-      worldDialog_.selection.minY = std::max(-64, worldDialog_.info.spawnY - 40);
-      worldDialog_.selection.maxY = std::min(320, worldDialog_.info.spawnY + 60);
-    }
-    worldDialog_.open = true;
-  } else if (ext == ".schem" || ext == ".schematic" || ext == ".litematic" || ext == ".nbt" || ext == ".mcstructure") {
+    openZoneSelector(ZoneSelector::Kind::World, path);
+    stats_.message = "Elige la zona de " + pathToUtf8(u8path(path).filename());
+    return;
+  } else if (schematic && pickZone) {
+    openZoneSelector(ZoneSelector::Kind::Schematic, path);
+    stats_.message = "Elige la zona de " + pathToUtf8(u8path(path).filename());
+    return;
+  } else if (schematic) {
     converter_.startSchematic(path);
   } else {
     stats_.message = "Formato no soportado: " + ext;
     return;
   }
   stats_.message = "Abriendo " + pathToUtf8(u8path(path).filename()) + "...";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selector de zona
+void App::openZoneSelector(ZoneSelector::Kind kind, const std::string& path) {
+  mapBuilder_.cancel();
+  if (mapSet_) pendingMapRelease_ = true;  // la textura anterior puede estar en el frame en curso
+  ZoneSelector z;
+  z.open = true;
+  z.kind = kind;
+  z.path = path;
+  const McschemoraTool tool{converter_.mcschemoraPath(), settings_.offlineConversion};
+  if (kind == ZoneSelector::Kind::World) {
+    z.info = converter_.queryWorld(path);
+    z.world.dimension = "overworld";
+    if (z.info.ok) {
+      z.rect = BlockRect{z.info.spawnX - 48, z.info.spawnZ - 48, z.info.spawnX + 48, z.info.spawnZ + 48};
+      // Rango Y por defecto alrededor del spawn: evita convertir la columna entera (-64..320)
+      z.world.minY = std::max(-64, z.info.spawnY - 40);
+      z.world.maxY = std::min(320, z.info.spawnY + 60);
+      z.fitSelection = true;  // empezar mirando el spawn, no el mundo entero
+      mapBuilder_.startWorld(tool, path, z.world.dimension);
+    }
+  } else {
+    mapBuilder_.startSchematic(tool, path);  // el rectángulo por defecto (todo) llega con el mapa
+  }
+  zone_ = std::move(z);
+  zoneActive_ = true;
+  mapUploadTime_ = 0.0;
+}
+
+void App::releaseMapTexture() {
+  if (!mapSet_ && !mapTex_.image) {
+    pendingMapRelease_ = false;
+    return;
+  }
+  vkQueueWaitIdle(ctx_.queue);  // el último frame que dibujó el mapa puede seguir en la GPU
+  if (mapSet_) ImGui_ImplVulkan_RemoveTexture(mapSet_);
+  mapSet_ = VK_NULL_HANDLE;
+  destroyImage(ctx_, mapTex_);
+  mapTex_ = Image{};
+  zone_.texture = 0;
+  zone_.mapW = zone_.mapH = 0;
+  pendingMapRelease_ = false;
+}
+
+void App::updateZoneMap() {
+  if (!zoneActive_) return;
+  zone_.status = mapBuilder_.status();
+  // Mientras carga, subir como mucho 4 veces por segundo (cada subida espera a la GPU)
+  const double now = glfwGetTime();
+  if (zone_.status.running && now - mapUploadTime_ < 0.25) return;
+  if (!mapBuilder_.takeImage(mapCpu_) || mapCpu_.width <= 0 || mapCpu_.height <= 0) return;
+  mapUploadTime_ = now;
+  const uint32_t w = uint32_t(mapCpu_.width), h = uint32_t(mapCpu_.height);
+  try {
+    VkThrowScope throwScope;  // sin VRAM: error en el diálogo en vez de cerrar la app
+    if (mapTex_.image && mapTex_.extent.width == w && mapTex_.extent.height == h) {
+      vkQueueWaitIdle(ctx_.queue);
+      updateTextureRGBA8(ctx_, mapTex_, mapCpu_.rgba.data());
+    } else {
+      releaseMapTexture();
+      mapTex_ = createTextureRGBA8(ctx_, mapCpu_.rgba.data(), w, h, false);  // swapchain UNORM
+      mapSet_ = ImGui_ImplVulkan_AddTexture(mapSampler_, mapTex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+  } catch (const VkError& e) {
+    releaseMapTexture();
+    zone_.status.error = std::string("No cabe el mapa en la VRAM: ") + e.what();
+    return;
+  }
+  zone_.texture = ImTextureID(mapSet_);
+  zone_.mapW = mapCpu_.width;
+  zone_.mapH = mapCpu_.height;
+  zone_.mapScale = mapCpu_.pxPerBlock;
+  zone_.mapX = mapCpu_.originX;
+  zone_.mapZ = mapCpu_.originZ;
+}
+
+void App::handleZoneResult() {
+  ZoneSelector& z = zone_;
+  if (z.dimensionChanged) {
+    z.dimensionChanged = false;
+    mapBuilder_.cancel();
+    z.texture = 0;  // ya no se dibuja; se libera al empezar el siguiente frame
+    pendingMapRelease_ = true;
+    mapBuilder_.startWorld({converter_.mcschemoraPath(), settings_.offlineConversion}, z.path, z.world.dimension);
+  }
+  if (!z.closed) return;
+  z.closed = false;
+  zoneActive_ = false;
+  mapBuilder_.requestStop();  // no esperar: puede estar a mitad de un render de mcschemora
+  z.texture = 0;
+  pendingMapRelease_ = true;
+  const bool confirmed = z.confirmed, whole = z.wholeFile;
+  z.confirmed = z.wholeFile = false;
+  if (!confirmed && !whole) {
+    stats_.message = "Zona cancelada";
+    return;
+  }
+  if (converter_.busy()) {
+    stats_.message = "Ya hay una conversión en curso";
+    return;
+  }
+  converter_.configure(executableDir(), settings_.offlineConversion);
+  const std::string name = pathToUtf8(u8path(z.path).filename());
+  if (z.kind == ZoneSelector::Kind::World) {
+    WorldSelection sel = z.world;
+    sel.x0 = z.rect.x0;
+    sel.z0 = z.rect.z0;
+    sel.x1 = z.rect.x1;
+    sel.z1 = z.rect.z1;
+    converter_.startWorld(z.path, sel);
+    stats_.message = "Convirtiendo zona del mundo...";
+  } else if (whole) {
+    converter_.startSchematic(z.path);
+    stats_.message = "Abriendo " + name + "...";
+  } else {
+    converter_.startSchematicZone(z.path, z.rect);
+    stats_.message = "Abriendo zona de " + name + "...";
+  }
 }
 
 void App::handleInput(float dt) {
@@ -478,12 +613,6 @@ void App::processUiRequests() {
     uint32_t w = settings_.exportWidth > 0 ? uint32_t(settings_.exportWidth) : view_.outputSize.width;
     uint32_t h = settings_.exportHeight > 0 ? uint32_t(settings_.exportHeight) : view_.outputSize.height;
     if (!p.empty()) startExport(p, w, h, uint32_t(settings_.exportSamples));
-  }
-  if (worldDialog_.confirmed) {
-    worldDialog_.confirmed = false;
-    converter_.configure(executableDir(), settings_.offlineConversion);
-    converter_.startWorld(worldDialog_.zipPath, worldDialog_.selection);
-    stats_.message = "Convirtiendo zona del mundo...";
   }
 }
 

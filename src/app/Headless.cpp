@@ -8,15 +8,94 @@
 #include "scene/Environment.h"
 #include "scene/GltfLoader.h"
 
+#include <stb_image_write.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <thread>
 
 namespace fs = std::filesystem;
 
 namespace mcrt {
+
+static McschemoraTool mcschemoraTool(const HeadlessOptions& o) {
+  Converter conv;
+  conv.configure(executableDir(), o.offline);
+  return {conv.mcschemoraPath(), o.offline};
+}
+
+static void printLine(const std::string& l) { std::printf("%s\n", l.c_str()); }
+
+// Schematic + --zone: el recorte que se convierte (o el original si la zona lo cubre todo).
+static bool zoneInput(const HeadlessOptions& o, std::string& input, std::string& err) {
+  input = o.input;
+  std::string ext = pathToUtf8(u8path(o.input).extension());
+  if (!o.hasZone || ext == ".zip" || ext == ".glb" || ext == ".gltf") return true;
+  return schematicZoneFile(mcschemoraTool(o), o.input, o.zone, input, printLine, err);
+}
+
+// --map: el mapa 2D del selector de zona como PNG (sin Vulkan).
+static int runMapOnly(const HeadlessOptions& o) {
+  using clock = std::chrono::steady_clock;
+  auto t0 = clock::now();
+  const McschemoraTool tool = mcschemoraTool(o);
+  MapImage map;
+  std::string err;
+  std::string ext = pathToUtf8(u8path(o.input).extension());
+  bool ok;
+  if (ext == ".zip") {
+    std::mutex mapMutex;
+    std::atomic<bool> cancel{false};
+    WorldMapProgress last;
+    ok = buildWorldMap(tool, o.input, o.world.dimension, map, mapMutex, [&](const WorldMapProgress& p) { last = p; },
+                       cancel, printLine, err);
+    std::printf("[map] regiones: %d pintadas, %d fallidas de %d; bloques X[%d,%d] Z[%d,%d]%s%s\n", last.done - last.failed,
+                last.failed, last.total, last.bounds.x0, last.bounds.x1, last.bounds.z0, last.bounds.z1,
+                last.warning.empty() ? "" : "; aviso: ", last.warning.c_str());
+    if (ok && !last.painted.empty()) {  // el PNG solo con lo pintado: las regiones suelen estar casi vacías
+      const int px0 = std::max(0, int((last.painted.x0 - map.originX) * map.pxPerBlock));
+      const int pz0 = std::max(0, int((last.painted.z0 - map.originZ) * map.pxPerBlock));
+      const int px1 = std::min(map.width, int(std::ceil((last.painted.x1 + 1 - map.originX) * map.pxPerBlock)));
+      const int pz1 = std::min(map.height, int(std::ceil((last.painted.z1 + 1 - map.originZ) * map.pxPerBlock)));
+      if (px1 > px0 && pz1 > pz0) {
+        std::vector<uint8_t> crop(size_t(px1 - px0) * size_t(pz1 - pz0) * 4);
+        for (int y = pz0; y < pz1; ++y)
+          std::memcpy(&crop[size_t(y - pz0) * size_t(px1 - px0) * 4], &map.rgba[(size_t(y) * size_t(map.width) + size_t(px0)) * 4],
+                      size_t(px1 - px0) * 4);
+        map.rgba = std::move(crop);
+        map.originX = last.painted.x0;
+        map.originZ = last.painted.z0;
+        map.width = px1 - px0;
+        map.height = pz1 - pz0;
+      }
+      std::printf("[map] columnas con bloques X[%d,%d] Z[%d,%d]\n", last.painted.x0, last.painted.x1, last.painted.z0,
+                  last.painted.z1);
+    }
+  } else {
+    SchematicMap info;
+    ok = buildSchematicMap(tool, o.input, map, info, printLine, err);
+    if (ok)
+      std::printf("[map] schematic %dx%dx%d, columnas ocupadas X[%d,%d] Z[%d,%d]%s\n", info.width, info.height,
+                  info.length, info.occupied.x0, info.occupied.x1, info.occupied.z0, info.occupied.z1,
+                  info.lossy ? " (mcschemora necesitó --allow-loss)" : "");
+  }
+  if (!ok) {
+    std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+    return 1;
+  }
+  if (!stbi_write_png(o.mapOnly.c_str(), map.width, map.height, 4, map.rgba.data(), map.width * 4)) {
+    std::fprintf(stderr, "ERROR: no se pudo escribir %s\n", o.mapOnly.c_str());
+    return 1;
+  }
+  std::printf("[map] %s: %dx%d px, %.3f px/bloque, origen %d,%d (%.1f s)\n", o.mapOnly.c_str(), map.width, map.height,
+              map.pxPerBlock, map.originX, map.originZ, std::chrono::duration<float>(clock::now() - t0).count());
+  return 0;
+}
 
 // --convert: solo la conversión a GLB (sin Vulkan). Sirve para CI y para comprobar la
 // ruta .schem/.zip -> mcschemora en máquinas sin GPU con ray tracing.
@@ -25,8 +104,12 @@ static int runConvertOnly(const HeadlessOptions& o) {
   conv.configure(executableDir(), o.offline);
   std::string ext = pathToUtf8(u8path(o.input).extension());
   std::vector<std::string> glbs;
-  std::string err;
-  bool ok = (ext == ".zip") ? conv.worldToGlb(o.input, o.world, glbs, err) : conv.schematicToGlb(o.input, glbs, err);
+  std::string err, input;
+  if (!zoneInput(o, input, err)) {
+    std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+    return 1;
+  }
+  bool ok = (ext == ".zip") ? conv.worldToGlb(o.input, o.world, glbs, err) : conv.schematicToGlb(input, glbs, err);
   std::printf("%s", conv.log().c_str());
   if (!ok) {
     std::fprintf(stderr, "ERROR: %s\n", err.c_str());
@@ -55,6 +138,7 @@ static int runConvertOnly(const HeadlessOptions& o) {
 }
 
 int runHeadless(const HeadlessOptions& o) {
+  if (!o.mapOnly.empty()) return runMapOnly(o);
   if (!o.convertOnly.empty()) return runConvertOnly(o);
   using clock = std::chrono::steady_clock;
   RenderSettings settings;
@@ -96,7 +180,16 @@ int runHeadless(const HeadlessOptions& o) {
     auto t0 = clock::now();
     if (ext == ".glb" || ext == ".gltf") conv.startGlb(o.input);
     else if (ext == ".zip") conv.startWorld(o.input, o.world);
-    else conv.startSchematic(o.input);
+    else {
+      std::string input;
+      if (!zoneInput(o, input, err)) {
+        std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+        tracer.destroy();
+        ctx.destroy();
+        return 1;
+      }
+      conv.startSchematic(input);
+    }
     SceneData scene;
     std::string msg;
     Converter::Result res;

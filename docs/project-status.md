@@ -38,6 +38,8 @@ decision changes.
 | #15 | PNG export when VRAM is almost full: VRAM estimate vs `VK_EXT_memory_budget` before starting, ReSTIR reduced (3 of 6 buffers) or off for export and said in the UI, out-of-memory shown as a copyable error instead of closing the app. Test env vars: `MCRT_VRAM_LIMIT_MB` (fake free VRAM), `MCRT_VRAM_BALLAST_MB` (really fill VRAM) |
 | `rag-optix-autostart` | docs-rag starts Qdrant itself when it is not running (`.rag/rag_qdrant.py`, shared with `build-rag.py`); optix-docs is now the OptiX 9.1.0 headers + programming guide PDF (the HTML guide needed JavaScript and only staged its index); JS-only pages are rejected; re-ingest deletes a source's old points; `query_docs` description listed another project's stack (Next.js, Prisma...) |
 
+| `master` (uncommitted) | **Zone selector**: dropping or opening (Ctrl+O) a `.schem`/`.litematic`/`.nbt`/`.mcstructure` or a world `.zip` opens *Elegir zona*, a 2D top-down map (mcschemora `render --elevation 90`, framed exactly with black-concrete corner markers) where a rectangle is dragged. Worlds: surface per region (`WorldSurfaceReader`), cached per region, nearest-to-spawn first; selection is now a rectangle (`--zone X0 Z0 X1 Z1`). Schematics: normalized to Sponge v3 and cropped (`cropSchem`) when the zone is smaller. Startup argument and MCP `open_file` skip the dialog. New headless `--map out.png`. Code: `src/convert/TopDownMap.*`, `src/ui/ZoneSelector.*` |
+
 Verified on his machine: radius-2048 worlds render correctly. All 7
 project MCP servers connect in Claude Code; `mcrt` only connects while
 the app is open (Reconnect it from the MCP panel after opening mcrt).
@@ -51,6 +53,10 @@ the app is open (Reconnect it from the MCP panel after opening mcrt).
   export size could not be forced on the RTX 3060 (WDDM pages instead of
   failing); after an export with OptiX, ~0.9 GB stays in use (not checked
   against master).
+- Zone selector, not verified yet: the interactive drag/zoom/pan and drag & drop
+  (only screenshots with the dialog opened from the command line), the
+  schematic dialog on screen, a big world map (only `demo_world`, 4 regions),
+  `.litematic`/`.mcstructure` input, and the Nether/End maps.
 - Ideas not started: live link with the game, LabPBR textures,
   volumetric clouds, tiled export above 4K, NTC texture compression,
   geometric LOD.

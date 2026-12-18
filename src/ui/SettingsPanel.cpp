@@ -1,6 +1,5 @@
 #include "ui/SettingsPanel.h"
 
-#include "convert/AnvilWorld.h"
 #include "convert/Process.h"
 
 #include <imgui.h>
@@ -38,7 +37,7 @@ void statusLine(const char* name, bool compiled, bool available, bool active, co
 }
 }  // namespace
 
-void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequests& req, WorldDialog& world) {
+void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequests& req) {
   const ImGuiViewport* vp = ImGui::GetMainViewport();
   const float width = std::min(380.0f, vp->WorkSize.x * 0.45f);
   ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - width, vp->WorkPos.y), ImGuiCond_Always);
@@ -287,72 +286,6 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::PopTextWrapPos();
   }
   ImGui::End();
-
-  // --- Diálogo de mundo (fase 2) -----------------------------------------------------
-  if (world.open) {
-    ImGui::OpenPopup("Mundo Java (.zip)");
-    world.open = false;
-  }
-  ImGui::SetNextWindowSize(ImVec2(460, 0), ImGuiCond_Appearing);
-  if (ImGui::BeginPopupModal("Mundo Java (.zip)", nullptr)) {
-    ImGui::TextWrapped("%s", pathToUtf8(u8path(world.zipPath).filename()).c_str());
-    if (world.info.ok) {
-      ImGui::Text("Nivel: %s  (versión %s)", world.info.name.c_str(), world.info.version.c_str());
-      ImGui::Text("Spawn: %d %d %d   regiones: %d", world.info.spawnX, world.info.spawnY, world.info.spawnZ,
-                  world.info.regionCount);
-      ImGui::Text("Regiones X [%d..%d]  Z [%d..%d]", world.info.minRegionX, world.info.maxRegionX,
-                  world.info.minRegionZ, world.info.maxRegionZ);
-    } else {
-      ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", world.info.error.c_str());
-    }
-    ImGui::InputInt("Centro X", &world.selection.centerX);
-    ImGui::InputInt("Centro Z", &world.selection.centerZ);
-    ImGui::SliderInt("Radio (bloques)", &world.selection.radius, 8, 4096, "%d", ImGuiSliderFlags_Logarithmic);
-    ImGui::InputInt("Radio exacto", &world.selection.radius, 16, 256);
-    world.selection.radius = std::clamp(world.selection.radius, 1, 1000000);
-    help("Sin límite de tamaño: las zonas grandes se parten en baldosas que se convierten en paralelo\n"
-         "(mcschemora acepta como máximo ~16.7 millones de celdas por archivo). El límite real es la RAM\n"
-         "y la VRAM: cientos de miles de bloques van bien; decenas de millones tardan y ocupan mucho.");
-    ImGui::DragIntRange2("Altura Y", &world.selection.minY, &world.selection.maxY, 1.0f, -64, 320);
-    const char* dims[] = {"overworld", "nether", "end"};
-    int d = world.selection.dimension == "nether" ? 1 : world.selection.dimension == "end" ? 2 : 0;
-    if (ImGui::Combo("Dimensión", &d, dims, 3)) world.selection.dimension = dims[d];
-    if (ImGui::Button("Usar spawn")) {
-      world.selection.centerX = world.info.spawnX;
-      world.selection.centerZ = world.info.spawnZ;
-    }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!world.info.ok || world.info.regionCount == 0);
-    if (ImGui::Button("Todo el mundo")) {  // caja que cubre todas las regiones (.mca) del mundo
-      int x0 = world.info.minRegionX * 512, x1 = world.info.maxRegionX * 512 + 511;
-      int z0 = world.info.minRegionZ * 512, z1 = world.info.maxRegionZ * 512 + 511;
-      world.selection.centerX = (x0 + x1) / 2;
-      world.selection.centerZ = (z0 + z1) / 2;
-      world.selection.radius = (std::max(x1 - x0, z1 - z0) + 1) / 2;
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Toda la altura")) {
-      world.selection.minY = -64;
-      world.selection.maxY = 320;
-    }
-    long long side = 2LL * world.selection.radius + 1;
-    int height = std::abs(world.selection.maxY - world.selection.minY) + 1;
-    int tileSide = worldTileSide(height);
-    long long tiles = ((side + tileSide - 1) / tileSide) * ((side + tileSide - 1) / tileSide);
-    ImGui::Text("Zona: %lldx%lld bloques, %d de alto (%lld baldosa%s de %d)", side, side, height, tiles,
-                tiles == 1 ? "" : "s", tileSide);
-    if (side * side * height > 400LL * 1000 * 1000)
-      ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "Zona enorme: puede tardar mucho y necesitar mucha RAM/VRAM.");
-    ImGui::Separator();
-    if (ImGui::Button("Renderizar zona")) {
-      world.confirmed = true;
-      ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-  }
 }
 
 }  // namespace mcrt

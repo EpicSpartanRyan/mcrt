@@ -4,6 +4,7 @@
 //  - mundo .zip -> zona recortada a .schem (lector Anvil en C++) -> mcschemora.exe
 // La subida a GPU la hace la app.
 #include "convert/AnvilWorld.h"
+#include "convert/TopDownMap.h"
 #include "scene/SceneData.h"
 
 #include <atomic>
@@ -26,6 +27,9 @@ public:
   // exeDir: carpeta con mcschemora(.exe). offline: usar solo la caché de mcschemora.
   void configure(const std::string& exeDir, bool offline);
   void startSchematic(const std::string& path);
+  // Recorta el schematic a 'zone' (coordenadas locales) y convierte el recorte; el original si la zona
+  // cubre todas sus columnas con bloques.
+  void startSchematicZone(const std::string& path, const BlockRect& zone);
   void startWorld(const std::string& zipPath, const WorldSelection& sel);
   void startGlb(const std::string& glbPath);
   bool busy() const { return busy_; }
@@ -36,6 +40,8 @@ public:
 
   WorldInfo queryWorld(const std::string& zipPath) { return readWorldInfo(zipPath); }
   static std::string cacheDir();
+  // Archivo en cacheDir() para 'input' + 'extra': cambia si cambia la fecha de modificación de 'input'.
+  static std::string cachePath(const std::string& input, const std::string& extra, const char* ext);
   std::string mcschemoraPath() const;
   // Línea de comandos exacta de mcschemora para convertir 'in' en 'out' (para el log)
   std::vector<std::string> renderCommand(const std::string& in, const std::string& out) const;

@@ -56,8 +56,11 @@ public:
   void putByteArray(std::string_view name, const std::vector<uint8_t>& v);
   void putIntArray(std::string_view name, const std::vector<int32_t>& v);
   void putEmptyList(std::string_view name, Tag elementTag);
+  // Cualquier valor del árbol de parse() (p. ej. para reescribir un .schem modificado).
+  void putValue(std::string_view name, const Value& v);
 
 private:
+  void payload(const Value& v);
   void tagHeader(Tag t, std::string_view name) { out.push_back(t); rawString(name); }
   void rawString(std::string_view s) { be(s.size(), 2); out.insert(out.end(), s.begin(), s.end()); }
   void be(uint64_t v, int bytes) {

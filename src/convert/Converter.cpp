@@ -37,7 +37,7 @@ std::string Converter::mcschemoraPath() const {
 #endif
 }
 
-static std::string cachedName(const std::string& input, const std::string& extra, const char* ext) {
+std::string Converter::cachePath(const std::string& input, const std::string& extra, const char* ext) {
   std::error_code ec;
   auto t = fs::last_write_time(u8path(input), ec);
   uint64_t h = 1469598103934665603ull;
@@ -113,7 +113,7 @@ bool Converter::runMcschemora(const std::string& in, const std::string& out, std
 }
 
 bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& glbs, std::string& err) {
-  std::string glb = cachedName(in, "schem", ".glb");
+  std::string glb = cachePath(in, "schem", ".glb");
   glbs = {glb};
   if (fs::exists(u8path(glb))) {
     appendLog("Usando GLB en caché: " + glb);
@@ -125,11 +125,11 @@ bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& 
 
 bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std::vector<std::string>& glbs,
                            std::string& err) {
-  std::string extra = "world2:" + std::to_string(s.centerX) + "," + std::to_string(s.centerZ) + "," +
-                      std::to_string(s.radius) + "," + std::to_string(s.minY) + "," + std::to_string(s.maxY) + "," +
+  std::string extra = "world3:" + std::to_string(s.x0) + "," + std::to_string(s.z0) + "," + std::to_string(s.x1) + "," +
+                      std::to_string(s.z1) + "," + std::to_string(s.minY) + "," + std::to_string(s.maxY) + "," +
                       s.dimension;
   // Lista de baldosas en caché: un GLB por línea
-  std::string listPath = cachedName(zip, extra, ".tiles");
+  std::string listPath = cachePath(zip, extra, ".tiles");
   glbs.clear();
   {
     std::ifstream lf(u8path(listPath));
@@ -221,6 +221,17 @@ void Converter::runJob(Producer produceGlb) {
 
 void Converter::startSchematic(const std::string& path) {
   runJob([this, path](std::vector<std::string>& glbs, std::string& err) { return schematicToGlb(path, glbs, err); });
+}
+
+void Converter::startSchematicZone(const std::string& path, const BlockRect& zone) {
+  runJob([this, path, zone](std::vector<std::string>& glbs, std::string& err) {
+    setStage("Recortando la zona...");
+    std::string input;
+    if (!schematicZoneFile({mcschemoraPath(), offline_}, path, zone, input, [this](const std::string& l) { appendLog(l); },
+                           err))
+      return false;
+    return schematicToGlb(input, glbs, err);
+  });
 }
 
 void Converter::startWorld(const std::string& zip, const WorldSelection& s) {

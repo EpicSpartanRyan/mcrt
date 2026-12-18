@@ -14,6 +14,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -270,10 +271,8 @@ struct WorldReader {
   const std::vector<uint8_t>* region(int rx, int rz) {
     auto key = std::make_pair(rx, rz);
     if (auto it = cache.find(key); it != cache.end()) return &it->second;
-    auto it = regions.find(key);
-    if (it == regions.end()) return nullptr;
     std::vector<uint8_t> mca;
-    if (!z.read(it->second, mca) || mca.size() < 8192) return nullptr;
+    if (!readUncached(rx, rz, mca)) return nullptr;
     if (order.size() >= 12) {
       cache.erase(order.front());
       order.erase(order.begin());
@@ -281,7 +280,79 @@ struct WorldReader {
     order.push_back(key);
     return &(cache[key] = std::move(mca));
   }
+
+  // Sin caché: el mapa lee cada región una sola vez y en varios hilos a la vez.
+  bool readUncached(int rx, int rz, std::vector<uint8_t>& mca) {
+    auto it = regions.find(std::make_pair(rx, rz));
+    return it != regions.end() && z.read(it->second, mca) && mca.size() >= 8192;
+  }
 };
+
+// Chunk ci (0..1023, x = ci & 31, z = ci >> 5) de un .mca, descomprimido y parseado.
+enum class ChunkStatus { Ok, Missing, Unreadable, Fatal };
+ChunkStatus readChunk(const std::vector<uint8_t>& mca, int ci, nbt::Value& chunk, std::string& error) {
+  uint32_t loc = (uint32_t(mca[size_t(ci) * 4]) << 24) | (uint32_t(mca[size_t(ci) * 4 + 1]) << 16) |
+                 (uint32_t(mca[size_t(ci) * 4 + 2]) << 8) | mca[size_t(ci) * 4 + 3];
+  size_t off = size_t(loc >> 8) * 4096, cnt = loc & 0xFF;
+  if (off == 0 || cnt == 0 || off + 5 > mca.size()) return ChunkStatus::Missing;
+  uint32_t length = (uint32_t(mca[off]) << 24) | (uint32_t(mca[off + 1]) << 16) | (uint32_t(mca[off + 2]) << 8) |
+                    mca[off + 3];
+  uint8_t comp = mca[off + 4];
+  if (length < 1 || off + 4 + length > mca.size()) return ChunkStatus::Missing;
+  if (comp & 0x80) return ChunkStatus::Missing;  // chunk en archivo externo .mcc (muy raro)
+  if (comp == 4) {
+    error = "Chunk comprimido con LZ4 (opción de servidor 1.20.5+): no soportado";
+    return ChunkStatus::Fatal;
+  }
+  if (!nbt::parseCompressed(&mca[off + 5], length - 1, chunk, error)) return ChunkStatus::Unreadable;
+  return ChunkStatus::Ok;
+}
+
+// Secciones de un chunk: 1.18+ (sections/block_states) o 1.13-1.17 (Level/Sections)
+struct ChunkSections {
+  const nbt::Value* list = nullptr;
+  bool legacy = false;
+  int dataVersion = 0;
+};
+ChunkSections chunkSections(const nbt::Value& chunk, int worldDataVersion) {
+  ChunkSections cs;
+  cs.list = chunk.get("sections");
+  cs.dataVersion = int(chunk.num("DataVersion", worldDataVersion));
+  const nbt::Value* lvl = chunk.get("Level");
+  if (!cs.list && lvl) {
+    cs.list = lvl->get("Sections");
+    cs.legacy = true;
+  }
+  if (cs.list && cs.list->tag != nbt::TagList) cs.list = nullptr;
+  return cs;
+}
+
+// Paleta e índices de paleta (4096, orden YZX) de una sección. false si no tiene bloques;
+// 'fatal' explica un formato no soportado (mundos anteriores a 1.13).
+bool decodeSection(const nbt::Value& sec, const ChunkSections& cs, const nbt::Value*& pal, std::vector<uint32_t>& local,
+                   std::string& fatal) {
+  const nbt::Value* data = nullptr;
+  pal = nullptr;
+  if (!cs.legacy) {
+    const nbt::Value* bs = sec.get("block_states");
+    if (!bs) return false;
+    pal = bs->get("palette");
+    data = bs->get("data");
+  } else {
+    pal = sec.get("Palette");
+    data = sec.get("BlockStates");
+    if (!pal && sec.get("Blocks")) {
+      fatal = "Mundo anterior a 1.13 (IDs numéricos): no soportado; actualízalo en Minecraft 1.13+";
+      return false;
+    }
+  }
+  if (!pal || pal->tag != nbt::TagList || pal->list.empty()) return false;
+  if (pal->list.size() == 1 || !data || data->longs.empty())
+    local.assign(4096, 0);
+  else
+    unpackIndices(data->longs, bitsFor(pal->list.size()), cs.legacy && cs.dataVersion < 2529, local);
+  return true;
+}
 
 // Bloques de la caja [x0,x1]x[y0,y1]x[z0,z1] como índices de paleta (0 = aire), orden YZX
 bool extractBox(WorldReader& wr, int x0, int x1, int y0, int y1, int z0, int z1, std::vector<uint32_t>& cells,
@@ -301,55 +372,31 @@ bool extractBox(WorldReader& wr, int x0, int x1, int y0, int y1, int z0, int z1,
         // Solo los chunks que tocan la caja
         int cx = rx * 32 + (ci & 31), cz = rz * 32 + (ci >> 5);
         if (cx * 16 > x1 || cx * 16 + 15 < x0 || cz * 16 > z1 || cz * 16 + 15 < z0) continue;
-        uint32_t loc = (uint32_t(mca[size_t(ci) * 4]) << 24) | (uint32_t(mca[size_t(ci) * 4 + 1]) << 16) |
-                       (uint32_t(mca[size_t(ci) * 4 + 2]) << 8) | mca[size_t(ci) * 4 + 3];
-        size_t off = size_t(loc >> 8) * 4096, cnt = loc & 0xFF;
-        if (off == 0 || cnt == 0 || off + 5 > mca.size()) continue;
-        uint32_t length = (uint32_t(mca[off]) << 24) | (uint32_t(mca[off + 1]) << 16) | (uint32_t(mca[off + 2]) << 8) |
-                          mca[off + 3];
-        uint8_t comp = mca[off + 4];
-        if (length < 1 || off + 4 + length > mca.size()) continue;
-        if (comp & 0x80) continue;  // chunk en archivo externo .mcc (muy raro)
-        if (comp == 4) {
-          error = "Chunk comprimido con LZ4 (opción de servidor 1.20.5+): no soportado";
-          return false;
-        }
         nbt::Value chunk;
         std::string cerr;
-        if (!nbt::parseCompressed(&mca[off + 5], length - 1, chunk, cerr)) {
-          if (say) say("  aviso: chunk " + std::to_string(cx) + "," + std::to_string(cz) + " ilegible: " + cerr);
-          continue;
+        ChunkStatus st = readChunk(mca, ci, chunk, cerr);
+        if (st == ChunkStatus::Fatal) {
+          error = cerr;
+          return false;
         }
-        // Formato 1.18+ o 1.13-1.17
-        const nbt::Value* sections = chunk.get("sections");
-        const nbt::Value* lvl = chunk.get("Level");
-        bool legacy = false;
-        int chunkDV = int(chunk.num("DataVersion", wr.dataVersion));
-        if (!sections && lvl) {
-          sections = lvl->get("Sections");
-          legacy = true;
-        }
-        if (!sections || sections->tag != nbt::TagList) continue;
-        for (const nbt::Value& sec : sections->list) {
+        if (st == ChunkStatus::Unreadable && say)
+          say("  aviso: chunk " + std::to_string(cx) + "," + std::to_string(cz) + " ilegible: " + cerr);
+        if (st != ChunkStatus::Ok) continue;
+        ChunkSections cs = chunkSections(chunk, wr.dataVersion);
+        if (!cs.list) continue;
+        for (const nbt::Value& sec : cs.list->list) {
           int sy = int(sec.num("Y", 0));
           int by = sy * 16;
           if (by > y1 || by + 15 < y0) continue;
           const nbt::Value* pal = nullptr;
-          const nbt::Value* data = nullptr;
-          if (!legacy) {
-            const nbt::Value* bs = sec.get("block_states");
-            if (!bs) continue;
-            pal = bs->get("palette");
-            data = bs->get("data");
-          } else {
-            pal = sec.get("Palette");
-            data = sec.get("BlockStates");
-            if (!pal && sec.get("Blocks")) {
-              error = "Mundo anterior a 1.13 (IDs numéricos): no soportado; actualízalo en Minecraft 1.13+";
+          std::string fatal;
+          if (!decodeSection(sec, cs, pal, local, fatal)) {
+            if (!fatal.empty()) {
+              error = fatal;
               return false;
             }
+            continue;
           }
-          if (!pal || pal->tag != nbt::TagList || pal->list.empty()) continue;
           // Paleta local -> índices globales
           std::vector<uint32_t> map(pal->list.size(), 0);
           for (size_t k = 0; k < pal->list.size(); ++k) {
@@ -358,12 +405,6 @@ bool extractBox(WorldReader& wr, int x0, int x1, int y0, int y1, int z0, int z1,
             auto [pit, inserted] = palette.emplace(s, uint32_t(paletteNames.size()));
             if (inserted) paletteNames.push_back(s);
             map[k] = pit->second;
-          }
-          if (pal->list.size() == 1 || !data || data->longs.empty()) {
-            local.assign(4096, 0);
-          } else {
-            bool spanning = legacy && chunkDV < 2529;
-            unpackIndices(data->longs, bitsFor(pal->list.size()), spanning, local);
           }
           for (int i = 0; i < 4096; ++i) {
             int lx = i & 15, lz = (i >> 4) & 15, ly = i >> 8;
@@ -380,8 +421,129 @@ bool extractBox(WorldReader& wr, int x0, int x1, int y0, int y1, int z0, int z1,
   return true;
 }
 
+// Bloques pequeños o con huecos (flores, hierba, antorchas, raíles...) que en el mapa taparían el
+// suelo con un sprite casi vacío: se mira el bloque de debajo.
+bool isMapDecoration(const std::string& state) {
+  std::string_view id(state);
+  if (auto c = id.find(':'); c != std::string_view::npos) id.remove_prefix(c + 1);
+  if (auto b = id.find('['); b != std::string_view::npos) id = id.substr(0, b);
+  static const char* const parts[] = {
+      "short_grass", "tall_grass", "fern", "dandelion", "poppy", "orchid", "allium", "azure_bluet", "tulip",
+      "oxeye_daisy", "cornflower", "lily_of_the_valley", "wither_rose", "sunflower", "lilac", "peony", "bush",
+      "sapling", "torch", "vine", "petals", "leaf_litter", "wildflowers", "button", "pressure_plate", "rail",
+      "redstone_wire", "tripwire", "sign", "banner", "lever", "candle", "seagrass", "kelp", "sugar_cane"};
+  for (const char* p : parts)
+    if (id.find(p) != std::string_view::npos) return true;
+  return false;
+}
+
+// Superficie de la región (rx, rz): por columna, el bloque más alto que no es aire ni decoración.
+// En el Nether se empieza en Y=127 y se salta el techo de bedrock: cuenta el primer bloque que
+// tenga aire encima.
+bool readSurface(WorldReader& wr, int rx, int rz, bool nether, RegionSurface& out, std::string& error) {
+  out = RegionSurface{};
+  out.rx = rx;
+  out.rz = rz;
+  out.cells.assign(512 * 512, 0);
+  out.palette.assign(1, "minecraft:air");
+  std::vector<uint8_t> mca;
+  if (!wr.readUncached(rx, rz, mca)) return true;  // región ausente: sin columnas
+  std::unordered_map<std::string, uint32_t> global{{"minecraft:air", 0}};
+  std::vector<uint32_t> local;
+  std::vector<const nbt::Value*> secs;
+  enum : uint8_t { SeekAir, SeekBlock, Done };
+  constexpr int kNetherTop = 127;
+  for (int ci = 0; ci < 1024; ++ci) {
+    nbt::Value chunk;
+    std::string cerr;
+    ChunkStatus st = readChunk(mca, ci, chunk, cerr);
+    if (st == ChunkStatus::Fatal) {
+      error = cerr;
+      return false;
+    }
+    if (st != ChunkStatus::Ok) continue;
+    ChunkSections cs = chunkSections(chunk, wr.dataVersion);
+    if (!cs.list) continue;
+    secs.clear();
+    for (const nbt::Value& sec : cs.list->list) secs.push_back(&sec);
+    std::sort(secs.begin(), secs.end(), [](const nbt::Value* a, const nbt::Value* b) { return a->num("Y") > b->num("Y"); });
+    uint8_t state[256];
+    std::memset(state, nether ? SeekAir : SeekBlock, sizeof(state));
+    int pending = 256;
+    const size_t cx0 = size_t(ci & 31) * 16, cz0 = size_t(ci >> 5) * 16;
+    for (const nbt::Value* sec : secs) {
+      const int by = int(sec->num("Y", 0)) * 16;
+      if (nether && by > kNetherTop) continue;
+      const nbt::Value* pal = nullptr;
+      std::string fatal;
+      if (!decodeSection(*sec, cs, pal, local, fatal)) {
+        if (!fatal.empty()) {
+          error = fatal;
+          return false;
+        }
+        for (uint8_t& s : state) if (s == SeekAir) s = SeekBlock;  // sección vacía = aire
+        continue;
+      }
+      // Por entrada de paleta: aire, decoración o índice global
+      constexpr uint32_t kAir = UINT32_MAX, kDecoration = UINT32_MAX - 1;
+      std::vector<uint32_t> kind(pal->list.size());
+      for (size_t k = 0; k < pal->list.size(); ++k) {
+        std::string s = blockStateString(pal->list[k]);
+        if (isAir(s)) kind[k] = kAir;
+        else if (isMapDecoration(s)) kind[k] = kDecoration;
+        else {
+          auto [it, inserted] = global.emplace(s, uint32_t(out.palette.size()));
+          if (inserted) out.palette.push_back(s);
+          kind[k] = it->second;
+        }
+      }
+      for (int ly = 15; ly >= 0 && pending > 0; --ly) {
+        if (nether && by + ly > kNetherTop) continue;
+        for (int col = 0; col < 256; ++col) {
+          if (state[col] == Done) continue;
+          uint32_t li = local[size_t(ly) * 256 + size_t(col)];
+          uint32_t k = li < kind.size() ? kind[li] : kAir;
+          if (k == kAir) {
+            if (state[col] == SeekAir) state[col] = SeekBlock;
+            continue;
+          }
+          if (state[col] == SeekAir || k == kDecoration) continue;
+          out.cells[(cz0 + size_t(col >> 4)) * 512 + cx0 + size_t(col & 15)] = k;
+          state[col] = Done;
+          --pending;
+          ++out.columns;
+        }
+      }
+      if (pending == 0) break;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+struct WorldSurfaceReader::Impl {
+  WorldReader wr;
+  bool nether = false;
+};
+WorldSurfaceReader::WorldSurfaceReader() : impl_(std::make_unique<Impl>()) {}
+WorldSurfaceReader::~WorldSurfaceReader() = default;
+bool WorldSurfaceReader::open(const std::string& zipPath, const std::string& dimension, std::string& error) {
+  impl_->nether = dimension == "nether";
+  return impl_->wr.open(zipPath, dimension, error);
+}
+std::vector<std::pair<int, int>> WorldSurfaceReader::regions() const {
+  std::vector<std::pair<int, int>> out;
+  for (auto& [key, idx] : impl_->wr.regions) out.push_back(key);
+  return out;
+}
+int WorldSurfaceReader::dataVersion() const { return impl_->wr.dataVersion; }
+bool WorldSurfaceReader::read(int rx, int rz, RegionSurface& out, std::string& error) {
+  return readSurface(impl_->wr, rx, rz, impl_->nether, out, error);
+}
+
 // Sponge Schematic v3 (gzip) con el Offset de mundo, para que las baldosas encajen
-bool writeSchem(const std::string& path, const std::vector<uint32_t>& cells, int W, int H, int L, int x0, int y0, int z0,
+bool writeSpongeSchem(const std::string& path, const std::vector<uint32_t>& cells, int W, int H, int L, int x0, int y0, int z0,
                 const std::vector<std::string>& paletteNames, int dataVersion, size_t& bytes, std::string& error) {
   std::vector<uint8_t> varints;
   varints.reserve(cells.size());
@@ -421,8 +583,6 @@ bool writeSchem(const std::string& path, const std::vector<uint32_t>& cells, int
   return true;
 }
 
-}  // namespace
-
 int worldTileSide(int height) {
   // mcschemora acepta hasta 16 777 216 celdas por archivo; margen para no rozar el límite
   int side = int(std::sqrt(16000000.0 / double(std::max(1, height))));
@@ -437,15 +597,11 @@ bool exportWorldTiles(const std::string& zipPath, const WorldSelection& sel, con
   auto say = [&](const std::string& s) { if (log) log(s); };
   tiles.clear();
   blockCount = 0;
-  const int x0 = sel.centerX - sel.radius, x1 = sel.centerX + sel.radius;
-  const int z0 = sel.centerZ - sel.radius, z1 = sel.centerZ + sel.radius;
+  const int x0 = std::min(sel.x0, sel.x1), x1 = std::max(sel.x0, sel.x1);
+  const int z0 = std::min(sel.z0, sel.z1), z1 = std::max(sel.z0, sel.z1);
   const int y0 = std::clamp(std::min(sel.minY, sel.maxY), -2048, 2047);
   const int y1 = std::clamp(std::max(sel.minY, sel.maxY), -2048, 2047);
   const int H = y1 - y0 + 1;
-  if (sel.radius < 0 || H <= 0) {
-    error = "Zona inválida";
-    return false;
-  }
   WorldReader wr;
   if (!wr.open(zipPath, sel.dimension, error)) return false;
   const int side = worldTileSide(H);
@@ -471,7 +627,7 @@ bool exportWorldTiles(const std::string& zipPath, const WorldSelection& sel, con
       t.blocks = solid;
       t.schemPath = outPrefix + "_t" + std::to_string(ix) + "_" + std::to_string(iz) + ".schem";
       size_t bytes = 0;
-      if (!writeSchem(t.schemPath, cells, t.width, H, t.length, tx0, y0, tz0, names, wr.dataVersion, bytes, error))
+      if (!writeSpongeSchem(t.schemPath, cells, t.width, H, t.length, tx0, y0, tz0, names, wr.dataVersion, bytes, error))
         return false;
       blockCount += solid;
       tiles.push_back(t);

@@ -156,6 +156,21 @@ Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t
   return img;
 }
 
+void updateTextureRGBA8(const VulkanContext& ctx, Image& img, const uint8_t* rgba) {
+  VkDeviceSize size = VkDeviceSize(img.extent.width) * img.extent.height * 4;
+  Buffer staging = createBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUsage::CpuToGpu);
+  std::memcpy(staging.mapped, rgba, size_t(size));
+  VkCommandBuffer cmd = ctx.beginOneTime();
+  transition(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkBufferImageCopy region{};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageExtent = {img.extent.width, img.extent.height, 1};
+  vkCmdCopyBufferToImage(cmd, staging.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  transition(cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  ctx.endOneTime(cmd);
+  destroyBuffer(ctx, staging);
+}
+
 void transitionRaw(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout) {
   VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
   b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;

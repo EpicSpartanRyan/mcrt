@@ -18,10 +18,13 @@ static void usage() {
       "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync]\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
       "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
-      "       [--world-center X Z --world-radius R --world-y MIN MAX]\n"
+      "       [--world-center X Z --world-radius R --world-y MIN MAX] [--zone X0 Z0 X1 Z1]\n"
       "  mcrt --mcp-stdio [--mcp-port 47800]   puente MCP stdio para agentes de IA (abre mcrt si hace falta)\n"
       "  Ventana: [--mcp-port N] [--no-mcp]    servidor MCP en http://127.0.0.1:47800/mcp\n"
-      "  mcrt --convert salida.glb --input archivo.schem|mundo.zip [--world-...] [--offline]   (sin GPU)\n"
+      "  mcrt --convert salida.glb --input archivo.schem|mundo.zip [--world-...] [--zone ...] [--offline]   (sin GPU)\n"
+      "  mcrt --map mapa.png --input archivo.schem|mundo.zip [--world-dim overworld|nether|end] [--offline]\n"
+      "       mapa 2D desde arriba del selector de zona (sin GPU). --zone: rectángulo de bloques; en un\n"
+      "       schematic, coordenadas locales (0..ancho-1, 0..largo-1) y recorta antes de convertir\n"
       "Variables: MCRT_DEVICE=<parte del nombre de GPU>\n");
 }
 
@@ -32,6 +35,7 @@ int main(int argc, char** argv) {
   bool headless = false, mcpStdio = false;
   mcrt::AppOptions app;
   mcrt::HeadlessOptions hl;
+  int worldCx = 0, worldCz = 0, worldRadius = 48;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -56,8 +60,17 @@ int main(int argc, char** argv) {
     else if (a == "--mcp-stdio") mcpStdio = true;
     else if (a == "--mcp-port") app.mcpPort = std::atoi(next().c_str());
     else if (a == "--no-mcp") app.mcp = false;
-    else if (a == "--world-center") { hl.world.centerX = std::atoi(next().c_str()); hl.world.centerZ = std::atoi(next().c_str()); }
-    else if (a == "--world-radius") hl.world.radius = std::atoi(next().c_str());
+    else if (a == "--world-center") { worldCx = std::atoi(next().c_str()); worldCz = std::atoi(next().c_str()); }
+    else if (a == "--world-radius") worldRadius = std::atoi(next().c_str());
+    else if (a == "--world-dim") hl.world.dimension = next();
+    else if (a == "--zone") {
+      hl.zone.x0 = std::atoi(next().c_str());
+      hl.zone.z0 = std::atoi(next().c_str());
+      hl.zone.x1 = std::atoi(next().c_str());
+      hl.zone.z1 = std::atoi(next().c_str());
+      hl.hasZone = true;
+    }
+    else if (a == "--map") { hl.mapOnly = next(); headless = true; }
     else if (a == "--world-y") { hl.world.minY = std::atoi(next().c_str()); hl.world.maxY = std::atoi(next().c_str()); }
     else if (a == "--auto-screenshot") app.autoScreenshot = next();
     else if (a == "--auto-frames") app.autoFrames = std::atoi(next().c_str());
@@ -67,6 +80,13 @@ int main(int argc, char** argv) {
     else { std::fprintf(stderr, "Opción desconocida: %s\n", a.c_str()); usage(); return 2; }
   }
   if (mcpStdio) return mcrt::runMcpStdioBridge(app.mcpPort);
+  hl.world.setCenterRadius(worldCx, worldCz, worldRadius);
+  if (hl.hasZone) {  // --zone gana a --world-center/--world-radius
+    hl.world.x0 = hl.zone.x0;
+    hl.world.z0 = hl.zone.z0;
+    hl.world.x1 = hl.zone.x1;
+    hl.world.z1 = hl.zone.z1;
+  }
   if (const char* p = std::getenv("MCRT_MCP_PORT"); p && *p && app.mcpPort == mcrt::kDefaultMcpPort) app.mcpPort = std::atoi(p);
 #ifdef _WIN32
   // Abierto desde el Explorador o el menú Inicio, la consola es solo nuestra: se oculta.

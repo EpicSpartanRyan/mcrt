@@ -44,14 +44,6 @@ struct UiRequests {
   bool openHdri = false;
 };
 
-struct WorldDialog {
-  bool           open = false;
-  std::string    zipPath;
-  WorldInfo      info;
-  WorldSelection selection;
-  bool           confirmed = false;
-};
-
-void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& stats, UiRequests& req, WorldDialog& world);
+void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& stats, UiRequests& req);
 
 }  // namespace mcrt

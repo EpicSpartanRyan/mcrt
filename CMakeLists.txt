@@ -86,10 +86,12 @@ set(MCRT_SOURCES
   src/scene/Camera.cpp
   src/ui/Settings.cpp
   src/ui/SettingsPanel.cpp
+  src/ui/ZoneSelector.cpp
   src/convert/Converter.cpp
   src/convert/Process.cpp
   src/convert/Nbt.cpp
   src/convert/AnvilWorld.cpp
+  src/convert/TopDownMap.cpp
   src/third_party_impl.cpp
 )
 add_executable(mcrt ${MCRT_SOURCES})

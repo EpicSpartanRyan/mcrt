@@ -202,4 +202,54 @@ void Writer::putEmptyList(std::string_view name, Tag elementTag) {
   be(0, 4);
 }
 
+void Writer::putValue(std::string_view name, const Value& v) {
+  tagHeader(v.tag, name);
+  payload(v);
+}
+
+void Writer::payload(const Value& v) {
+  switch (v.tag) {
+    case TagByte: out.push_back(uint8_t(v.i)); break;
+    case TagShort: be(uint64_t(uint16_t(v.i)), 2); break;
+    case TagInt: be(uint64_t(uint32_t(v.i)), 4); break;
+    case TagLong: be(uint64_t(v.i), 8); break;
+    case TagFloat: {
+      float f = float(v.d);
+      uint32_t b;
+      std::memcpy(&b, &f, 4);
+      be(b, 4);
+      break;
+    }
+    case TagDouble: {
+      uint64_t b;
+      std::memcpy(&b, &v.d, 8);
+      be(b, 8);
+      break;
+    }
+    case TagByteArray:
+      be(v.bytes.size(), 4);
+      for (int8_t x : v.bytes) out.push_back(uint8_t(x));
+      break;
+    case TagString: rawString(v.s); break;
+    case TagList:
+      out.push_back(v.list.empty() ? v.listTag : v.list.front().tag);
+      be(v.list.size(), 4);
+      for (const Value& e : v.list) payload(e);
+      break;
+    case TagCompound:
+      for (const auto& [k, c] : v.compound) putValue(k, c);
+      out.push_back(TagEnd);
+      break;
+    case TagIntArray:
+      be(v.ints.size(), 4);
+      for (int32_t x : v.ints) be(uint64_t(uint32_t(x)), 4);
+      break;
+    case TagLongArray:
+      be(v.longs.size(), 4);
+      for (int64_t x : v.longs) be(uint64_t(x), 8);
+      break;
+    case TagEnd: break;
+  }
+}
+
 }  // namespace mcrt::nbt
