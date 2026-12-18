@@ -116,7 +116,11 @@ Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat f
   VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
   ai.allocationSize = req.size;
   ai.memoryTypeIndex = ctx.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  VK_CHECK(vkAllocateMemory(ctx.device, &ai, nullptr, &img.memory));
+  if (VkResult r = vkAllocateMemory(ctx.device, &ai, nullptr, &img.memory); r != VK_SUCCESS) {
+    vkDestroyImage(ctx.device, img.image, nullptr);  // sin esto la imagen se pierde si vkFail lanza
+    img.image = VK_NULL_HANDLE;
+    vkFail(r, "vkAllocateMemory", __FILE__, __LINE__);
+  }
   VK_CHECK(vkBindImageMemory(ctx.device, img.image, img.memory, 0));
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vci.image = img.image;

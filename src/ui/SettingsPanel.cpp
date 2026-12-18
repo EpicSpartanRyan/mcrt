@@ -64,12 +64,15 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   }
   if (!st.message.empty()) {
     const bool isError = st.message.rfind("ERROR", 0) == 0;
+    const bool isWarning = !isError && st.message.find("AVISO:") != std::string::npos;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(isError ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f) : ImVec4(0.7f, 0.85f, 1.0f, 1.0f), "%s",
-                       st.message.c_str());
+    ImGui::TextColored(isError     ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f)
+                       : isWarning ? ImVec4(1.0f, 0.85f, 0.3f, 1.0f)
+                                   : ImVec4(0.7f, 0.85f, 1.0f, 1.0f),
+                       "%s", st.message.c_str());
     ImGui::PopTextWrapPos();
-    if (isError) {
-      if (ImGui::Button("Copiar error")) {
+    if (isError || isWarning) {
+      if (ImGui::Button(isError ? "Copiar error" : "Copiar aviso")) {
         std::string text = st.message;
         if (!st.convertLog.empty()) text += "\n\n--- Log de conversión ---\n" + st.convertLog;
         ImGui::SetClipboardText(text.c_str());

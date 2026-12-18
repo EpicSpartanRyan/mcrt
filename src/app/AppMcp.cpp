@@ -494,9 +494,10 @@ void App::registerMcpTools() {
                    uint32_t w = uint32_t(args.value("width", settings_.exportWidth > 0 ? settings_.exportWidth : 1920));
                    uint32_t h = uint32_t(args.value("height", settings_.exportHeight > 0 ? settings_.exportHeight : 1080));
                    uint32_t spp = uint32_t(std::max(1, args.value("samples", settings_.exportSamples)));
-                   startExport(path, w, h, spp);
+                   if (!startExport(path, w, h, spp)) return {{"error", stats_.message}};
                    return {{"path", path}, {"width", export_.target.renderSize.width},
-                           {"height", export_.target.renderSize.height}, {"samples", export_.total}};
+                           {"height", export_.target.renderSize.height}, {"samples", export_.total},
+                           {"restir", export_.restirNote}};
                  });
                  if (st.contains("error")) return mcpError(st["error"].get<std::string>());
                  if (!args.value("wait", true)) return mcpJson({{"started", st}, {"note", "Progreso en get_state.export"}});

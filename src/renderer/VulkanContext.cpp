@@ -44,21 +44,36 @@ uint64_t VulkanContext::deviceMemoryTotal() const {
   return total;
 }
 
-uint64_t VulkanContext::freeDeviceMemory() const {
-  if (!memoryBudget) return 0;
+// Uso y presupuesto (VK_EXT_memory_budget) del heap DEVICE_LOCAL más grande: la VRAM (el BAR
+// pequeño no cuenta). heapUsage es el uso de este proceso.
+static bool vramBudget(const VulkanContext& c, uint64_t& budgetBytes, uint64_t& usageBytes) {
+  if (!c.memoryBudget) return false;
   VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
   VkPhysicalDeviceMemoryProperties2 mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
   mp.pNext = &budget;
-  vkGetPhysicalDeviceMemoryProperties2(physical, &mp);
-  uint64_t best = 0;  // el heap DEVICE_LOCAL más grande (la VRAM; el BAR pequeño no cuenta)
+  vkGetPhysicalDeviceMemoryProperties2(c.physical, &mp);
   uint64_t bestSize = 0;
   for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h) {
     if (!(mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
     if (mp.memoryProperties.memoryHeaps[h].size <= bestSize) continue;
     bestSize = mp.memoryProperties.memoryHeaps[h].size;
-    best = budget.heapBudget[h] > budget.heapUsage[h] ? budget.heapBudget[h] - budget.heapUsage[h] : 0;
+    budgetBytes = budget.heapBudget[h];
+    usageBytes = budget.heapUsage[h];
   }
-  return best;
+  return bestSize > 0;
+}
+
+uint64_t VulkanContext::freeDeviceMemory() const {
+  // Pruebas: MCRT_VRAM_LIMIT_MB fija la VRAM libre que se usa en los chequeos de presupuesto
+  if (const char* e = std::getenv("MCRT_VRAM_LIMIT_MB"); e && *e) return uint64_t(std::atoll(e)) << 20;
+  uint64_t budget = 0, usage = 0;
+  if (!vramBudget(*this, budget, usage)) return 0;
+  return budget > usage ? budget - usage : 0;
+}
+
+uint64_t VulkanContext::deviceMemoryUsage() const {
+  uint64_t budget = 0, usage = 0;
+  return vramBudget(*this, budget, usage) ? usage : 0;
 }
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,

@@ -257,6 +257,21 @@ bool App::initWindowAndVulkan(std::string& error) {
   dlss_.init(ctx_);
   optix_.init(ctx_);
   std::printf("[dlss] %s\n[optix] %s\n", dlss_.status().c_str(), optix_.status().c_str());
+  if (const char* e = std::getenv("MCRT_VRAM_BALLAST_MB"); e && *e) {
+    // Pruebas: ocupa VRAM de verdad (como un mundo enorme) para provocar la falta de memoria
+    uint64_t want = uint64_t(std::atoll(e)) << 20, got = 0;
+    try {
+      VkThrowScope throwOnFailure;
+      while (got < want) {
+        const uint64_t chunk = std::min<uint64_t>(want - got, 256ull << 20);
+        vramBallast_.push_back(createBuffer(ctx_, chunk, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, MemoryUsage::GpuOnly));
+        got += chunk;
+      }
+    } catch (const VkError&) {
+    }
+    std::printf("[pruebas] lastre de VRAM: %llu de %llu MiB reservados\n", (unsigned long long)(got >> 20),
+                (unsigned long long)(want >> 20));
+  }
   return true;
 }
 
@@ -298,6 +313,8 @@ void App::shutdown() {
   }
   if (export_.target.valid()) tracer_.destroyTarget(export_.target);
   tracer_.destroyTarget(view_);
+  for (Buffer& b : vramBallast_) destroyBuffer(ctx_, b);
+  vramBallast_.clear();
   optix_.destroy();
   dlss_.destroy();
   tracer_.destroy();
@@ -494,45 +511,109 @@ void App::updateEnvironment() {
   needReset_ = true;
 }
 
-void App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
+static uint64_t toMiB(uint64_t bytes) { return bytes >> 20; }
+
+bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
   w = std::clamp(w, 16u, 3840u);
   h = std::clamp(h, 16u, 2160u);
-  tracer_.createTarget(export_.target, {w, h}, {w, h});
+  const VkExtent2D size{w, h};
+  const std::string sizeText = std::to_string(w) + "x" + std::to_string(h);
+  // OptiX pasa al tamaño del PNG. Lo que libera el tamaño anterior no se descuenta: medido, no todo
+  // vuelve al momento (de 436 MiB a tamaño de ventana se recuperaron 348).
+  const bool useOptix = settings_.optixDenoiser && optix_.available();
+  const VkExtent2D optixNow = optix_.size();
+  const bool optixGrows = useOptix && (optixNow.width != w || optixNow.height != h);
+
+  ExportMemoryInput in;
+  in.targetReduced = PathTracer::estimateTargetBytes(size, size, RestirMemory::Reduced);
+  in.targetOff = PathTracer::estimateTargetBytes(size, size, RestirMemory::Off);
+  in.optixExtra = optixGrows ? optix_.bytesFor(size) : 0;
+  in.freeBytes = ctx_.freeDeviceMemory();
+  in.restirWanted = settings_.restir && settings_.emissivesEnabled;
+  in.sceneHasLights = tracer_.hasEmissiveLights();
+  const ExportMemoryPlan plan = planExportMemory(in);
+  std::printf("[export] %s: necesita ~%llu MiB (OptiX +%llu MiB), libres %llu MiB; %s\n", sizeText.c_str(),
+              (unsigned long long)toMiB(plan.needBytes), (unsigned long long)toMiB(in.optixExtra),
+              (unsigned long long)toMiB(in.freeBytes), plan.restirNote.c_str());
+  if (!plan.fits) {
+    stats_.message = "ERROR: La exportación " + sizeText + " no cabe en la VRAM: necesita ~" + formatGB(plan.needBytes) +
+                     " sin ReSTIR" + (in.optixExtra ? " (OptiX incluido)" : "") + " y hay " + formatGB(in.freeBytes) +
+                     " libres. Baja la resolución" + (useOptix ? ", desactiva OptiX" : "") +
+                     " o cierra otras apps que usen la GPU. No se ha empezado a exportar.";
+    std::printf("%s\n", stats_.message.c_str());
+    return false;
+  }
+
+  export_.vramBefore = ctx_.deviceMemoryUsage();
+  try {
+    VkThrowScope throwOnFailure;
+    tracer_.createTarget(export_.target, size, size, plan.restir);
+  } catch (const VkError& e) {  // createTarget ya liberó lo que llegó a reservar
+    stats_.message = "ERROR: Sin memoria de GPU al preparar la exportación " + sizeText + " (" + e.what() +
+                     "). Necesitaba ~" + formatGB(plan.needBytes) +
+                     (in.freeBytes ? " y había " + formatGB(in.freeBytes) + " libres" : std::string()) +
+                     ". Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.";
+    std::printf("%s\n[export] VRAM del proceso: antes %llu MiB, tras el fallo %llu MiB\n", stats_.message.c_str(),
+                (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(ctx_.deviceMemoryUsage()));
+    return false;
+  }
   export_.active = true;
   export_.samplesDone = 0;
   export_.total = std::max(1u, samples);
   export_.path = path;
-  stats_.message = "Exportando " + std::to_string(w) + "x" + std::to_string(h) + " a " + std::to_string(samples) + " spp...";
+  export_.restirNote = plan.restirNote;
+  export_.vramEstimate = plan.needBytes;
+  std::printf("[export] VRAM del proceso: antes %llu MiB, con el target %llu MiB\n",
+              (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(ctx_.deviceMemoryUsage()));
+  stats_.message = "Exportando " + sizeText + " a " + std::to_string(export_.total) + " spp... " + plan.restirNote;
+  return true;
 }
 
 void App::finishExport() {
   RenderTarget& t = export_.target;
   PostSource src = PostSource::Accumulated;
-  if (settings_.optixDenoiser && optix_.available() && optix_.ensureSize(t.renderSize)) {
-    Camera cam = camera_;
-    cam.fovY = settings_.fov;
-    VkCommandBuffer cmd = ctx_.beginOneTime();
-    tracer_.recordOptixPack(cmd, t, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
-    ctx_.endOneTime(cmd);
-    if (optix_.denoise()) {
-      cmd = ctx_.beginOneTime();
-      tracer_.recordCopyOptixOutput(cmd, t, optix_.outputBuffer());
-      ctx_.endOneTime(cmd);
-      src = PostSource::Optix;
+  std::string optixNote;
+  uint64_t vramPeak = ctx_.deviceMemoryUsage();
+  try {
+    VkThrowScope throwOnFailure;
+    if (settings_.optixDenoiser && optix_.available()) {
+      // Sin memoria para OptiX a este tamaño se guarda sin denoiser, y se dice
+      if (optix_.ensureSize(t.renderSize)) {
+        Camera cam = camera_;
+        cam.fovY = settings_.fov;
+        VkCommandBuffer cmd = ctx_.beginOneTime();
+        tracer_.recordOptixPack(cmd, t, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
+        ctx_.endOneTime(cmd);
+        vramPeak = std::max(vramPeak, ctx_.deviceMemoryUsage());
+        if (optix_.denoise()) {
+          cmd = ctx_.beginOneTime();
+          tracer_.recordCopyOptixOutput(cmd, t, optix_.outputBuffer());
+          ctx_.endOneTime(cmd);
+          src = PostSource::Optix;
+        }
+      }
+      if (src != PostSource::Optix) optixNote = ". AVISO: PNG sin OptiX: " + optix_.status();
+      optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
     }
-    optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
+    VkCommandBuffer cmd = ctx_.beginOneTime();
+    tracer_.recordPost(cmd, t, makePostParams(settings_, src), src);
+    ctx_.endOneTime(cmd);
+    std::string err;
+    stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err)
+                         ? "PNG exportado (" + std::to_string(t.accumulated) + " spp" +
+                               (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path + ". " +
+                               export_.restirNote + optixNote
+                         : "ERROR: " + err;
+  } catch (const VkError& e) {
+    stats_.message = std::string("ERROR: Sin memoria de GPU al terminar la exportación (") + e.what() +
+                     "); no se guardó el PNG. Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.";
   }
-  VkCommandBuffer cmd = ctx_.beginOneTime();
-  tracer_.recordPost(cmd, t, makePostParams(settings_, src), src);
-  ctx_.endOneTime(cmd);
-  std::string err;
-  stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err)
-                       ? "PNG exportado (" + std::to_string(t.accumulated) + " spp" +
-                             (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path
-                       : "ERROR: " + err;
   std::printf("%s\n", stats_.message.c_str());
   tracer_.destroyTarget(t);
   export_.active = false;
+  std::printf("[export] VRAM del proceso: antes %llu MiB, pico %llu MiB, después %llu MiB (estimado +%llu MiB)\n",
+              (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(vramPeak),
+              (unsigned long long)toMiB(ctx_.deviceMemoryUsage()), (unsigned long long)toMiB(export_.vramEstimate));
 }
 
 void App::renderFrame() {
