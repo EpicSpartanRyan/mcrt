@@ -163,13 +163,13 @@
           "url": "https://cmake.org/cmake/help/latest/_sources/manual/cmake-language.7.rst.txt"
         },
         {
-          "file": "cmake-fetchcontent.rst.txt",
-          "format": "md",
-          "url": "https://cmake.org/cmake/help/latest/_sources/module/FetchContent.rst.txt"
+          "file": "cmake-fetchcontent.txt",
+          "format": "html",
+          "url": "https://cmake.org/cmake/help/latest/module/FetchContent.html"
         }
       ],
       "license": "BSD-3-Clause",
-      "note": "CMake reStructuredText sources; no llms.txt. FetchContent matters: all mcrt deps come through it."
+      "note": "CMake reStructuredText sources; no llms.txt. FetchContent matters: all mcrt deps come through it; its .rst is only a stub pointing at FetchContent.cmake, so the rendered HTML page is fetched instead."
     },
     {
       "slug": "glslang-docs",
@@ -274,7 +274,7 @@
       "ref": "v3.10.4",
       "sha": "fec56a1a16c6e1c1b1f4e116a20e79398282626c",
       "paths": [
-        "docs/mkdocs/docs"
+        "doc/mkdocs/docs"
       ],
       "license": "MIT",
       "note": "Version bundled by tinygltf 2.9.6, not latest."
