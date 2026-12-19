@@ -368,6 +368,11 @@ float oceanVoxelMarch(vec3 o, vec3 d, inout float ma, float mb, out bool front, 
         if (tNext >= tOut) break;
         bool ax = tMax.x < tMax.y;
         if (ax) { cell.x += stp.x; tMax.x += tDelta.x; } else { cell.y += stp.y; tMax.y += tDelta.y; }
+        // tMax y tOut se calculan distinto: por redondeo, el paso puede salirse del bloque antes de
+        // llegar a tOut. Esa columna no es de este bloque (con estas esquinas daría la altura del
+        // lado opuesto y una pared falsa en el borde: líneas rectas por bloques); la mira el bloque
+        // siguiente
+        if (any(lessThan(cell, blk * 16)) || any(greaterThan(cell, blk * 16 + 15))) break;
         tc = tNext;
         h = voxColumnH(cell, hc);
         if ((o.y + d.y * tc > h) != above) {  // pared lateral de la columna
@@ -1933,7 +1938,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     // --- Difuso (opaco / alpha test) -------------------------------------------
     vec3 albedo = clamp(tx.rgb, 0.0, 0.98);
     vec3 albedoGuide = albedo;
-    if (bounce == 0u && passes == 0u && fu.styleParams.x > 0.0 && screenEdge(p, nf)) {  // bordes iluminados
+    // Bordes iluminados. No en el océano (espuma o tono claro pintados como opaco): los rayos de
+    // screenEdge no lo ven (no está en el TLAS), así que casi todo texel pintado salía como "canto"
+    // y las paredes de sus vóxeles se aclaraban en una cuadrícula por bloques
+    if (bounce == 0u && passes == 0u && !ocean && fu.styleParams.x > 0.0 && screenEdge(p, nf)) {
       albedo *= 1.0 + fu.styleParams.x;
       albedoGuide = min(albedo, vec3(1.0));
     }
