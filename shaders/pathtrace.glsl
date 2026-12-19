@@ -1474,11 +1474,11 @@ vec3 sampleEnv(vec2 r, out float pdf) {
 }
 
 // Cielo procedural tal cual (también es el fondo que ve la cámara cuando el HDRI solo ilumina)
-vec3 proceduralSky(vec3 d, bool withSunDisk) {
+// y = altura del gradiente (d.y, o la del mundo curvado: ver curveSkyDir); el sol va por d
+vec3 proceduralSkyY(vec3 d, float y, bool withSunDisk) {
   vec3 col = vec3(0.0);
   float c = dot(d, fu.sunDir.xyz);
   if (skyOn()) {
-    float y = d.y;
     if (y >= 0.0) {
       col = mix(fu.skyHorizon.rgb, fu.skyZenith.rgb, pow(clamp(y, 0.0, 1.0), 0.45));
     } else {
@@ -1489,6 +1489,35 @@ vec3 proceduralSky(vec3 d, bool withSunDisk) {
   }
   if (withSunDisk && c >= fu.sunDir.w && sunInSky()) col += fu.sunRadiance.rgb / max(fu.sunRadiance.w, 1e-7);
   return col;
+}
+vec3 proceduralSky(vec3 d, bool withSunDisk) { return proceduralSkyY(d, d.y, withSunDisk); }
+
+// Mundo esférico: dirección con la que se mira el fondo (gradiente o HDRI visible) para que su
+// horizonte siga el borde del planeta. o, d: recta en el espacio curvado. La superficie es el
+// paraboloide del océano y = oceanY - k|xz-c|^2. Su "altura" angular θ cuenta desde el centro del
+// planeta: si la recta se acerca a la superficie, por la holgura en su punto más cercano (θ = α en el
+// borde, como una esfera de radio R); si se aleja, 90° + su ángulo sobre el plano tangente. Después
+// [α, 180°] pasa a [0°, 90°] de altura. Con radio enorme o la cámara pegada a la superficie da d.y.
+vec3 curveSkyDir(vec3 o, vec3 d) {
+  if (!oceanOn()) return d;
+  float k = fu.curveParams.z, R = 0.5 / k;
+  vec2 q = o.xz - fu.curveParams.xy;
+  float c = max(o.y - oceanY() + k * dot(q, q), 0.0);  // altura sobre la superficie
+  vec3 U = normalize(vec3(2.0 * k * q.x, 1.0, 2.0 * k * q.y));
+  float du = dot(d, U);
+  float theta;
+  if (du >= 0.0) {
+    theta = 0.5 * PI + asin(min(du, 1.0));
+  } else {
+    float a = k * dot(d.xz, d.xz);
+    float b = d.y + 2.0 * k * dot(q, d.xz);
+    float fmin = a > 1e-12 ? c - b * b / (4.0 * a) : -1.0;  // holgura en el punto más cercano
+    theta = asin(clamp((R + max(fmin, 0.0)) / (R + c), 0.0, 1.0));
+  }
+  float alpha = asin(R / (R + c));
+  float e = clamp((theta - alpha) / (PI - alpha), 0.0, 1.0) * (0.5 * PI);
+  vec2 hz = dot(d.xz, d.xz) > 1e-12 ? normalize(d.xz) : vec2(1.0, 0.0);
+  return vec3(hz.x * cos(e), sin(e), hz.y * cos(e));
 }
 
 // Color de una nube: blanca y algo translúcida. Luz del sol "envolvente" (media lambert) más una parte
@@ -1748,9 +1777,11 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
 
     if (!hit) {
+      vec3 skyD = rd;  // dirección del fondo (gradiente / HDRI visible); el sol va siempre por rd
       if (curveHit == 0) {  // cielo: se mira con la dirección de la recta del mundo curvado
         ro = legO; rd = legD;
         gGuidePosBent = true;
+        skyD = curveSkyDir(legO, legD);  // y su horizonte sigue el borde del planeta
       }
       if (cloudsOn() && specular && curveHit < 0) {
         // Cámara y reflejos especulares (el agua) ven las nubes delante del cielo
@@ -1775,13 +1806,13 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 #endif
       if (envOn() && primary && (fu.flags & FLAG_ENV_VISIBLE) == 0u) {
         // El HDRI solo ilumina: la cámara (y sus reflejos especulares) ven el cielo procedural
-        L += beta * proceduralSky(rd, true);
+        L += beta * proceduralSkyY(rd, skyD.y, true);
       } else if (envOn()) {
         float wEnv = (neeDone && !specular) ? powerHeuristic(lastPdf, envPdf(rd)) : 1.0;
-        L += beta * envRadiance(rd) * wEnv;
+        L += beta * envRadiance(skyD) * wEnv;
         if (specular) L += beta * sunDisk(rd);
       } else {
-        L += beta * skyRadiance(rd, specular);
+        L += beta * proceduralSkyY(rd, skyD.y, specular);
       }
       writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
       break;
