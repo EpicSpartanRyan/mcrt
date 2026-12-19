@@ -10,6 +10,7 @@ void main() {
   if (block.x * 5u >= fu.renderSize.x || block.y * 5u >= fu.renderSize.y) return;
   uint seed = initRNG(block, fu.frameIndex * 13u + 4242u);
   uvec2 pix = min(block * 5u + uvec2(rnd2(seed) * 5.0), fu.renderSize - 1u);
+  gPix = pix;
   vec3 ro, rd;
   cameraRay(pix, 63u, ro, rd);
   Guides g;

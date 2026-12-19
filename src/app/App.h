@@ -1,5 +1,6 @@
 #pragma once
 // Aplicación interactiva: ventana GLFW, bucle de render, input, UI y trabajos (conversión/exportación).
+#include "app/FrameSetup.h"
 #include "convert/Converter.h"
 #include "renderer/DlssRR.h"
 #include "renderer/OptixDenoiser.h"
@@ -57,6 +58,8 @@ private:
   void handleInput(float dt);
   void processUiRequests();
   void renderFrame();
+  void readChunkTimes(int slot);  // tiempos GPU de una franja ya terminada
+  void queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActive, uint64_t hash);
   // Sube la escena con la imagen de render liberada y después elige el tamaño de imagen que cabe
   bool uploadScene(const SceneData& scene, std::string& error);
   void planViewBudget();     // viewBudget_ según la VRAM libre (sin imagen de render creada)
@@ -86,7 +89,7 @@ private:
   VulkanContext   ctx_;
   VkSurfaceKHR    surface_ = VK_NULL_HANDLE;
   Swapchain       swap_;
-  VkCommandBuffer cmdTrace_ = VK_NULL_HANDLE, cmdPresent_ = VK_NULL_HANDLE;
+  VkCommandBuffer cmdPresent_ = VK_NULL_HANDLE;
   VkFence         frameFence_ = VK_NULL_HANDLE;
   VkSemaphore     acquireSem_ = VK_NULL_HANDLE;
   bool            swapDirty_ = false;
@@ -150,10 +153,51 @@ private:
   std::string loadedHdri_;
   bool        autoExportStarted_ = false;
 
+  // Frame de trazado repartido en franjas de filas: cada vuelta del bucle presenta (con la UI) lo
+  // que dejó la franja anterior y encola la siguiente, de ~kSliceBudgetMs de GPU. La UI no espera al
+  // frame entero y la GPU trabaja en la franja mientras la CPU prepara la vuelta siguiente.
+  static constexpr float kSliceBudgetMs = 14.0f;
+  struct TraceSlices {               // frame en curso (el que reciben las franjas)
+    bool      active = false;
+    bool      exportJob = false;     // frame de la exportación PNG (si no, de la vista)
+    uint32_t  nextRow = 0;
+    uint32_t  exportBatch = 0;       // muestras que suma el frame de exportación
+    uint64_t  viewGen = 0;           // imagen de render con la que empezó
+    bool      dlss = false, dlssReset = false;
+    Camera    cam;
+    float     aspect = 1.0f;
+    glm::vec2 jitter{0.0f};
+  } slices_;
+  struct ChunkInfo {                 // lo que lleva cada buffer de comandos de franja (para medirla)
+    uint32_t rows = 0;
+    bool     begin = false, exportJob = false, endsFrame = false;
+  } chunkInfo_[2];
+  float      viewGpuAcc_ = 0.0f;      // GPU sumada del frame de la vista que se está midiendo
+  struct FinishedView {              // frame de la vista que terminó en la franja encolada
+    bool      pending = false;
+    bool      dlss = false, dlssReset = false, optixDue = false;
+    uint64_t  viewGen = 0;
+    Camera    cam;
+    float     aspect = 1.0f;
+    glm::vec2 jitter{0.0f};
+  } finished_;
+  VkCommandBuffer cmdTraceSlot_[2] = {};
+  int        traceSlot_ = 0;          // buffer de la franja encolada (el otro ya terminó)
+  bool       chunkQueued_ = false;
+  bool       presentReadsTrace_ = true;  // la última presentación leyó lo trazado (post, DLSS, pick)
+  float      rowMsView_ = 0.0f, rowMsExport_ = 0.0f;  // ms de GPU por fila (medido)
+  float      preMsView_ = 0.0f;                       // ms de GPU de los pases previos de un frame de la vista
+  uint64_t   viewGen_ = 0;                            // ++ cada vez que se recrea la imagen de render
+  PostSource lastSrc_ = PostSource::Accumulated;      // de dónde salió la última imagen mostrada
+  gpu::PostParams  lastPost_{};
+  gpu::BloomParams lastBloom_{};
+  double     lastViewFrameTime_ = 0.0;
+
   // Tiempos
   double lastTime_ = 0;
-  float  frameMs_ = 0;
-  int    frameCounter_ = 0;
+  float  frameMs_ = 0;    // vuelta del bucle (UI)
+  float  renderMs_ = 0;   // entre frames de render terminados
+  int    frameCounter_ = 0;  // frames con la imagen al día (terminados o sin nada que trazar)
 };
 
 }  // namespace mcrt

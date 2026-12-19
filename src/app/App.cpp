@@ -153,7 +153,8 @@ int App::run(const AppOptions& opts) {
     stats_.sceneMaxY = si.boundsMax.y;
     stats_.samples = view_.accumulated;
     stats_.maxSamples = uint32_t(std::max(0, settings_.maxSamples));
-    stats_.frameMs = frameMs_;
+    stats_.frameMs = renderMs_ > 0.0f ? renderMs_ : frameMs_;  // frame de render completo
+    stats_.uiMs = frameMs_;                                     // vuelta del bucle (la UI)
     stats_.renderW = view_.renderSize.width;
     stats_.renderH = view_.renderSize.height;
     stats_.outputW = view_.outputSize.width;
@@ -190,9 +191,8 @@ int App::run(const AppOptions& opts) {
     char title[256];
     std::snprintf(title, sizeof(title), "mcrt - %s - %u muestras - %.1f ms",
                   stats_.hasScene ? pathToUtf8(u8path(stats_.scenePath).filename()).c_str() : "sin escena",
-                  view_.accumulated, frameMs_);
+                  view_.accumulated, renderMs_ > 0.0f ? renderMs_ : frameMs_);
     glfwSetWindowTitle(window_, title);
-    ++frameCounter_;
     if (!opts_.autoExport.empty() && !autoExportStarted_ && tracer_.hasScene()) {
       startExport(opts_.autoExport, uint32_t(std::max(16, settings_.exportWidth)),
                   uint32_t(std::max(16, settings_.exportHeight)), uint32_t(settings_.exportSamples));
@@ -260,7 +260,9 @@ bool App::initWindowAndVulkan(std::string& error) {
   ai.commandPool = ctx_.commandPool;
   ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   ai.commandBufferCount = 1;
-  VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &ai, &cmdTrace_));
+  ai.commandBufferCount = 2;  // franjas de trazado: una encolada mientras se graba la siguiente
+  VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &ai, cmdTraceSlot_));
+  ai.commandBufferCount = 1;
   VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &ai, &cmdPresent_));
   VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
@@ -527,6 +529,7 @@ bool App::ensureViewTarget() {
               after > before ? double(after - before) / double(1 << 20) : 0.0,
               double(PathTracer::estimateTargetBytes(rs, os, view_.restirMemory)) / double(1 << 20));
   needReset_ = true;
+  ++viewGen_;  // un frame de la vista a medias ya no vale
   return true;
 }
 
@@ -871,10 +874,174 @@ void App::finishExport() {
               (unsigned long long)toMiB(ctx_.deviceMemoryUsage()), (unsigned long long)toMiB(export_.vramEstimate));
 }
 
-void App::renderFrame() {
-  VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+void App::readChunkTimes(int slot) {
+  ChunkInfo& c = chunkInfo_[slot];
+  if (c.rows == 0) return;
+  const float ms = tracer_.lastTraceMs(uint32_t(slot) * 2u);
+  const float pre = c.begin ? tracer_.lastTraceMs(uint32_t(slot) * 2u + 1u) : 0.0f;
+  if (ms >= 0.0f) {
+    float& rowMs = c.exportJob ? rowMsExport_ : rowMsView_;
+    const float per = ms / float(c.rows);
+    rowMs = rowMs > 0.0f ? rowMs * 0.7f + per * 0.3f : per;
+  }
+  if (c.begin && pre >= 0.0f && !c.exportJob) preMsView_ = preMsView_ > 0.0f ? preMsView_ * 0.7f + pre * 0.3f : pre;
+  if (!c.exportJob) {
+    if (c.begin) viewGpuAcc_ = 0.0f;
+    viewGpuAcc_ += std::max(ms, 0.0f) + std::max(pre, 0.0f);
+    if (c.endsFrame)
+      stats_.traceMs = stats_.traceMs > 0.0f ? stats_.traceMs * 0.8f + viewGpuAcc_ * 0.2f : viewGpuAcc_;
+  }
+  c = ChunkInfo{};
+}
 
-  // Resultados del frame anterior
+// Graba y envía la siguiente franja de trazado (sin esperarla): la GPU la procesa mientras la CPU
+// prepara la vuelta siguiente del bucle, que presentará lo que deje
+void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActive, uint64_t h) {
+  const bool exporting = export_.active;
+  const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
+  const bool startExport = !slices_.active && exporting && export_.samplesDone < export_.total;
+  const bool startView = !slices_.active && !exporting && tracer_.hasScene() &&
+                         (dlssActive || maxS == 0 || view_.accumulated < maxS || needReset_);
+  if (!slices_.active && !startExport && !startView) {
+    if (!exporting) {  // nada que trazar: los cambios de ajustes ya están vistos
+      lastHash_ = h;
+      lastCamera_ = camera_;
+      needReset_ = false;
+      dlssWasActive_ = dlssActive;
+    }
+    return;
+  }
+
+  // Empezar un frame reescribe sus uniforms y descriptores: la franja encolada debe haber terminado
+  // (la valla de la presentación recién enviada va detrás de ella en la cola)
+  if (startExport || startView) VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+
+  traceSlot_ ^= 1;  // el otro buffer ya terminó (lo cubría la valla esperada al empezar la vuelta)
+  const VkCommandBuffer cmd = cmdTraceSlot_[traceSlot_];
+  const uint32_t q = uint32_t(traceSlot_) * 4u;
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  VK_CHECK(vkResetCommandBuffer(cmd, 0));
+  VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
+  // La presentación anterior puede seguir leyendo lo que esta franja escribe (post, DLSS, pick); si
+  // solo copió la imagen final y dibujó la UI, la franja no tiene que esperarla
+  if (presentReadsTrace_) memoryBarrier(cmd);
+
+  bool begun = false;
+  if (startExport) {
+    FrameInputs fe = fi;
+    fe.aspect = float(export_.target.outputSize.width) / float(export_.target.outputSize.height);
+    fe.accumulate = true;
+    fe.useJitter = false;
+    fe.jitter = glm::vec2(0.0f);
+    const uint32_t batch = std::min(export_.total - export_.samplesDone, std::max(1u, uint32_t(settings_.samplesPerFrame) * 2u));
+    fe.samplesPerFrame = int(batch);
+    gpu::FrameUniforms fue = makeFrameUniforms(fe);
+    fue.prevViewProj = fue.viewProj;
+    tracer_.recordTimestamp(cmd, q + 2);
+    tracer_.recordTraceBegin(cmd, export_.target, fue);
+    tracer_.recordTimestamp(cmd, q + 3);
+    slices_ = TraceSlices{};
+    slices_.active = true;
+    slices_.exportJob = true;
+    slices_.exportBatch = batch;
+    begun = true;
+  } else if (startView) {
+    // Frame nuevo de la vista con la cámara y los ajustes de ahora (los cambios durante un frame
+    // se aplican en el siguiente)
+    const bool dlssReset = needReset_ && (dlssActive != dlssWasActive_ || h != lastHash_);
+    if (h != lastHash_) tracer_.resetSharc();  // luz o materiales distintos: la caché ya no vale
+    if (needReset_) {
+      view_.accumulated = 0;
+      optixValid_ = false;
+      optixLastSamples_ = 0;
+    }
+    gpu::FrameUniforms fu = makeFrameUniforms(fi);
+    if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
+    tracer_.recordTimestamp(cmd, q + 2);
+    tracer_.recordTraceBegin(cmd, view_, fu);
+    tracer_.recordTimestamp(cmd, q + 3);
+    slices_ = TraceSlices{};
+    slices_.active = true;
+    slices_.viewGen = viewGen_;
+    slices_.dlss = dlssActive;
+    slices_.dlssReset = dlssReset;
+    slices_.cam = camera_;
+    slices_.cam.fovY = settings_.fov;
+    slices_.aspect = fi.aspect;
+    slices_.jitter = fi.jitter;
+    prevViewProj_ = fu.viewProj;
+    lastHash_ = h;
+    lastCamera_ = camera_;
+    needReset_ = false;
+    dlssWasActive_ = dlssActive;
+    begun = true;
+  }
+
+  ChunkInfo& info = chunkInfo_[traceSlot_];
+  info = ChunkInfo{};
+  info.begin = begun;
+  info.exportJob = slices_.exportJob;
+  RenderTarget& tgt = slices_.exportJob ? export_.target : view_;
+  if (slices_.active && tracer_.traceInProgressValid(tgt)) {
+    const uint32_t H = tgt.renderSize.height;
+    const float rowMs = slices_.exportJob ? rowMsExport_ : rowMsView_;
+    // Filas que caben en el presupuesto (múltiplo de 8: el tamaño del grupo de trabajo)
+    // (la primera franja de un frame va con sus pases previos: SHaRC, ReSTIR)
+    const float budget = std::max(kSliceBudgetMs - (begun && !slices_.exportJob ? preMsView_ : 0.0f), 2.0f);
+    uint32_t rows = rowMs > 0.0f ? uint32_t(budget / rowMs) : 64u;
+    rows = std::max(8u, rows / 8u * 8u);
+    rows = std::min(rows, H - slices_.nextRow);
+    const bool lastSlice = slices_.nextRow + rows >= H;
+    tracer_.recordTimestamp(cmd, q + 0);
+    tracer_.recordTraceRows(cmd, tgt, slices_.nextRow, rows, lastSlice);
+    tracer_.recordTimestamp(cmd, q + 1);
+    info.rows = rows;
+    slices_.nextRow += rows;
+    if (slices_.nextRow >= H) {  // última franja: el frame está completo
+      tracer_.finishTrace(tgt);
+      slices_.active = false;
+      info.endsFrame = true;
+      if (slices_.exportJob) {
+        export_.samplesDone += slices_.exportBatch;
+      } else {
+        // La próxima vuelta lo presenta (DLSS, OptiX, post) cuando esta franja haya terminado
+        finished_ = FinishedView{};
+        finished_.pending = true;
+        finished_.dlss = slices_.dlss;
+        finished_.dlssReset = slices_.dlssReset;
+        finished_.viewGen = slices_.viewGen;
+        finished_.cam = slices_.cam;
+        finished_.aspect = slices_.aspect;
+        finished_.jitter = slices_.jitter;
+        finished_.optixDue = optixActive &&
+                             (view_.accumulated - optixLastSamples_ >= uint32_t(std::max(1, settings_.optixEveryNFrames)) ||
+                              (maxS && view_.accumulated >= maxS) || !optixValid_);
+        if (finished_.optixDue)
+          tracer_.recordOptixPack(cmd, view_, finished_.cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(),
+                                  optix_.normalBuffer());
+      }
+    }
+  } else {
+    slices_.active = false;  // la escena o el destino dejaron de valer
+  }
+  VK_CHECK(vkEndCommandBuffer(cmd));
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si, VK_NULL_HANDLE));
+  chunkQueued_ = true;
+}
+
+void App::renderFrame() {
+  // La presentación anterior terminó, y con ella todo lo enviado antes; la franja encolada después
+  // de ella puede seguir en marcha
+  VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
+  readChunkTimes(traceSlot_ ^ 1);
+  if (!chunkQueued_) readChunkTimes(traceSlot_);  // sin franja nueva desde entonces: también terminó
+  chunkQueued_ = false;
+
+  // Resultados de la vuelta anterior
   if (pickPending_) {
     float d = tracer_.pickResult();
     if (d > 0.01f && d < 1e4f) {
@@ -891,6 +1058,18 @@ void App::renderFrame() {
 
   // La imagen de render antes de adquirir el swapchain: si no cabe, este frame no se dibuja
   if (!ensureViewTarget()) return;
+
+  // Un frame a medias deja de valer si su imagen se recreó, si cambió la escena (sus descriptores
+  // apuntan a lo que ya no existe) o si se canceló la exportación
+  if (slices_.active) {
+    RenderTarget& tgt = slices_.exportJob ? export_.target : view_;
+    const bool stale = slices_.exportJob ? !export_.active : slices_.viewGen != viewGen_;
+    if (stale || !tracer_.traceInProgressValid(tgt)) {
+      slices_.active = false;
+      if (!slices_.exportJob) needReset_ = true;
+    }
+  }
+  if (finished_.pending && (finished_.viewGen != viewGen_ || !tracer_.hasScene())) finished_.pending = false;
 
   uint32_t imageIndex = 0;
   VkResult ar = vkAcquireNextImageKHR(ctx_.device, swap_.handle, UINT64_MAX, acquireSem_, VK_NULL_HANDLE, &imageIndex);
@@ -919,16 +1098,12 @@ void App::renderFrame() {
   // Mundo esférico: el frame en que sus pipelines (compilados en segundo plano) pasan a usarse, la
   // imagen deja de ser plana
   if (tracer_.pollCurvePipelines(settings_.curvedWorld)) needReset_ = true;
-  if (h != lastHash_) tracer_.resetSharc();  // luz o materiales distintos: la caché ya no vale
-  bool dlssReset = needReset_ && (dlssActive != dlssWasActive_ || h != lastHash_);
-  if (needReset_) {
-    view_.accumulated = 0;
-    optixValid_ = false;
-    optixLastSamples_ = 0;
+  // DLSS encendido/apagado a mitad de frame: se trazó con el otro modo (jitter, acumulación)
+  if (slices_.active && !slices_.exportJob && slices_.dlss != dlssActive) {
+    slices_.active = false;
+    needReset_ = true;
   }
 
-  Camera cam = camera_;
-  cam.fovY = settings_.fov;
   FrameInputs fi;
   fi.settings = &settings_;
   fi.camera = camera_;
@@ -941,59 +1116,17 @@ void App::renderFrame() {
   fi.envLoaded = tracer_.hasEnvironment();
   fi.envDist = tracer_.environmentDistSize();
   if (tracer_.hasScene()) { fi.sceneMin = tracer_.sceneInfo().boundsMin; fi.sceneMax = tracer_.sceneInfo().boundsMax; }
-  gpu::FrameUniforms fu = makeFrameUniforms(fi);
-  if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
 
   const bool exporting = export_.active;
-  const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
-  const bool traceView = !exporting && tracer_.hasScene() && (dlssActive || maxS == 0 || view_.accumulated < maxS);
+  const double now = glfwGetTime();
 
-  // ---- Fase 1: trazado (+ empaquetado OptiX) ----
-  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  VK_CHECK(vkResetCommandBuffer(cmdTrace_, 0));
-  VK_CHECK(vkBeginCommandBuffer(cmdTrace_, &bi));
-  if (traceView) {
-    tracer_.recordTimestamp(cmdTrace_, 0);
-    tracer_.recordTrace(cmdTrace_, view_, fu);
-    tracer_.recordTimestamp(cmdTrace_, 1);
-  }
-  if (exporting) {
-    FrameInputs fe = fi;
-    fe.aspect = float(export_.target.outputSize.width) / float(export_.target.outputSize.height);
-    fe.accumulate = true;
-    fe.useJitter = false;
-    fe.jitter = glm::vec2(0.0f);
-    uint32_t remaining = export_.total - export_.samplesDone;
-    // Lotes pequeños: evita superar el TDR de Windows (~2 s) en resoluciones 4K
-    uint32_t batch = std::min(remaining, std::max(1u, uint32_t(settings_.samplesPerFrame) * 2u));
-    fe.samplesPerFrame = int(batch);
-    gpu::FrameUniforms fue = makeFrameUniforms(fe);
-    fue.prevViewProj = fue.viewProj;
-    tracer_.recordTimestamp(cmdTrace_, 0);
-    tracer_.recordTrace(cmdTrace_, export_.target, fue);
-    tracer_.recordTimestamp(cmdTrace_, 1);
-    export_.samplesDone += batch;
-  }
-  bool optixDue = optixActive && traceView &&
-                  (view_.accumulated - optixLastSamples_ >= uint32_t(std::max(1, settings_.optixEveryNFrames)) ||
-                   (maxS && view_.accumulated >= maxS) || !optixValid_);
-  if (optixDue)
-    tracer_.recordOptixPack(cmdTrace_, view_, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
-  if (pickRequested_ && tracer_.hasScene()) {
-    tracer_.recordPick(cmdTrace_, view_, pickX_, pickY_);
-    pickPending_ = true;
-    pickRequested_ = false;
-  }
-  VK_CHECK(vkEndCommandBuffer(cmdTrace_));
-  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  si.commandBufferCount = 1;
-  si.pCommandBuffers = &cmdTrace_;
-  VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si, VK_NULL_HANDLE));
-
+  // ---- Presentación: lo que dejó la franja encolada + UI (en cada vuelta) ----
+  const FinishedView fin = finished_;
+  const bool viewFrameDone = fin.pending;
+  finished_.pending = false;
   bool copyOptix = false;
-  if (optixDue) {
-    VK_CHECK(vkQueueWaitIdle(ctx_.queue));
+  if (viewFrameDone && fin.optixDue && optixActive) {
+    VK_CHECK(vkQueueWaitIdle(ctx_.queue));  // el empaquetado OptiX va en esa franja
     if (optix_.denoise()) {
       optixValid_ = true;
       optixLastSamples_ = view_.accumulated;
@@ -1001,17 +1134,67 @@ void App::renderFrame() {
     }
   }
 
-  // ---- Fase 2: DLSS / post / UI / presentación ----
+  // La vista está al día: nada a medias ni un frame nuevo por empezar (ajustes o cámara cambiados)
+  const bool imageCurrent = !viewFrameDone && !slices_.active && !exporting && !needReset_;
+  if (imageCurrent) {
+    // Nada que trazar (convergida): la imagen denoisada si la hay, si no la acumulada
+    if (optixActive && optixValid_) lastSrc_ = PostSource::Optix;
+    else if (!(dlssActive && lastSrc_ == PostSource::Dlss)) lastSrc_ = PostSource::Accumulated;
+  }
+  // Post: con un frame terminado, o si cambiaron sus ajustes (exposición, tonemapper... van al
+  // momento). A mitad de un frame que reinició la acumulación no: la imagen acumulada mezcla filas
+  // del frame nuevo con las del anterior.
+  bool runPost = viewFrameDone || imageCurrent;
+  if (!runPost) {  // a mitad de frame lastSrc_ no cambia en esta vuelta
+    const gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
+    const gpu::BloomParams bp0 = makeBloomParams(settings_);
+    const bool postChanged = std::memcmp(&pp0, &lastPost_, sizeof(pp0)) != 0 || std::memcmp(&bp0, &lastBloom_, sizeof(bp0)) != 0;
+    const bool midResetFrame = slices_.active && !slices_.exportJob && lastSrc_ == PostSource::Accumulated && view_.accumulated == 0;
+    runPost = postChanged && !midResetFrame;
+  }
+  runPost = runPost && tracer_.hasScene();
+  const bool doPick = pickRequested_ && tracer_.hasScene();
+  // Solo si lee lo trazado espera a la franja en marcha; si no (copia de la imagen + UI) se presenta
+  // sin esperarla
+  presentReadsTrace_ = viewFrameDone || runPost || doPick;
+
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   VK_CHECK(vkResetCommandBuffer(cmdPresent_, 0));
   VK_CHECK(vkBeginCommandBuffer(cmdPresent_, &bi));
-  PostSource src = PostSource::Accumulated;
-  if (dlssActive && traceView) {
-    if (dlss_.evaluate(cmdPresent_, view_, cam.view(), cam.projection(fi.aspect), fi.jitter, dlssReset, frameMs_))
-      src = PostSource::Dlss;
+  if (presentReadsTrace_) memoryBarrier(cmdPresent_);
+  if (viewFrameDone) {
+    PostSource src = PostSource::Accumulated;
+    if (fin.dlss && dlssActive) {
+      const float dlssMs = lastViewFrameTime_ > 0.0 ? float((now - lastViewFrameTime_) * 1000.0) : frameMs_;
+      if (dlss_.evaluate(cmdPresent_, view_, fin.cam.view(), fin.cam.projection(fin.aspect), fin.jitter, fin.dlssReset, dlssMs))
+        src = PostSource::Dlss;
+    }
+    if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
+    if (optixActive && optixValid_) src = PostSource::Optix;
+    lastSrc_ = src;
   }
-  if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
-  if (optixActive && optixValid_) src = PostSource::Optix;
-  tracer_.recordPost(cmdPresent_, view_, makePostParams(settings_, src), src, makeBloomParams(settings_));
+  if (runPost) {
+    const gpu::PostParams pp = makePostParams(settings_, lastSrc_);
+    const gpu::BloomParams bp = makeBloomParams(settings_);
+    tracer_.recordPost(cmdPresent_, view_, pp, lastSrc_, bp);
+    lastPost_ = pp;
+    lastBloom_ = bp;
+  }
+  if (doPick) {
+    tracer_.recordPick(cmdPresent_, view_, pickX_, pickY_);
+    pickPending_ = true;
+    pickRequested_ = false;
+  }
+  if (viewFrameDone) {
+    if (lastViewFrameTime_ > 0.0) {
+      const float ms = float((now - lastViewFrameTime_) * 1000.0);
+      renderMs_ = renderMs_ > 0.0f ? renderMs_ * 0.8f + ms * 0.2f : ms;
+    }
+    lastViewFrameTime_ = now;
+  } else if (imageCurrent) {
+    lastViewFrameTime_ = 0.0;  // sin frames en marcha: el próximo intervalo no cuenta la espera
+  }
 
   VkImage swapImg = swap_.images[imageIndex];
   transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1042,9 +1225,11 @@ void App::renderFrame() {
   ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmdPresent_);
   vkCmdEndRendering(cmdPresent_);
 
-  // Captura automática de la ventana completa (UI incluida) para pruebas
+  // Captura automática de la ventana completa (UI incluida) para pruebas: con la imagen al día
+  if (viewFrameDone || imageCurrent) ++frameCounter_;
   Buffer capture;
-  bool capturing = !opts_.autoScreenshot.empty() && frameCounter_ == opts_.autoFrames && !converter_.busy();
+  bool capturing = !opts_.autoScreenshot.empty() && (viewFrameDone || imageCurrent) && frameCounter_ == opts_.autoFrames &&
+                   !converter_.busy();
   if (capturing) {
     capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            MemoryUsage::GpuToCpu);
@@ -1079,6 +1264,9 @@ void App::renderFrame() {
   VkResult pr = vkQueuePresentKHR(ctx_.queue, &pi);
   if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) swapDirty_ = true;
 
+  // ---- Siguiente franja de trazado: queda encolada mientras la CPU prepara la próxima vuelta ----
+  queueTraceChunk(fi, dlssActive, optixActive, h);
+
   if (capturing) {
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
     std::vector<uint8_t> px(size_t(swap_.extent.width) * swap_.extent.height * 4);
@@ -1094,19 +1282,7 @@ void App::renderFrame() {
     destroyBuffer(ctx_, capture);
   }
 
-  if (traceView || exporting) {
-    // El tiempo del pase de trazado se lee tras completar el frame (siguiente iteración)
-    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
-    float ms = tracer_.lastTraceMs();
-    if (ms >= 0) stats_.traceMs = stats_.traceMs * 0.8f + ms * 0.2f;
-  }
-
-  prevViewProj_ = fu.viewProj;
-  lastHash_ = h;
-  lastCamera_ = camera_;
-  needReset_ = false;
-  dlssWasActive_ = dlssActive;
-  if (exporting && export_.samplesDone >= export_.total) finishExport();
+  if (export_.active && !slices_.active && export_.samplesDone >= export_.total) finishExport();
 }
 
 }  // namespace mcrt

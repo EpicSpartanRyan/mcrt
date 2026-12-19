@@ -49,6 +49,9 @@ layout(set = 0, binding = 4, std430) readonly buffer Materials { Material materi
 layout(set = 0, binding = 5, std430) readonly buffer Lights    { LightTri lights[]; };
 layout(set = 0, binding = 7) uniform sampler2D textures[MAX_TEXTURES];
 layout(set = 0, binding = 8, std140) uniform Frame { FrameUniforms fu; };
+// El trazado principal se lanza por franjas de filas (la UI no espera al frame entero): fila inicial
+layout(push_constant) uniform TraceSlice { uint sliceRow0; };
+uvec2 gPix = uvec2(0u);  // píxel de este hilo (cada main lo fija; con franjas no es gl_GlobalInvocationID)
 layout(set = 0, binding = 9,  rgba32f) uniform image2D accumImg;     // suma rgb, a = nº muestras
 layout(set = 0, binding = 10, rgba16f) uniform image2D colorImg;     // promedio del frame (entrada DLSS)
 layout(set = 0, binding = 11, rgba16f) uniform image2D albedoImg;    // guía: albedo difuso
@@ -1628,7 +1631,7 @@ vec3 volumetricLight(vec3 o, vec3 d, float tEnd, out float T) {
     else if (d.y > 0.0) t1 = min(t1, (yTop - o.y) / d.y);
   }
   if (sunUp() && t0 < t1) {
-    float j = fract(ign(vec2(gl_GlobalInvocationID.xy)) + 0.618034 * float(fu.frameIndex * 7u + gSampleIndex));
+    float j = fract(ign(vec2(gPix)) + 0.618034 * float(fu.frameIndex * 7u + gSampleIndex));
     float ph = hgPhase(dot(d, fu.sunDir.xyz), fu.fogParams.x);
     bool inside = t0 <= 0.0;  // cámara dentro de la niebla: pasos más densos cerca (rayos grandes)
     for (int i = 0; i < N; ++i) {
@@ -2159,6 +2162,7 @@ bool similarSurface(GSurface a, GSurface b) {
 // Pase 1: primer impacto difuso del rayo de cámara + candidatos iniciales por RIS
 void restirInitialMain() {
   uvec2 pix = gl_GlobalInvocationID.xy;
+  gPix = pix;
   if (pix.x >= fu.renderSize.x || pix.y >= fu.renderSize.y) return;
   uint idx = pix.y * fu.renderSize.x + pix.x;
   GSurface gs;
@@ -2217,6 +2221,7 @@ void restirInitialMain() {
 // Pase 2: reuso temporal (reproyección con la cámara anterior)
 void restirTemporalMain() {
   uvec2 pix = gl_GlobalInvocationID.xy;
+  gPix = pix;
   if (pix.x >= fu.renderSize.x || pix.y >= fu.renderSize.y) return;
   uint idx = pix.y * fu.renderSize.x + pix.x;
   GSurface gs = gCurBuf().g[idx];
@@ -2250,6 +2255,7 @@ void restirTemporalMain() {
 // Pase 3: reuso espacial (vecinos aleatorios con superficie parecida)
 void restirSpatialMain() {
   uvec2 pix = gl_GlobalInvocationID.xy;
+  gPix = pix;
   if (pix.x >= fu.renderSize.x || pix.y >= fu.renderSize.y) return;
   uint idx = pix.y * fu.renderSize.x + pix.x;
   GSurface gs = gCurBuf().g[idx];
@@ -2276,8 +2282,9 @@ void restirSpatialMain() {
 // ---------------------------------------------------------------------------
 // Pase de render: N muestras por píxel, acumulación y guías para los denoisers
 void renderMain() {
-  uvec2 pix = gl_GlobalInvocationID.xy;
+  uvec2 pix = gl_GlobalInvocationID.xy + uvec2(0u, sliceRow0);
   if (pix.x >= fu.renderSize.x || pix.y >= fu.renderSize.y) return;
+  gPix = pix;
   const bool accumulate = (fu.flags & FLAG_ACCUMULATE) != 0u;
   uint seed = initRNG(pix, fu.frameIndex);
   const uint pixIdx = pix.y * fu.renderSize.x + pix.x;

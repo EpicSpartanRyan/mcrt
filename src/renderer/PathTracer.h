@@ -49,6 +49,10 @@ struct RenderTarget {
   VkDescriptorSet bloomUpSets[BLOOM_LEVELS - 1] = {};
   VkDescriptorSet packSet = VK_NULL_HANDLE;
   uint64_t sceneVersion = 0;
+  // Frame en curso (recordTraceBegin -> finishTrace): pipeline elegido y lo que suma al terminar
+  VkPipeline slicePipe = VK_NULL_HANDLE;
+  uint32_t   sliceSpp = 1;
+  bool       sliceAccumulate = false, sliceRestir = false;
   uint32_t accumulated = 0;  // muestras acumuladas por píxel
   uint32_t frameIndex = 0;
   bool     valid() const { return accum.image != VK_NULL_HANDLE; }
@@ -94,6 +98,16 @@ public:
 
   // Graba el pase de path tracing. 'fu' ya trae cámara/sol; se completan los campos de escena.
   void recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu);
+  // El mismo pase repartido en varios envíos (la UI no espera al frame entero): begin (uniforms y
+  // pases previos: SHaRC, ReSTIR), franjas de filas [row0, row0 + rows) y finishTrace cuando se
+  // grabó la última. Hasta finishTrace los uniforms del target no se pueden reescribir.
+  void recordTraceBegin(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu);
+  // barrierAfter = false entre franjas del mismo frame: las filas son independientes y así la
+  // siguiente franja se solapa con la cola de hilos lentos de la anterior (sin vaciar la GPU)
+  void recordTraceRows(VkCommandBuffer cmd, RenderTarget& t, uint32_t row0, uint32_t rows, bool barrierAfter = true);
+  void finishTrace(RenderTarget& t);
+  // El frame empezado con recordTraceBegin sigue siendo válido (la escena no cambió desde entonces)
+  bool traceInProgressValid(const RenderTarget& t) const { return t.slicePipe != VK_NULL_HANDLE && t.sceneVersion == sceneVersion_; }
   // Bloom (si pp.bloomIntensity > 0) y post. 'bloom' trae umbral, suavidad y radio; el resto lo rellena.
   void recordPost(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
                   const gpu::BloomParams& bloom = {});
@@ -105,9 +119,10 @@ public:
   void recordPick(VkCommandBuffer cmd, RenderTarget& t, uint32_t x, uint32_t y);
   float pickResult() const;
 
-  // Timestamps GPU del pase de trazado
+  // Timestamps GPU: 4 pares (0,1)..(6,7); un índice par reinicia su par. lastTraceMs(par) en ms, o -1
+  // si ese par no se escribió desde que se reinició
   void  recordTimestamp(VkCommandBuffer cmd, uint32_t index);
-  float lastTraceMs();
+  float lastTraceMs(uint32_t pair = 0);
 
 private:
   void writeTraceDescriptors(RenderTarget& t);

@@ -166,7 +166,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   packLayout_ = makeLayout(dev, {bind(0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
                                  bind(2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), bind(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
                                  bind(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), bind(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)});
-  tracePipeLayout_ = makePipeLayout(dev, traceLayout_, 0);
+  tracePipeLayout_ = makePipeLayout(dev, traceLayout_, sizeof(uint32_t));  // fila inicial de la franja
   postPipeLayout_ = makePipeLayout(dev, postLayout_, sizeof(gpu::PostParams));
   bloomPipeLayout_ = makePipeLayout(dev, bloomLayout_, sizeof(gpu::BloomParams));
   packPipeLayout_ = makePipeLayout(dev, packLayout_, sizeof(glm::mat4) + sizeof(glm::uvec2));
@@ -243,7 +243,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
 
   VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
   qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-  qci.queryCount = 2;
+  qci.queryCount = 8;  // por buffer de franja (2): par de la franja (4s+0..1) y de los pases previos (4s+2..3)
   VK_CHECK(vkCreateQueryPool(dev, &qci, nullptr, &queryPool_));
   timestampPeriod_ = ctx.props.limits.timestampPeriod;
 
@@ -675,6 +675,38 @@ void PathTracer::writeTraceDescriptors(RenderTarget& t) {
 // ---------------------------------------------------------------------------
 void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu) {
   if (!sceneLoaded_) return;
+  recordTraceBegin(cmd, t, fu);
+  recordTraceRows(cmd, t, 0, t.renderSize.height);
+  finishTrace(t);
+}
+
+void PathTracer::recordTraceRows(VkCommandBuffer cmd, RenderTarget& t, uint32_t row0, uint32_t rows, bool barrierAfter) {
+  if (!traceInProgressValid(t) || rows == 0) return;
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, t.slicePipe);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
+  vkCmdPushConstants(cmd, tracePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &row0);
+  vkCmdDispatch(cmd, (t.renderSize.width + 7) / 8, (rows + 7) / 8, 1);
+  if (barrierAfter) memoryBarrier(cmd);
+}
+
+void PathTracer::finishTrace(RenderTarget& t) {
+  if (t.slicePipe == VK_NULL_HANDLE) return;
+  if (t.sliceRestir) {
+    t.restirParity ^= 1u;  // los reservorios finales de este frame son la historia del siguiente
+    t.restirHistory = true;
+  } else {
+    t.restirHistory = false;
+  }
+  t.hasPrevCam = true;
+  ++t.frameIndex;
+  if (t.sliceAccumulate) t.accumulated += t.sliceSpp;
+  else t.accumulated = t.sliceSpp;
+  t.slicePipe = VK_NULL_HANDLE;
+}
+
+void PathTracer::recordTraceBegin(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUniforms fu) {
+  t.slicePipe = VK_NULL_HANDLE;
+  if (!sceneLoaded_) return;
   if (t.sceneVersion != sceneVersion_) {
     writeTraceDescriptors(t);
     t.accumulated = 0;
@@ -724,6 +756,8 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
 
   memoryBarrier(cmd);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
+  const uint32_t row0 = 0;  // los pases previos van enteros: solo el trazado principal va por franjas
+  vkCmdPushConstants(cmd, tracePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t), &row0);
   const uint32_t gx = (t.renderSize.width + 7) / 8, gy = (t.renderSize.height + 7) / 8;
 
   if (useSharc) {
@@ -747,21 +781,12 @@ void PathTracer::recordTrace(VkCommandBuffer cmd, RenderTarget& t, gpu::FrameUni
       memoryBarrier(cmd);
     }
   }
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, useSharc ? sharcPipe : tracePipe);
-  vkCmdDispatch(cmd, gx, gy, 1);
-  memoryBarrier(cmd);
-
-  if (useRestir) {
-    t.restirParity ^= 1u;  // los reservorios finales de este frame son la historia del siguiente
-    t.restirHistory = true;
-  } else {
-    t.restirHistory = false;
-  }
-  t.prevCamPos = glm::vec3(fu.camPos);
-  t.hasPrevCam = true;
-  ++t.frameIndex;
-  if (fu.flags & FLAG_ACCUMULATE) t.accumulated += std::max(1u, fu.samplesPerFrame);
-  else t.accumulated = std::max(1u, fu.samplesPerFrame);
+  // El trazado principal: recordTraceRows (por franjas) y, al acabar, finishTrace
+  t.slicePipe = useSharc ? sharcPipe : tracePipe;
+  t.sliceRestir = useRestir;
+  t.sliceAccumulate = (fu.flags & FLAG_ACCUMULATE) != 0u;
+  t.sliceSpp = std::max(1u, fu.samplesPerFrame);
+  t.prevCamPos = glm::vec3(fu.camPos);  // los uniforms de este frame ya la copiaron
 }
 
 void PathTracer::recordBloom(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
@@ -860,13 +885,13 @@ float PathTracer::pickResult() const {
 }
 
 void PathTracer::recordTimestamp(VkCommandBuffer cmd, uint32_t index) {
-  if (index == 0) vkCmdResetQueryPool(cmd, queryPool_, 0, 2);
+  if ((index & 1u) == 0u) vkCmdResetQueryPool(cmd, queryPool_, index, 2);
   vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queryPool_, index);
 }
 
-float PathTracer::lastTraceMs() {
+float PathTracer::lastTraceMs(uint32_t pair) {
   uint64_t ts[2] = {0, 0};
-  if (vkGetQueryPoolResults(ctx_->device, queryPool_, 0, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+  if (vkGetQueryPoolResults(ctx_->device, queryPool_, pair * 2u, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
     return -1.0f;
   return float(double(ts[1] - ts[0]) * timestampPeriod_ * 1e-6);
 }

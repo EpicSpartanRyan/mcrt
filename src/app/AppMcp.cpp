@@ -307,7 +307,8 @@ void App::registerMcpTools() {
                                    {"samples", view_.accumulated},
                                    {"maxSamples", settings_.maxSamples},
                                    {"converged", settings_.maxSamples > 0 && view_.accumulated >= uint32_t(settings_.maxSamples)},
-                                   {"frameMs", frameMs_},
+                                   {"frameMs", renderMs_ > 0.0f ? renderMs_ : frameMs_},  // frame de render completo
+                                   {"uiMs", frameMs_},  // vuelta del bucle: la UI no espera al render
                                    {"renderSize", {view_.renderSize.width, view_.renderSize.height}},
                                    {"outputSize", {view_.outputSize.width, view_.outputSize.height}},
                                    {"dlssRR", {{"available", dlss_.available()}, {"status", dlss_.status()}}},

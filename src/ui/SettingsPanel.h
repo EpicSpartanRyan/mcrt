@@ -11,6 +11,7 @@ namespace mcrt {
 
 struct UiStats {
   float       frameMs = 0, traceMs = 0, optixMs = 0;
+  float       uiMs = 0;  // vuelta del bucle (la UI va aparte del render)
   uint32_t    samples = 0, maxSamples = 0;
   uint32_t    renderW = 0, renderH = 0, outputW = 0, outputH = 0;
   std::string gpu;

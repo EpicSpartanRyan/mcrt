@@ -50,6 +50,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   if (st.hasScene) {
     ImGui::Text("Muestras: %u%s   %.1f ms/frame (trazado %.1f ms)", st.samples,
                 (st.maxSamples && st.samples >= st.maxSamples) ? " (convergido)" : "", st.frameMs, st.traceMs);
+    ImGui::TextDisabled("Interfaz: %.0f fps (va aparte del render)", st.uiMs > 0.0f ? 1000.0f / st.uiMs : 0.0f);
     ImGui::Text("Render %ux%u -> salida %ux%u", st.renderW, st.renderH, st.outputW, st.outputH);
   } else {
     ImGui::TextWrapped("Arrastra un .schem (o .litematic/.nbt/.glb/.zip de mundo) a la ventana, o usa Abrir.");
