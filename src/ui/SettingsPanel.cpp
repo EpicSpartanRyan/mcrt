@@ -494,6 +494,15 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       ImGui::TextDisabled("NVIDIA, DLSS, OptiX y RTX son marcas de NVIDIA Corporation.");
     ImGui::TextUnformatted("Conversión de schematics: mcschemora (MIT), con datos de terceros bajo sus propios términos.");
     ImGui::Separator();
+    // Los packs no se redistribuyen (sus licencias no lo permiten): solo el enlace a su página oficial
+    ImGui::TextUnformatted("Texture packs: mcrt no incluye ninguno. Cada pack es de sus autores y se usa bajo sus "
+                           "términos; descárgalo de su página y déjalo en la carpeta texture-packs junto al programa "
+                           "o en .minecraft\\resourcepacks. Probado con:");
+    ImGui::Bullet();
+    ImGui::TextLinkOpenURL("Bare Bones PBR", "https://www.curseforge.com/minecraft/texture-packs/bare-bones-pbr-x128");
+    ImGui::Bullet();
+    ImGui::TextLinkOpenURL("Vanilla Mashup (PBR)", "https://modrinth.com/resourcepack/vanilla-mashup-pbr");
+    ImGui::Separator();
     ImGui::TextUnformatted("NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.");
     ImGui::TextDisabled("Las texturas de Minecraft no se incluyen: se descargan al convertir y se guardan en caché local.");
     ImGui::PopTextWrapPos();

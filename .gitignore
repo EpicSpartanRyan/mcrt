@@ -3,6 +3,8 @@ external/
 *.glb
 mcrt_captura_*.png
 mcrt_render_*.png
+# Texture packs de prueba: son de sus autores y sus licencias no permiten redistribuirlos
+texture-packs/
 
 # Agentic flow (skills, MCP, docs RAG) — local state, never committed
 .agents/

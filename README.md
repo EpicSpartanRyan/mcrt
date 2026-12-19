@@ -118,6 +118,7 @@ cmake -S . -B build && cmake --build build -j
 - **Sun and sky:** time of day, sun azimuth, intensity, color and size, automatic tint by time of day, sky colors.
 - **Image:** exposure, contrast, saturation, vibrance, gamma, and the tonemapper (ACES, adjustable HDR curve, Reinhard). These don't restart accumulation.
 - **HDRI:** light the scene with an `.hdr` environment map (importance sampled, with rotation and intensity). By default it only lights the scene and the camera keeps seeing the procedural sky; *Ver HDRI de fondo* shows the map itself, and *Sumar sol procedural* adds the procedural sun as an extra light. Three CC0 maps from Poly Haven are included in `hdri/`; load your own with the panel's *Cargar...* button or by dropping a `.hdr` on the window.
+- **Texture pack:** swap the vanilla textures for a Java resource pack (`.zip` or folder, overlays included). Packs with LabPBR `_n`/`_s` maps add normal-map relief, AO, glossy and metallic reflections (GGX) and emission. The combo lists the packs found in `texture-packs\` next to `mcrt.exe` and in `.minecraft\resourcepacks`; *Cargar...* opens any other one. Changing the pack only reloads the textures: the camera, settings and shots stay. *Resolución máx.* caps HD packs (16–256 px per block). Pixel-art shadows stay on the 1/16-block grid. mcrt doesn't ship any pack (see Licenses); it was tested with [Bare Bones PBR](https://www.curseforge.com/minecraft/texture-packs/bare-bones-pbr-x128) and [Vanilla Mashup (PBR)](https://modrinth.com/resourcepack/vanilla-mashup-pbr).
 - **Fog:** volumetric, with light shafts.
 - **Tracing:** bounces (1–8), samples per frame, sample limit, internal resolution, emissives.
 - **Water:** style (*Realista* or *Cozy / anime*), color, clarity, turbidity, wave strength and size, caustics, shore foam and star sparkles (cozy only). *Océano* adds an infinite water plane at a chosen Y that floods everything below it.
@@ -135,6 +136,7 @@ Scenes are converted in the background by `mcschemora.exe render in.schem out.gl
 ```powershell
 mcrt.exe --headless --input house.schem --out render.png --width 3840 --height 2160 --spp 1024 --preset presets\atardecer.json
 mcrt.exe --headless --input house.schem --out sunset.png --hdri venice_sunset_1k.hdr   # bundled name or path to a .hdr
+mcrt.exe --headless --input house.schem --out pbr.png --pack "texture-packs\Vanilla Mashup 1.5.zip" --pack-res 128   # or --pack vanilla
 mcrt.exe --convert house.glb --input house.schem   # conversion only, no GPU needed
 ```
 </details>
@@ -257,7 +259,7 @@ tools/         setup/build/package/SDK scripts; Python sample generators (dev on
 <details>
 <summary><b>Known limitations and roadmap</b></summary>
 
-- Materials are Lambertian except water and glass. There are no metals and no LabPBR resource packs.
+- Vanilla materials are Lambertian except water and glass; metals and glossy surfaces come from LabPBR texture packs. From packs only the textures are used: their block models, CTM/OptiFine connected textures, POM (the `_n` height channel) and porosity/subsurface scattering aren't supported, and animated textures use their first frame.
 - Water and lava aren't animated.
 - A camera under block water (not the ocean) starts outside the water medium, so it sees no absorption until a ray crosses a water surface. Under the ocean plane it works, but in a cave below the ocean's Y it also counts as underwater.
 - Volumetric water costs: on `demo_world.zip` at 1920×1080, the default view takes 4.8 ms per sample without the ocean and 13.2 ms with it (RTX 3060), mostly multiple scattering in the water. *Turbidez* at 0 brings it back to 4.8 ms.
@@ -282,4 +284,5 @@ mcrt's own code is under the [MIT license](LICENSE). Release packages also conta
   - The DLSS SDK license requires attributing its use in the app's *About* box, which is in the panel.
   - Using NVIDIA logos in marketing needs NVIDIA's approval.
 - **Minecraft assets** aren't redistributed; mcschemora downloads them on first use.
+- **Texture packs** aren't redistributed either: each one belongs to its authors and is used under its own terms (Vanilla Mashup is All Rights Reserved and Bare Bones forbids reuploads). Download them from their official pages: [Bare Bones PBR](https://www.curseforge.com/minecraft/texture-packs/bare-bones-pbr-x128), [Vanilla Mashup (PBR)](https://modrinth.com/resourcepack/vanilla-mashup-pbr). The `texture-packs/` folder is gitignored.
 </details>
