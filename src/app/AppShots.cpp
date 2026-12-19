@@ -99,6 +99,9 @@ void App::deleteShot(int i) {
 
 // Cada frame: con una toma activa, lo que difiere de la global es su override (se guarda al momento)
 void App::updateShots() {
+  // El texture pack es global (cambiarlo recarga la escena): nunca entra en el override de una toma
+  globalSettings_.texturePack = settings_.texturePack;
+  globalSettings_.packMaxRes = settings_.packMaxRes;
   if (activeShot_ >= 0 && activeShot_ < int(shots_.size())) {
     Shot& s = shots_[size_t(activeShot_)];
     std::string ov = settingsOverrideJson(globalSettings_, userSettings());

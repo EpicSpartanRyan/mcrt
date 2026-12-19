@@ -54,6 +54,7 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, clouds); h = mix(h, cloudHeight); h = mix(h, cloudThickness); h = mix(h, cloudCellSize);
   h = mix(h, cloudCoverage); h = mix(h, cloudRoundness); h = mix(h, cloudShadows);
   h = mix(h, curvedWorld); h = mix(h, planetRadius);
+  h = mix(h, pbrNormalStrength); h = mix(h, pbrSpecular); h = mix(h, pbrEmission); h = mix(h, pbrAo);
   return h;
 }
 
@@ -73,6 +74,8 @@ static json settingsToJson(const RenderSettings& s) {
                  {"cellSize", s.cloudCellSize}, {"coverage", s.cloudCoverage}, {"roundness", s.cloudRoundness},
                  {"shadows", s.cloudShadows}};
   j["planet"] = {{"enabled", s.curvedWorld}, {"radius", s.planetRadius}};
+  j["texturePack"] = {{"file", s.texturePack}, {"maxRes", s.packMaxRes}, {"normalStrength", s.pbrNormalStrength},
+                      {"specular", s.pbrSpecular}, {"emission", s.pbrEmission}, {"ao", s.pbrAo}};
   j["integrator"] = {{"maxBounces", s.maxBounces}, {"samplesPerFrame", s.samplesPerFrame}, {"maxSamples", s.maxSamples},
                      {"renderScale", s.renderScale}, {"emissives", s.emissivesEnabled}, {"emissiveScale", s.emissiveScale},
                      {"reflectiveWater", s.waterReflective}, {"pixelLighting", s.pixelLighting},
@@ -132,6 +135,11 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
     if (j.contains("planet")) {
       auto& o = j["planet"];
       get(o, "enabled", s.curvedWorld); get(o, "radius", s.planetRadius);
+    }
+    if (j.contains("texturePack")) {
+      auto& o = j["texturePack"];
+      get(o, "file", s.texturePack); get(o, "maxRes", s.packMaxRes); get(o, "normalStrength", s.pbrNormalStrength);
+      get(o, "specular", s.pbrSpecular); get(o, "emission", s.pbrEmission); get(o, "ao", s.pbrAo);
     }
     if (j.contains("integrator")) {
       auto& o = j["integrator"];
@@ -263,6 +271,10 @@ void clampSettings(RenderSettings& s) {
   s.cloudRoundness = std::clamp(s.cloudRoundness, 0.0f, 1.0f);
   s.cloudShadows = std::clamp(s.cloudShadows, 0.0f, 1.0f);
   s.planetRadius = std::clamp(s.planetRadius, 16.0f, 100000.0f);
+  s.packMaxRes = std::clamp(s.packMaxRes, 16, 256);
+  s.pbrNormalStrength = std::clamp(s.pbrNormalStrength, 0.0f, 4.0f);
+  s.pbrEmission = std::clamp(s.pbrEmission, 0.0f, 20.0f);
+  s.pbrAo = std::clamp(s.pbrAo, 0.0f, 1.0f);
   s.maxBounces = std::clamp(s.maxBounces, 1, 8);
   s.samplesPerFrame = std::clamp(s.samplesPerFrame, 1, 64);
   s.maxSamples = std::clamp(s.maxSamples, 0, 1 << 20);

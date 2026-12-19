@@ -14,6 +14,7 @@ namespace mcrt {
 struct TextureData {
   uint32_t             width = 0, height = 0;
   std::vector<uint8_t> rgba;
+  bool                 srgb = true;   // false: datos lineales (normal/especular LabPBR)
 };
 
 struct SceneData {
@@ -30,6 +31,10 @@ struct SceneData {
   std::string                sourcePath;
   size_t                     blockCount = 0;
   size_t                     emissiveBlockCount = 0;
+  uint32_t                   texelsPerBlock = 16;  // texels por bloque del atlas (texture pack HD: hasta 256)
+  std::string                packSummary;          // texture pack aplicado (o por qué no), para la UI
+  std::string                packRequested;        // pack pedido al cargar ("" = vanilla) y su resolución máxima
+  int                        packRequestedRes = 0;
 
   uint32_t triangleCount() const { return uint32_t(indices.size() / 3); }
 };

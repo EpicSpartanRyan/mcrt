@@ -63,6 +63,13 @@ json settingsSchema() {
                         {"intensity", num("Intensidad del HDRI (UI: 0-8)", 0, 100)},
                         {"visible", boolean("Mostrar el HDRI como fondo (false = solo ilumina y la cámara ve el cielo procedural)")},
                         {"keepSun", boolean("Sumar el sol procedural como luz extra")}})},
+        {"texturePack", group("Texture pack de Minecraft (LabPBR si trae mapas _n/_s). Cambiar file o maxRes recarga la escena",
+                              {{"file", str("Ruta a un .zip o carpeta (ver get_state.texturePack.available); \"\" = vanilla")},
+                               {"maxRes", num("Texels por bloque máximos del atlas HD (16, 32, 64, 128 o 256)", 16, 256)},
+                               {"normalStrength", num("Relieve del normal map (0 = plano, UI: 0-2)", 0, 4)},
+                               {"specular", boolean("Reflejos, rugosidad y metales del mapa _s")},
+                               {"emission", num("Emisión del pack (alfa de _s; UI: 0-4)", 0, 20)},
+                               {"ao", num("Oclusión ambiental del canal azul de _n (0-1)", 0, 1)}})},
         {"fog", group("Niebla volumétrica",
                       {{"enabled", boolean("Niebla con rayos de luz")},
                        {"density", num("Densidad (UI: 0.0005-0.1)", 0, 1)},
@@ -305,6 +312,8 @@ void App::registerMcpTools() {
                                   {"convertStage", converter_.busy() ? converter_.stage() : std::string()}};
                    st["render"] = {{"gpu", ctx_.deviceName},
                                    {"samples", view_.accumulated},
+                                   {"framesSinceReset", viewFramesShown_},
+                                   {"dlssActive", stats_.dlssActive},
                                    {"maxSamples", settings_.maxSamples},
                                    {"converged", settings_.maxSamples > 0 && view_.accumulated >= uint32_t(settings_.maxSamples)},
                                    {"frameMs", renderMs_ > 0.0f ? renderMs_ : frameMs_},  // frame de render completo
@@ -324,6 +333,15 @@ void App::registerMcpTools() {
                                    {"distance", camera_.distance},
                                    {"position", vec3j(camera_.position())}};
                    st["hdri"] = {{"bundled", hdriNames_}, {"loaded", loadedHdri_}};
+                   {
+                     json avail = json::array();
+                     for (const auto& p : packs_) avail.push_back({{"name", p.name}, {"path", p.path}});
+                     // Cambiar de pack: set_parameters {"texturePack": {"file": "<path>"}} (recarga la escena)
+                     st["texturePack"] = {{"current", settings_.texturePack},
+                                          {"inScene", scenePack_},
+                                          {"status", packStatus_},
+                                          {"available", avail}};
+                   }
                    st["presets"] = listFiles(pathToUtf8(u8path(executableDir()) / "presets"), ".json");
                    st["samples"] = listFiles(pathToUtf8(u8path(executableDir()) / "samples"), ".schem");
                    st["message"] = stats_.message;
@@ -487,7 +505,8 @@ void App::registerMcpTools() {
                {{"type", "object"},
                 {"properties",
                  {{"max_size", integer("Lado mayor de la imagen devuelta (por defecto 1024)", 64, 2048)},
-                  {"min_samples", integer("Esperar a acumular al menos estas muestras (por defecto 16)", 0, 100000)},
+                  {"min_samples", integer("Esperar a acumular al menos estas muestras (por defecto 16; con DLSS-RR "
+                                          "activo cuentan los frames, que no acumulan)", 0, 100000)},
                   {"timeout_s", num("Espera máxima (por defecto 120)", 1, 1800)}}}},
                true,
                [this, waitFor](const json& args) {
@@ -497,12 +516,19 @@ void App::registerMcpTools() {
                  auto px = std::make_shared<std::vector<uint8_t>>();
                  json info = waitFor([this, px, minSamples]() -> json {
                    if (!view_.valid()) return {{"error", "El visor aún no está listo"}};
+                   // La vista tiene que estar al día (un set_camera o set_parameters recién llegado
+                   // aún no ha reiniciado nada) y tener al menos un frame presentado tras el reinicio
+                   const bool current = !needReset_ && camera_ == lastCamera_ && settings_.renderHash() == lastHash_;
+                   if (tracer_.hasScene() && (!current || viewFramesShown_ == 0)) return nullptr;
                    bool cap = settings_.maxSamples > 0 && view_.accumulated >= uint32_t(settings_.maxSamples);
-                   if (view_.accumulated < minSamples && !cap && tracer_.hasScene()) return nullptr;
+                   // Con DLSS-RR cada frame es 1 muestra nueva (no se acumula): cuentan los frames
+                   const uint32_t have = stats_.dlssActive ? viewFramesShown_ : view_.accumulated;
+                   if (have < minSamples && !cap && tracer_.hasScene()) return nullptr;
                    vkDeviceWaitIdle(ctx_.device);
                    readImageRgba(ctx_, view_.ldr, *px);
                    return {{"width", view_.ldr.extent.width}, {"height", view_.ldr.extent.height},
-                           {"samples", view_.accumulated}, {"scene", tracer_.hasScene()}};
+                           {"samples", view_.accumulated}, {"frames", viewFramesShown_},
+                           {"dlss", stats_.dlssActive}, {"scene", tracer_.hasScene()}};
                  }, timeout);
                  if (info.is_null()) return mcpError("No se pudo capturar a tiempo");
                  if (info.contains("error")) return mcpError(info["error"].get<std::string>());
@@ -510,7 +536,10 @@ void App::registerMcpTools() {
                  auto png = encodePreview(*px, info["width"], info["height"], maxSize, ow, oh);
                  std::string text = "Visor " + std::to_string(info["width"].get<int>()) + "x" +
                                     std::to_string(info["height"].get<int>()) + " -> " + std::to_string(ow) + "x" +
-                                    std::to_string(oh) + ", " + std::to_string(info["samples"].get<int>()) + " muestras" +
+                                    std::to_string(oh) + ", " +
+                                    (info["dlss"].get<bool>()
+                                         ? std::to_string(info["frames"].get<int>()) + " frames de DLSS-RR (no acumula muestras)"
+                                         : std::to_string(info["samples"].get<int>()) + " muestras") +
                                     (info["scene"].get<bool>() ? "" : " (sin escena cargada)");
                  return json{{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}},
                                                       {{"type", "text"}, {"text", text}}})},

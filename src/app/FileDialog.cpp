@@ -27,6 +27,7 @@ static const wchar_t* filterFor(FileKind k) {
     case FileKind::Preset: return L"Preset JSON (*.json)\0*.json\0";
     case FileKind::Png: return L"Imagen PNG (*.png)\0*.png\0";
     case FileKind::Hdri: return L"HDRI Radiance (*.hdr)\0*.hdr\0";
+    case FileKind::TexturePack: return L"Texture pack de Minecraft (*.zip)\0*.zip\0";
   }
   return L"*.*\0*.*\0";
 }

@@ -396,7 +396,7 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
                                  s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, true));
+    for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb));
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {
     vkDeviceWaitIdle(ctx_->device);
@@ -427,6 +427,8 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
   sceneCopyLite_.boundsMax = s.boundsMax;
   sceneCopyLite_.sourcePath = s.sourcePath;
   sceneCopyLite_.blockCount = s.blockCount;
+  sceneCopyLite_.texelsPerBlock = s.texelsPerBlock;
+  sceneCopyLite_.packSummary = s.packSummary;
   sceneCopyLite_.emissiveBlockCount = s.emissiveBlockCount;
   sceneCopyLite_.materialNames = s.materialNames;
   sceneCopyLite_.opaqueTriCount = s.opaqueTriCount;

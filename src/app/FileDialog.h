@@ -4,7 +4,7 @@
 
 namespace mcrt {
 
-enum class FileKind { Scene, Preset, Png, Hdri };
+enum class FileKind { Scene, Preset, Png, Hdri, TexturePack };
 
 std::string openFileDialog(FileKind kind);                              // "" si se cancela
 std::string saveFileDialog(FileKind kind, const std::string& defaultName);

@@ -180,6 +180,202 @@ vec3 emitted(Material m, vec4 tex) {
 }
 
 // ---------------------------------------------------------------------------
+// Texture pack LabPBR (ResourcePack.cpp). Los mapas _n y _s comparten las UV del color.
+// Ejes de la textura en el mundo (dP/du, dP/dv; v hacia abajo en la imagen, como el verde de un normal
+// map DirectX). En caras fusionadas, las UV son coordenadas de baldosa y cada bloque puede ir girado o
+// reflejado al azar (surfaceUV): esa transformación J también gira los ejes.
+bool textureAxes(uint tri, vec2 bary, out vec3 dpdu, out vec3 dpdv) {
+  Vertex a = vtx(indices[tri * 3u + 0u]);
+  Vertex b = vtx(indices[tri * 3u + 1u]);
+  Vertex c = vtx(indices[tri * 3u + 2u]);
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  vec2 ta, tb, tc;
+  mat2 J = mat2(1.0);
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    ta = tileLocal(a); tb = tileLocal(b); tc = tileLocal(c);
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    if (rect.z < 0.0 || rect.w < 0.0) {  // mismo hash que surfaceUV
+      float w = 1.0 - bary.x - bary.y;
+      ivec2 cell = ivec2(floor(ta * w + tb * bary.x + tc * bary.y));
+      uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u;
+      h = pcg(h);
+      if (rect.w < 0.0 && (h & 4u) != 0u) J = mat2(-1.0, 0.0, 0.0, 1.0);
+      if (rect.z < 0.0) {
+        uint r = h & 3u;
+        if (r == 1u) J = mat2(0.0, -1.0, 1.0, 0.0) * J;       // f = (f.y, 1 - f.x)
+        else if (r == 2u) J = -J;                              // f = 1 - f
+        else if (r == 3u) J = mat2(0.0, 1.0, -1.0, 0.0) * J;   // f = (1 - f.y, f.x)
+      }
+    }
+  } else {
+    ta = vertexUV(a); tb = vertexUV(b); tc = vertexUV(c);
+  }
+  vec3 e1 = b.pos - a.pos, e2 = c.pos - a.pos;
+  vec2 d1 = tb - ta, d2 = tc - ta;
+  float det = d1.x * d2.y - d2.x * d1.y;
+  if (abs(det) < 1e-14) return false;
+  float r = 1.0 / det;
+  vec3 T = (e1 * d2.y - e2 * d1.y) * r;
+  vec3 B = (e2 * d1.x - e1 * d2.x) * r;
+  mat2 Ji = transpose(J);  // J es un giro o una reflexión: su inversa es la traspuesta
+  dpdu = T * Ji[0][0] + B * Ji[0][1];
+  dpdv = T * Ji[1][0] + B * Ji[1][1];
+  return true;
+}
+
+// F0 de los metales predefinidos de LabPBR (valores 230-237 del verde de _s), calculado de sus n y k
+// complejos de la tabla del estándar: F0 = ((n-1)^2 + k^2) / ((n+1)^2 + k^2)
+const vec3 kLabMetalF0[8] = vec3[8](
+    vec3(0.531, 0.512, 0.496),   // hierro
+    vec3(0.944, 0.776, 0.373),   // oro
+    vec3(0.912, 0.914, 0.920),   // aluminio
+    vec3(0.560, 0.555, 0.555),   // cromo
+    vec3(0.926, 0.721, 0.503),   // cobre
+    vec3(0.632, 0.626, 0.642),   // plomo
+    vec3(0.680, 0.645, 0.588),   // platino
+    vec3(0.962, 0.949, 0.922));  // plata
+
+// Superficie que se sombrea: difuso de Lambert + lóbulo GGX (solo con texture pack LabPBR)
+struct Surface {
+  vec3  albedo;    // difuso (0 en metales)
+  vec3  f0;        // reflectancia a incidencia normal
+  float alpha;     // rugosidad GGX
+  float rough;     // rugosidad perceptual (guía de DLSS-RR)
+  vec3  n;         // normal de sombreado, del lado del rayo
+  float pSpec;     // probabilidad de muestrear el lóbulo especular
+  bool  spec;
+};
+
+float ggxD(float NoH, float a2) {
+  float d = NoH * NoH * (a2 - 1.0) + 1.0;
+  return a2 / (PI * d * d);
+}
+float smithG1(float NoX, float a2) { return 2.0 * NoX / (NoX + sqrt(a2 + (1.0 - a2) * NoX * NoX)); }
+// Visibilidad de Smith con correlación de altura (incluye el 1/(4 NoL NoV))
+float smithV(float NoL, float NoV, float a2) {
+  float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
+  float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
+  return 0.5 / max(gv + gl, 1e-7);
+}
+vec3 fresnelSchlick(vec3 f0, float c) { float k = pow(1.0 - clamp(c, 0.0, 1.0), 5.0); return f0 + (1.0 - f0) * k; }
+
+// Albedo especular medio (aproximación de Karis) para la guía de DLSS-RR
+vec3 envBrdfApprox(vec3 f0, float rough, float NoV) {
+  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022), c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  vec4 r = rough * c0 + c1;
+  float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+  vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+  return f0 * AB.x + AB.y;
+}
+
+// Superficie del impacto. Sin pack: Lambert puro con la normal geométrica (igual que siempre).
+// emit = emisión de _s (0-1) para materiales que no son luces de la lista NEE.
+Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool front, vec3 wo, vec3 albedo,
+                    out float emit, out float ao) {
+  Surface s;
+  vec3 nf = front ? ng : -ng;
+  s.albedo = albedo; s.f0 = vec3(0.04); s.alpha = 1.0; s.rough = 1.0; s.n = nf; s.pSpec = 0.0; s.spec = false;
+  emit = 0.0; ao = 1.0;
+  if (m.pbr == 0u) return s;
+  vec4 nm = textureLod(textures[nonuniformEXT(m.normalTex)], uv, 0.0);
+  vec4 sp = textureLod(textures[nonuniformEXT(m.specTex)], uv, 0.0);
+  ao = mix(1.0, nm.b, fu.pbrParams.z);
+  s.albedo *= ao;
+  vec3 dpdu, dpdv;
+  if (fu.pbrParams.x > 0.0 && textureAxes(tri, bary, dpdu, dpdv)) {
+    vec2 xy = (nm.rg * 2.0 - 1.0) * fu.pbrParams.x;
+    float l2 = dot(xy, xy);
+    if (l2 > 0.9801) xy *= 0.99 * inversesqrt(l2);
+    vec3 T = dpdu - ng * dot(ng, dpdu);
+    if (dot(T, T) > 1e-20) {
+      T = normalize(T);
+      vec3 B = cross(ng, T);
+      if (dot(B, dpdv) < 0.0) B = -B;
+      vec3 n = normalize(T * xy.x + B * xy.y + ng * sqrt(max(1.0 - dot(xy, xy), 0.0)));
+      n = front ? n : -n;
+      // Que la normal no mire de espaldas al rayo (borde de un relieve fuerte visto de lado)
+      float k = dot(n, wo);
+      if (k < 0.05) n = normalize(n + wo * (0.05 - k));
+      s.n = n;
+    }
+  }
+  if (sp.a < 254.5 / 255.0) emit = sp.a * (255.0 / 254.0);
+  if (fu.pbrParams.w > 0.5) {
+    float perceptual = 1.0 - sp.r;
+    s.rough = perceptual;
+    s.alpha = max(perceptual * perceptual, 0.01);  // más liso que esto: el sol (NEE) daría puntos sueltos
+    uint g = uint(sp.g * 255.0 + 0.5);
+    if (g < 230u) {
+      s.f0 = vec3(max(float(g) / 255.0, 0.02));
+    } else {
+      s.f0 = g <= 237u ? kLabMetalF0[g - 230u] : albedo;  // 238-255: metal con el albedo como F0
+      s.albedo = vec3(0.0);
+    }
+    s.spec = true;
+    float NoV = max(dot(s.n, wo), 1e-4);
+    float fs = luminance(fresnelSchlick(s.f0, NoV));
+    float fd = luminance(s.albedo) * (1.0 - fs);
+    s.pSpec = clamp(fs / max(fs + fd, 1e-4), 0.1, 1.0);
+    if (maxComp(s.albedo) <= 0.0) s.pSpec = 1.0;
+  }
+  return s;
+}
+
+// f(wo, wi) (sin el coseno) y la pdf combinada de muestrearla (ángulo sólido)
+vec3 evalSurface(Surface s, vec3 wo, vec3 wi, out float pdf) {
+  float NoL = dot(s.n, wi);
+  pdf = 0.0;
+  if (NoL <= 0.0) return vec3(0.0);
+  vec3 f = s.albedo * INV_PI;
+  float pdfD = NoL * INV_PI;
+  if (!s.spec) { pdf = pdfD; return f; }
+  float NoV = max(dot(s.n, wo), 1e-4);
+  vec3 h = normalize(wo + wi);
+  float NoH = max(dot(s.n, h), 0.0), VoH = max(dot(wo, h), 0.0);
+  float a2 = s.alpha * s.alpha;
+  float D = ggxD(NoH, a2);
+  vec3 F = fresnelSchlick(s.f0, VoH);
+  f = f * (1.0 - F) + D * smithV(NoL, NoV, a2) * F;
+  float pdfS = D * smithG1(NoV, a2) / (4.0 * NoV);  // pdf de las normales visibles (VNDF)
+  pdf = mix(pdfD, pdfS, s.pSpec);
+  return f;
+}
+
+// Normales visibles de GGX (Dupuy y Benyoub 2023, casquetes esféricos), en el espacio local (z = n)
+vec3 sampleGgxVndf(vec3 wo, float a, vec2 u) {
+  vec3 v = normalize(vec3(wo.xy * a, wo.z));
+  float phi = 2.0 * PI * u.x;
+  float z = (1.0 - u.y) * (1.0 + v.z) - v.z;
+  float st = sqrt(clamp(1.0 - z * z, 0.0, 1.0));
+  vec3 h = vec3(st * cos(phi), st * sin(phi), z) + v;
+  return normalize(vec3(h.xy * a, max(h.z, 0.0)));
+}
+
+// Dirección del rebote: elige lóbulo (difuso o especular) y devuelve f*cos/pdf en 'weight'
+vec3 sampleSurface(Surface s, vec3 wo, vec3 nGeo, inout uint seed, out vec3 weight, out float pdf) {
+  vec3 wi;
+  float uL = s.spec ? rnd(seed) : 1.0;  // sin lóbulo especular, la misma secuencia aleatoria que el Lambert de siempre
+  vec2 u = rnd2(seed);
+  if (s.spec && uL < s.pSpec) {
+    vec3 t, b;
+    orthoBasis(s.n, t, b);
+    vec3 wl = vec3(dot(wo, t), dot(wo, b), max(dot(wo, s.n), 1e-4));
+    vec3 hl = sampleGgxVndf(wl, s.alpha, u);
+    vec3 h = t * hl.x + b * hl.y + s.n * hl.z;
+    wi = reflect(-wo, h);
+  } else {
+    wi = cosineSampleHemisphere(s.n, u);
+  }
+  weight = vec3(0.0);
+  pdf = 0.0;
+  if (dot(wi, nGeo) <= 0.0) return wi;  // bajo la superficie real: el camino se corta
+  vec3 f = evalSurface(s, wo, wi, pdf);
+  if (pdf > 0.0) weight = f * dot(s.n, wi) / pdf;
+  return wi;
+}
+
+// ---------------------------------------------------------------------------
 // Agua: superficie con olas procedurales (normales y cáusticas analíticas) sobre un medio que absorbe
 // y dispersa la luz. La misma agua sirve para los bloques y para el plano de océano infinito.
 #define OCEAN_TRI 0xFFFFFFFEu   // "triángulo" del plano de océano en traceClosest
@@ -208,10 +404,14 @@ vec3 texelSnap3(vec3 p, vec3 n) {
 }
 // Sombras pixel art: el punto desde el que se calcula la luz es el centro del texel de 1/16 de la
 // cara, así todo el texel recibe la misma luz (solo caras alineadas con los ejes, las de los bloques)
+// Con un texture pack HD también 1/16: es el píxel de Minecraft, el del estilo (a 1/128 ya no se nota)
 vec3 pixelLightPoint(vec3 p, vec3 ng) {
   if ((fu.flags & FLAG_PIXEL_LIGHT) == 0u) return p;
   vec3 a = abs(ng);
-  return max(a.x, max(a.y, a.z)) > 0.999 ? texelSnap3(p, ng) : p;
+  if (max(a.x, max(a.y, a.z)) <= 0.999) return p;
+  const float k = 16.0;
+  vec3 q = (floor(p * k) + 0.5) / k;
+  return vec3(a.x > 0.5 ? p.x : q.x, a.y > 0.5 ? p.y : q.y, a.z > 0.5 ? p.z : q.z);
 }
 // Colores pintados del agua: siempre el mismo tono que el agua, solo más claro u oscuro
 // (k < 0 oscurece hacia k = -1, k > 0 aclara hacia blanco en k = 1)
@@ -1839,6 +2039,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       if (gOceanDetail && !oceanVoxels()) p.y = oceanY() + oceanSwellH(p.xz);  // justo sobre la superficie (la búsqueda deja un error)
       m.baseColor = vec4(1.0); m.emission = vec3(0.0); m.emitMode = EMIT_NONE; m.texture = 0u;
       m.type = MAT_WATER; m.alphaCutoff = 0.0; m.ior = waterIor();
+      m.normalTex = 0u; m.specTex = 0u; m.pbr = 0u; m.matPad = 0u;
       tx = vec4(1.0);
     } else {
       hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
@@ -1983,17 +2184,31 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       continue;
     }
 
-    // --- Difuso (opaco / alpha test) -------------------------------------------
+    // --- Difuso (opaco / alpha test), con especular y relieve si el texture pack trae LabPBR ----
     vec3 albedo = clamp(tx.rgb, 0.0, 0.98);
-    vec3 albedoGuide = albedo;
     // Bordes iluminados. No en el océano (espuma o tono claro pintados como opaco): los rayos de
     // screenEdge no lo ven (no está en el TLAS), así que casi todo texel pintado salía como "canto"
     // y las paredes de sus vóxeles se aclaraban en una cuadrícula por bloques
     if (bounce == 0u && passes == 0u && !ocean && fu.styleParams.x > 0.0 && screenEdge(p, nf)) {
       albedo *= 1.0 + fu.styleParams.x;
-      albedoGuide = min(albedo, vec3(1.0));
     }
-    writeGuides(g, albedoGuide, nf, 1.0, p, vec3(0.0));
+    const vec3 wo = -rd;
+    float packEmit, ao;
+    Surface surf = ocean ? makeSurface(m, 0u, bary, uv, ng, front, wo, albedo, packEmit, ao)
+                         : makeSurface(m, tri, bary, uv, ng, front, wo, albedo, packEmit, ao);
+    // Emisión del pack (alfa de _s) en materiales que no son luces de la NEE: solo se ve al impactarla
+    if (packEmit > 0.0 && emissivesOn && front && m.emitMode == EMIT_NONE) {
+      vec3 Le = clamp(tx.rgb, 0.0, 1.0) * (packEmit * 4.0 * fu.pbrParams.y * emissiveScale);
+      emissiveHere += Le;
+#if !SHARC_UPDATE
+      L += beta * Le;
+#endif
+    }
+    {
+      float NoV = max(dot(surf.n, wo), 1e-4);
+      vec3 specGuide = surf.spec ? envBrdfApprox(surf.f0, surf.rough, NoV) : vec3(0.0);
+      writeGuides(g, min(surf.albedo, vec3(1.0)), surf.n, surf.rough, p, specGuide);
+    }
 #if SHARC_QUERY
     // Caché de radiancia: en impactos indirectos (no vistos por la cámara) con un segmento más
     // largo que el vóxel, la radiancia guardada sustituye al resto del camino.
@@ -2023,22 +2238,26 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     // NEE: sol (cono de su radio angular -> penumbras suaves)
     if (sunUp()) {
       vec3 ld = sampleCone(fu.sunDir.xyz, fu.sunDir.w, rnd2(seed));
-      float cosS = dot(nf, ld);
-      if (cosS > 0.0) {
+      float pdfB;
+      vec3 f = evalSurface(surf, wo, ld, pdfB);
+      float cosS = dot(surf.n, ld);
+      if (cosS > 0.0 && dot(nf, ld) > 0.0) {
         vec3 tr = traceShadow(po, ld, 1e30);
-        L += beta * albedo * INV_PI * fu.sunRadiance.rgb * cosS * tr;
+        L += beta * f * fu.sunRadiance.rgb * cosS * tr;
       }
     }
 
-    // NEE: HDRI muestreado por importancia (MIS con el muestreo coseno)
+    // NEE: HDRI muestreado por importancia (MIS con el muestreo de la superficie)
     if (envOn()) {
       float pdfE;
       vec3 ld = sampleEnv(rnd2(seed), pdfE);
-      float cosS = dot(nf, ld);
-      if (cosS > 0.0 && pdfE > 0.0) {
+      float pdfB;
+      vec3 f = evalSurface(surf, wo, ld, pdfB);
+      float cosS = dot(surf.n, ld);
+      if (cosS > 0.0 && dot(nf, ld) > 0.0 && pdfE > 0.0) {
         vec3 tr = traceShadow(po, ld, 1e30);
-        float wMis = powerHeuristic(pdfE, cosS * INV_PI);
-        L += beta * albedo * INV_PI * envRadiance(ld) * cosS * tr * wMis / pdfE;
+        float wMis = powerHeuristic(pdfE, pdfB);
+        L += beta * f * envRadiance(ld) * cosS * tr * wMis / pdfE;
       }
     }
 
@@ -2055,10 +2274,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
           vec3 wi = ls.pos - pl;
           float d2 = dot(wi, wi), dist = sqrt(d2);
           wi /= dist;
-          float cosS = dot(nf, wi), cosL = dot(-wi, ls.n);
-          if (cosS > 0.0 && cosL > 0.0 && maxComp(ls.Le) > 0.0) {
+          float cosS = dot(surf.n, wi), cosL = dot(-wi, ls.n);
+          if (cosS > 0.0 && dot(nf, wi) > 0.0 && cosL > 0.0 && maxComp(ls.Le) > 0.0) {
+            float pdfB;
+            vec3 f = evalSurface(surf, wo, wi, pdfB);
             vec3 tr = traceShadow(po, wi, dist * 0.999);
-            L += beta * albedo * INV_PI * ls.Le * (cosS * cosL / d2) * r.W * tr;
+            L += beta * f * ls.Le * (cosS * cosL / d2) * r.W * tr;
           }
         }
       }
@@ -2069,12 +2290,14 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       vec3 wi = ls.pos - pl;
       float d2 = dot(wi, wi), dist = sqrt(d2);
       wi /= dist;
-      float cosS = dot(nf, wi), cosL = dot(-wi, ls.n);
-      if (cosS > 0.0 && cosL > 0.0 && maxComp(ls.Le) > 0.0) {
+      float cosS = dot(surf.n, wi), cosL = dot(-wi, ls.n);
+      if (cosS > 0.0 && dot(nf, wi) > 0.0 && cosL > 0.0 && maxComp(ls.Le) > 0.0) {
         float pdfL = ls.pdfArea * d2 / cosL;
+        float pdfB;
+        vec3 f = evalSurface(surf, wo, wi, pdfB);
         vec3 tr = traceShadow(po, wi, dist * 0.999);
-        float wMis = powerHeuristic(pdfL, cosS * INV_PI);
-        L += beta * albedo * INV_PI * ls.Le * cosS * tr * wMis / pdfL;
+        float wMis = powerHeuristic(pdfL, pdfB);
+        L += beta * f * ls.Le * cosS * tr * wMis / pdfL;
       }
     }
 
@@ -2088,11 +2311,14 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
 #endif
 
-    // Rebote difuso (coseno)
-    rd = cosineSampleHemisphere(nf, rnd2(seed));
-    lastPdf = max(dot(nf, rd), 1e-6) * INV_PI;
-    footW = footprint; footA = 0.1;
-    beta *= albedo;
+    // Rebote: coseno (difuso) o normales visibles de GGX (especular)
+    vec3 bw;
+    float bpdf;
+    rd = sampleSurface(surf, wo, nf, seed, bw, bpdf);
+    if (bpdf <= 0.0 || maxComp(bw) <= 0.0) break;
+    lastPdf = max(bpdf, 1e-6);
+    footW = footprint; footA = surf.spec && surf.alpha < 0.2 ? 0.0 : 0.1;  // reflejo nítido: el haz no se abre
+    beta *= bw;
     ro = po;
     specular = false;
     neeDone = true;

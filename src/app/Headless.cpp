@@ -176,6 +176,9 @@ int runHeadless(const HeadlessOptions& o) {
     // --- Conversión + carga (mismo camino que la app interactiva) ---
     Converter conv;
     conv.configure(executableDir(), o.offline);
+    if (!o.texturePack.empty()) settings.texturePack = o.texturePack == "vanilla" ? std::string() : o.texturePack;
+    if (o.packMaxRes > 0) settings.packMaxRes = std::clamp(o.packMaxRes, 16, 256);
+    conv.setTexturePack(settings.texturePack, settings.packMaxRes);
     std::string ext = pathToUtf8(u8path(o.input).extension());
     auto t0 = clock::now();
     if (ext == ".glb" || ext == ".gltf") conv.startGlb(o.input);

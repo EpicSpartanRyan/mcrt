@@ -2,6 +2,7 @@
 
 #include "convert/Process.h"
 #include "scene/GltfLoader.h"
+#include "scene/ResourcePack.h"
 
 #include <chrono>
 #include <cstdio>
@@ -183,7 +184,7 @@ bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std:
   return true;
 }
 
-void Converter::runJob(Producer produceGlb) {
+void Converter::runJob(Producer produceGlb, bool reload) {
   if (busy_) return;
   if (worker_.joinable()) worker_.join();
   busy_ = true;
@@ -192,7 +193,7 @@ void Converter::runJob(Producer produceGlb) {
     log_.clear();
     pending_ = Result::None;
   }
-  worker_ = std::thread([this, produceGlb]() {
+  worker_ = std::thread([this, produceGlb, reload]() {
     auto t0 = std::chrono::steady_clock::now();
     std::vector<std::string> glbs;
     std::string err;
@@ -202,11 +203,32 @@ void Converter::runJob(Producer produceGlb) {
       setStage(glbs.size() > 1 ? "Cargando " + std::to_string(glbs.size()) + " GLB..." : "Cargando GLB...");
       ok = loadGlbScenes(glbs, *scene, err);
     }
+    std::string pack;
+    int packRes = 128;
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      pack = packPath_;
+      packRes = packMaxRes_;
+    }
+    scene->packRequested = pack;
+    scene->packRequestedRes = packRes;
+    if (ok && !pack.empty()) {
+      // Un pack que no se puede aplicar no impide abrir la escena: queda vanilla y se dice por qué
+      setStage("Aplicando el texture pack " + texturePackName(pack) + "...");
+      PackReport rep;
+      std::string perr;
+      if (applyTexturePack(*scene, pack, packRes, rep, perr)) scene->packSummary = rep.summary;
+      else scene->packSummary = "ERROR texture pack " + texturePackName(pack) + ": " + perr;
+      appendLog("[pack] " + scene->packSummary);
+      std::printf("[pack] %s\n", scene->packSummary.c_str());
+    }
     float secs = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     std::lock_guard<std::mutex> lk(mutex_);
     if (ok) {
       pending_ = Result::Ready;
       pendingScene_ = std::move(scene);
+      pendingReload_ = reload;
+      lastGlbs_ = glbs;
       char buf[128];
       std::snprintf(buf, sizeof(buf), "Escena lista en %.1f s", secs);
       pendingMessage_ = buf;
@@ -245,11 +267,36 @@ void Converter::startGlb(const std::string& path) {
   });
 }
 
-Converter::Result Converter::poll(SceneData& out, std::string& message) {
+bool Converter::canReload() const {
+  std::lock_guard<std::mutex> lk(mutex_);
+  return !lastGlbs_.empty();
+}
+
+void Converter::startReload() {
+  std::vector<std::string> glbs;
+  {
+    std::lock_guard<std::mutex> lk(mutex_);
+    glbs = lastGlbs_;
+  }
+  if (glbs.empty()) return;
+  runJob([glbs](std::vector<std::string>& out, std::string&) {
+    out = glbs;
+    return true;
+  }, true);
+}
+
+void Converter::setTexturePack(const std::string& path, int maxRes) {
+  std::lock_guard<std::mutex> lk(mutex_);
+  packPath_ = path;
+  packMaxRes_ = maxRes;
+}
+
+Converter::Result Converter::poll(SceneData& out, std::string& message, bool* reload) {
   std::lock_guard<std::mutex> lk(mutex_);
   Result r = pending_;
   if (r == Result::None) return r;
   message = pendingMessage_;
+  if (reload) *reload = pendingReload_;
   if (r == Result::Ready && pendingScene_) out = std::move(*pendingScene_);
   pendingScene_.reset();
   pending_ = Result::None;

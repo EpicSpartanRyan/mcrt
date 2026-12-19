@@ -24,6 +24,7 @@ struct FrameInputs {
   // Mundo esférico: centro bajo la cámara (modos de paseo: el suelo que pisas queda siempre arriba)
   // o, si no, bajo el pivote de la vista orbital (lo que se mira queda encima del planeta)
   bool                  curveAtEye = false;
+
 };
 
 // Memoria de una exportación PNG, decidida antes de reservar nada. Bytes de VRAM.

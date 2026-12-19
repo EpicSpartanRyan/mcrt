@@ -56,6 +56,14 @@ struct RenderSettings {
   bool      curvedWorld = true;
   float     planetRadius = 362.0f;   // radio de curvatura en bloques (más pequeño = planeta más pequeño)
 
+  // --- Texture pack (ResourcePack.h): cambiar de pack recarga la escena; lo demás solo el shader ---
+  std::string texturePack;          // "" = texturas vanilla de mcschemora; ruta a un .zip o carpeta
+  int         packMaxRes = 128;     // texels por bloque máximos en el atlas HD (16-256)
+  float       pbrNormalStrength = 1.0f;  // relieve del normal map LabPBR (0 = plano)
+  bool        pbrSpecular = true;   // reflejos, metales y rugosidad del mapa _s
+  float       pbrEmission = 1.0f;   // emisión del canal alfa de _s (0 = apagada)
+  float       pbrAo = 1.0f;         // oclusión ambiental del canal azul de _n (0 = sin AO)
+
   // --- Integrador ---
   int   maxBounces = 8;            // 1-8
   int   samplesPerFrame = 10;

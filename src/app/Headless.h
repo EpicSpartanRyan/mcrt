@@ -13,6 +13,8 @@ struct HeadlessOptions {
   BlockRect   zone;         // --zone: en un schematic, coordenadas locales (recorta antes de convertir)
   bool        hasZone = false;
   std::string hdri;         // --hdri nombre_incluido.hdr | ruta.hdr  // --convert salida.glb: solo convertir (sin GPU)
+  std::string texturePack;  // --pack pack.zip|carpeta|vanilla (si no, el del preset)
+  int         packMaxRes = 0;  // --pack-res: texels por bloque máximos (0 = el del preset)
   int width = 1280, height = 720, samples = 256;
   float yaw = -1000.0f, pitch = -1000.0f, zoom = 1.0f, timeOfDay = -1.0f;
   bool  hasTarget = false;

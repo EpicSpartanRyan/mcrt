@@ -23,6 +23,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 
 namespace fs = std::filesystem;
 
@@ -71,10 +72,15 @@ int App::run(const AppOptions& opts) {
     return 1;
   }
   initImGui();
+  settings_.texturePack = savedPack_ = loadLastTexturePack();  // el último elegido (un preset puede traer otro)
   if (!opts.presetFile.empty()) {
     if (!loadSettingsJson(settings_, opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
   }
+  if (opts.hasTexturePack) settings_.texturePack = opts.texturePack == "vanilla" ? std::string() : opts.texturePack;
+  if (opts.packMaxRes > 0) settings_.packMaxRes = std::clamp(opts.packMaxRes, 16, 256);
+  packs_ = findTexturePacks(executableDir());
   converter_.configure(executableDir(), settings_.offlineConversion);
+  converter_.setTexturePack(settings_.texturePack, settings_.packMaxRes);
   for (auto& [name, path] : bundledEnvironments(executableDir())) hdriNames_.push_back(name);
   if (!opts.inputFile.empty()) openFile(opts.inputFile, false);  // schematic directo; un .zip abre el selector
   mcpEnabled_ = opts.mcp;
@@ -103,8 +109,14 @@ int App::run(const AppOptions& opts) {
     // Resultado de la conversión en segundo plano
     SceneData scene;
     std::string msg;
-    auto res = converter_.poll(scene, msg);
+    bool reload = false;
+    auto res = converter_.poll(scene, msg, &reload);
     std::string uploadErr;
+    if (res == Converter::Result::Ready) {
+      scenePack_ = scene.packRequested;
+      scenePackRes_ = scene.packRequestedRes;
+      packStatus_ = scene.packSummary;
+    }
     if (res == Converter::Result::Ready && !uploadScene(scene, uploadErr)) {
       stats_.message = "ERROR: " + uploadErr;
       std::fprintf(stderr, "%s\n", stats_.message.c_str());
@@ -112,8 +124,20 @@ int App::run(const AppOptions& opts) {
       lastConvertOk_ = false;
       lastConvertMsg_ = uploadErr;
       needReset_ = true;
+    } else if (res == Converter::Result::Ready && reload) {
+      // Misma escena con otro texture pack: cámara, ajustes y tomas se quedan como estaban
+      // El detalle (texturas, normal, especular, tamaño) va en la sección "Texture pack"
+      stats_.message = scene.packSummary.rfind("ERROR", 0) == 0 ? scene.packSummary
+                       : scene.packRequested.empty()          ? "Texturas vanilla"
+                                                               : "Texture pack: " + texturePackName(scene.packRequested);
+      needReset_ = true;
+      ++convertSerial_;
+      lastConvertOk_ = true;
+      lastConvertMsg_ = stats_.message;
     } else if (res == Converter::Result::Ready) {
-      stats_.message = msg;
+      stats_.message = msg + (scene.packSummary.rfind("ERROR", 0) == 0 ? " | " + scene.packSummary
+                              : scene.packRequested.empty()          ? std::string()
+                                                                      : " | pack " + texturePackName(scene.packRequested));
       shotsLeaveScene();  // antes de ajustar la escena nueva: la global queda sin overrides de tomas
       fitFogToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
       fitCloudsToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
@@ -180,6 +204,11 @@ int App::run(const AppOptions& opts) {
                                            : std::string();
     stats_.hdriNames = hdriNames_;
     stats_.hdriLoaded = loadedHdri_;
+    stats_.packs.clear();
+    for (const auto& p : packs_) stats_.packs.push_back({p.name, p.path});
+    stats_.packStatus = packStatus_;
+    stats_.packPending = tracer_.hasScene() && (settings_.texturePack != scenePack_ ||
+                                                (!settings_.texturePack.empty() && settings_.packMaxRes != scenePackRes_));
     stats_.sharcAvailable = tracer_.sharcAvailable();
     stats_.sharcStatus = tracer_.sharcStatus();
     stats_.curveStatus = tracer_.curveStatus();
@@ -194,6 +223,7 @@ int App::run(const AppOptions& opts) {
 
     handleZoneResult();
     processUiRequests();
+    updateTexturePack();
     updateEnvironment();
     renderFrame();
 
@@ -459,6 +489,47 @@ VkExtent2D scaledExtent(VkExtent2D os, float s) {
   return {std::max(1u, uint32_t(os.width * s)), std::max(1u, uint32_t(os.height * s))};
 }
 }  // namespace
+
+// Texture pack elegido la última vez (%APPDATA%/mcrt/texture_pack.txt, una línea con la ruta)
+static std::string lastTexturePackFile() {
+  const char* base = std::getenv("APPDATA");
+  return base ? pathToUtf8(u8path(base) / "mcrt" / "texture_pack.txt") : std::string();
+}
+
+std::string App::loadLastTexturePack() {
+  const std::string f = lastTexturePackFile();
+  if (f.empty()) return {};
+  std::ifstream in(u8path(f));
+  std::string line;
+  std::getline(in, line);
+  while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+  std::error_code ec;
+  return line.empty() || !std::filesystem::exists(u8path(line), ec) ? std::string() : line;
+}
+
+void App::updateTexturePack() {
+  converter_.setTexturePack(settings_.texturePack, settings_.packMaxRes);
+  if (settings_.texturePack != savedPack_) {
+    savedPack_ = settings_.texturePack;
+    const std::string f = lastTexturePackFile();
+    std::error_code ec;
+    if (!f.empty()) {
+      std::filesystem::create_directories(u8path(f).parent_path(), ec);
+      std::ofstream(u8path(f)) << savedPack_ << '\n';
+    }
+  }
+  // Otro pack (o resolución) para la escena abierta: se recargan sus GLB, sin volver a convertir.
+  // Una petición que ya se hizo no se repite aunque falle (se vería el error, no un bucle).
+  const bool differs = settings_.texturePack != scenePack_ ||
+                       (!settings_.texturePack.empty() && settings_.packMaxRes != scenePackRes_);
+  const std::string request = settings_.texturePack + "|" + std::to_string(settings_.packMaxRes);
+  if (differs && request != packReloadRequest_ && tracer_.hasScene() && converter_.canReload() &&
+      !converter_.busy() && !export_.active && !shotBatch_.active) {
+    packReloadRequest_ = request;
+    converter_.startReload();
+  }
+  if (!differs) packReloadRequest_.clear();
+}
 
 bool App::uploadScene(const SceneData& scene, std::string& error) {
   vkDeviceWaitIdle(ctx_.device);
@@ -971,6 +1042,11 @@ void App::processUiRequests() {
     std::string p = openFileDialog(FileKind::Hdri);
     if (!p.empty()) openFile(p);
   }
+  if (r.openTexturePack) {
+    std::string p = openFileDialog(FileKind::TexturePack);
+    if (!p.empty()) settings_.texturePack = p;
+  }
+  if (r.refreshTexturePacks) packs_ = findTexturePacks(executableDir());
   if (r.frameScene && tracer_.hasScene()) {  // con Smooth View
     Camera to = camera_;
     to.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax, cameraFloorY(settings_));
@@ -1216,6 +1292,7 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
       view_.accumulated = 0;
       optixValid_ = false;
       optixLastSamples_ = 0;
+      viewFramesShown_ = 0;
     }
     gpu::FrameUniforms fu = makeFrameUniforms(fi);
     if (frameCounter_ == 0) fu.prevViewProj = fu.viewProj;
@@ -1377,7 +1454,10 @@ void App::renderFrame() {
   fi.curveAtEye = walk_.active;
   fi.envLoaded = tracer_.hasEnvironment();
   fi.envDist = tracer_.environmentDistSize();
-  if (tracer_.hasScene()) { fi.sceneMin = tracer_.sceneInfo().boundsMin; fi.sceneMax = tracer_.sceneInfo().boundsMax; }
+  if (tracer_.hasScene()) {
+    fi.sceneMin = tracer_.sceneInfo().boundsMin;
+    fi.sceneMax = tracer_.sceneInfo().boundsMax;
+  }
 
   const bool exporting = export_.active;
   const double now = glfwGetTime();
@@ -1386,6 +1466,7 @@ void App::renderFrame() {
   const FinishedView fin = finished_;
   const bool viewFrameDone = fin.pending;
   finished_.pending = false;
+  if (viewFrameDone) ++viewFramesShown_;  // con DLSS-RR no se acumula: capture_view cuenta frames
   bool copyOptix = false;
   if (viewFrameDone && fin.optixDue && optixActive) {
     VK_CHECK(vkQueueWaitIdle(ctx_.queue));  // el empaquetado OptiX va en esa franja

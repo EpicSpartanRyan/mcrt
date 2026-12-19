@@ -88,6 +88,63 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   }
   ImGui::Separator();
 
+  // --- Texture pack ---------------------------------------------------------------
+  if (ImGui::CollapsingHeader("Texture pack", ImGuiTreeNodeFlags_DefaultOpen)) {
+    std::string current = "Vanilla";
+    if (!s.texturePack.empty()) {
+      current = pathToUtf8(u8path(s.texturePack).filename());
+      for (const auto& p : st.packs)
+        if (p.path == s.texturePack) current = p.name;
+    }
+    if (ImGui::BeginCombo("Pack", current.c_str())) {
+      if (ImGui::Selectable("Vanilla", s.texturePack.empty())) s.texturePack.clear();
+      for (const auto& p : st.packs)
+        if (ImGui::Selectable(p.name.c_str(), p.path == s.texturePack)) s.texturePack = p.path;
+      ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered() && !s.texturePack.empty()) ImGui::SetTooltip("%s", s.texturePack.c_str());
+    ImGui::SameLine();
+    if (ImGui::Button("Cargar...##pack")) req.openTexturePack = true;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Buscar")) req.refreshTexturePacks = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vuelve a buscar packs en texture-packs/ y en resourcepacks de Minecraft");
+    help("Texture pack de Minecraft (.zip o carpeta). Si trae mapas LabPBR (_n y _s), las superficies\n"
+         "tienen relieve (normal map), reflejos con su rugosidad, metales y zonas que brillan.\n"
+         "Se buscan en la carpeta texture-packs/ (junto a mcrt o en la carpeta de trabajo) y en\n"
+         "%APPDATA%/.minecraft/resourcepacks. Cambiar de pack recarga la escena (sin convertirla otra vez).\n"
+         "No se aplican CTM (texturas conectadas de OptiFine) ni modelos de bloque del pack.");
+    const int resOpts[] = {16, 32, 64, 128, 256};
+    char resLabel[32];
+    std::snprintf(resLabel, sizeof(resLabel), "%d px por bloque", s.packMaxRes);
+    ImGui::BeginDisabled(s.texturePack.empty());
+    if (ImGui::BeginCombo("Resolución máx.", resLabel)) {
+      for (int r : resOpts) {
+        char l[32];
+        std::snprintf(l, sizeof(l), "%d px por bloque", r);
+        if (ImGui::Selectable(l, r == s.packMaxRes)) s.packMaxRes = r;
+      }
+      ImGui::EndCombo();
+    }
+    help("Las texturas del pack más grandes se reducen a este tamaño (menos VRAM). 16 = como vanilla.");
+    ImGui::SliderFloat("Relieve (normal map)", &s.pbrNormalStrength, 0.0f, 2.0f, "%.2f");
+    ImGui::SliderFloat("Oclusión (AO)", &s.pbrAo, 0.0f, 1.0f, "%.2f");
+    help("Oscurece las grietas y juntas según el canal azul del mapa _n.");
+    ImGui::Checkbox("Reflejos y metales (_s)", &s.pbrSpecular);
+    help("Rugosidad, reflectancia (F0) y metales del mapa _s. Apagado: todo difuso, como vanilla.");
+    ImGui::SliderFloat("Emisión del pack", &s.pbrEmission, 0.0f, 4.0f, "%.2f");
+    help("Brillo de los texels que el pack marca como emisivos (canal alfa de _s): menas, lava, linternas...");
+    ImGui::EndDisabled();
+    if (st.packPending) {
+      ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1.0f), st.converting ? "Aplicando el pack..." : "Pendiente de recargar la escena");
+    } else if (!st.packStatus.empty()) {
+      const bool err = st.packStatus.rfind("ERROR", 0) == 0;
+      ImGui::PushTextWrapPos(0.0f);
+      if (err) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", st.packStatus.c_str());
+      else ImGui::TextDisabled("%s", st.packStatus.c_str());
+      ImGui::PopTextWrapPos();
+    }
+  }
+
   // --- Sol y cielo ----------------------------------------------------------------
   if (ImGui::CollapsingHeader("Sol y cielo", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui::SliderFloat("Hora del día", &s.timeOfDay, 0.0f, 24.0f, "%.2f h");
@@ -196,8 +253,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::EndDisabled();
     if (s.curvedWorld && st.curveStatus != "activo" && st.curveStatus != "sin usar")
       ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Mundo esférico: %s", st.curveStatus.c_str());
-    help("Curva la vista alrededor del centro de la escena, como un planeta pequeño: todo baja según la\n"
-         "distancia al centro (estructura, océano y nubes por igual) y el horizonte pasa a ser el borde del\n"
+    help("Curva la vista como un planeta pequeño con lo que miras arriba (bajo el pivote; en los modos de\n"
+         "paseo, bajo tus pies): todo baja según la distancia a ese punto (estructura, océano y nubes por\n"
+         "igual) y el horizonte pasa a ser el borde del\n"
          "planeta. Solo se curva lo que ve la cámara (y sus reflejos en el agua); la luz y las sombras se\n"
          "calculan en el mundo plano, así que no cambian. Radio más pequeño = curva más fuerte.");
   }

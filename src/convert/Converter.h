@@ -32,9 +32,16 @@ public:
   void startSchematicZone(const std::string& path, const BlockRect& zone);
   void startWorld(const std::string& zipPath, const WorldSelection& sel);
   void startGlb(const std::string& glbPath);
+  // Vuelve a cargar los GLB de la última escena (sin convertir): p.ej. al cambiar de texture pack
+  bool canReload() const;
+  void startReload();
   bool busy() const { return busy_; }
 
-  Result poll(SceneData& out, std::string& message);  // llamar cada frame desde el hilo principal
+  // Texture pack que se aplica al cargar cada escena ("" = vanilla). Ver ResourcePack.h.
+  void setTexturePack(const std::string& path, int maxRes);
+
+  // Llamar cada frame desde el hilo principal. reload = la escena es la misma recargada (startReload).
+  Result poll(SceneData& out, std::string& message, bool* reload = nullptr);
   std::string log() const;
   std::string stage() const;
 
@@ -53,7 +60,7 @@ public:
 
 private:
   using Producer = std::function<bool(std::vector<std::string>& glbs, std::string& err)>;
-  void runJob(Producer produce);
+  void runJob(Producer produce, bool reload = false);
   bool runMcschemora(const std::string& in, const std::string& out, std::string& err);
   void appendLog(const std::string& s);
   void setStage(const std::string& s);
@@ -67,6 +74,10 @@ private:
   Result pending_ = Result::None;
   std::string pendingMessage_;
   std::unique_ptr<SceneData> pendingScene_;
+  bool pendingReload_ = false;
+  std::vector<std::string> lastGlbs_;  // GLB de la última escena cargada bien
+  std::string packPath_;
+  int packMaxRes_ = 128;
 };
 
 }  // namespace mcrt

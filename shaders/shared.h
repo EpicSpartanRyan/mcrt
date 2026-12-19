@@ -76,6 +76,11 @@ struct Material {
   uint  type;        // MAT_*
   float alphaCutoff;
   float ior;
+  // Texture pack LabPBR (ResourcePack.cpp): mapas del atlas HD con las mismas UV que 'texture'
+  uint  normalTex;   // _n: normal DirectX (rg), AO (b), altura (a)
+  uint  specTex;     // _s: suavidad (r), F0/metal (g), porosidad/SSS (b), emisión (a)
+  uint  pbr;         // 1 = el material tiene esos mapas
+  uint  matPad;
 };
 
 struct LightTri {    // triángulo emisivo para next-event estimation
@@ -132,6 +137,7 @@ struct FrameUniforms {
   vec4  cloudParams;  // x = Y de la base, y = grosor (bloques), z = tamaño de celda (bloques), w = cobertura (0-1)
   vec4  cloudParams2; // x = redondez (0-1), y = fuerza de su sombra (0-1), zw = libres
   vec4  curveParams;  // mundo esférico: xy = centro (x, z), z = 1/(2R), w = Y por encima de la que solo hay cielo
+  vec4  pbrParams;    // LabPBR: x = fuerza del normal map, y = emisión del pack, z = AO, w = especular (1/0)
 };
 
 struct PostParams {   // push constants del pase de post

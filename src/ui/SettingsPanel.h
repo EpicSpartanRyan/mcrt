@@ -37,6 +37,10 @@ struct UiStats {
   bool        sharcAvailable = false;
   std::string sharcStatus;
   std::string curveStatus;   // pipelines del mundo esférico ("sin usar", "activo" o el fallo)
+  struct Pack { std::string name, path; };
+  std::vector<Pack> packs;   // texture packs encontrados (texture-packs/, resourcepacks de Minecraft)
+  std::string packStatus;    // resultado al aplicar el pack de la escena (o vacío si es vanilla)
+  bool        packPending = false;  // el pack elegido aún no está en la escena (recargando)
 };
 
 struct UiRequests {
@@ -48,6 +52,8 @@ struct UiRequests {
   bool resetAccumulation = false;
   bool quickScreenshot = false;
   bool openHdri = false;
+  bool openTexturePack = false;
+  bool refreshTexturePacks = false;
 };
 
 void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& stats, UiRequests& req);

@@ -7,6 +7,7 @@
 #include "renderer/PathTracer.h"
 #include "scene/Camera.h"
 #include "scene/Collision.h"
+#include "scene/ResourcePack.h"
 #include "ui/Settings.h"
 #include "ui/SettingsPanel.h"
 #include "ui/Shots.h"
@@ -27,6 +28,9 @@ struct AppOptions {
   bool        validation = false;
   bool        vsync = true;
   bool        fastMode = true;   // arrancar con el modo rápido (botón del rayo); --no-fast lo apaga
+  std::string texturePack;       // --pack (si no, el último elegido en la UI)
+  bool        hasTexturePack = false;
+  int         packMaxRes = 0;    // --pack-res (0 = el de los ajustes)
   int         width = 1600, height = 900;
   // Automatización (pruebas): capturar la ventana tras N frames y salir
   std::string autoScreenshot;
@@ -176,6 +180,7 @@ private:
   glm::mat4 prevViewProj_{1.0f};
   bool      optixValid_ = false;
   uint32_t  optixLastSamples_ = 0;
+  uint32_t  viewFramesShown_ = 0;  // frames de la vista presentados desde el último reinicio
   bool      dlssWasActive_ = false;
 
   // Input
@@ -225,6 +230,15 @@ private:
   std::string pendingQuickShot_;
   std::vector<std::string> hdriNames_;
   std::string loadedHdri_;
+  // Texture pack: el de la escena cargada (lo que se pidió al cargarla) y su resultado
+  std::vector<PackEntry> packs_;
+  std::string scenePack_;
+  int scenePackRes_ = 0;
+  std::string packStatus_;
+  std::string savedPack_;        // el último guardado en %APPDATA%/mcrt/texture_pack.txt
+  void updateTexturePack();      // cada frame: pack del converter, recarga si cambió y se recuerda
+  static std::string loadLastTexturePack();
+  std::string packReloadRequest_;
   bool        autoExportStarted_ = false;
 
   // Frame de trazado repartido en franjas de filas: cada vuelta del bucle presenta (con la UI) lo

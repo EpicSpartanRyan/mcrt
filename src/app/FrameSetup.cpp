@@ -120,6 +120,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   // SHaRC: la escala de radiancia cuantiza la suma atómica en u32 (1e3 = resolución 0.001 por muestra)
   fu.sharcParams = glm::vec4(s.sharcSceneScale, 1000.0f, float(s.sharcAccumFrames), 64.0f);
   fu.restirParams = glm::uvec4(uint32_t(s.restirCandidates), uint32_t(s.restirSpatial), s.restirTemporal ? 20u : 0u, 16u);
+  fu.pbrParams = glm::vec4(s.pbrNormalStrength, s.pbrEmission, s.pbrAo, s.pbrSpecular ? 1.0f : 0.0f);
+
   return fu;
 }
 
