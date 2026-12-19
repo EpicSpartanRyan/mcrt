@@ -905,6 +905,8 @@ void App::registerMcpTools() {
                  return onMain([this, path]() -> json {
                    std::string err;
                    if (!saveSettingsJson(settings_, path, err)) return mcpError(err);
+                   lastSaveAt_ = glfwGetTime();
+                   lastSaveAuto_ = false;
                    stats_.message = "Preset guardado: " + path;
                    return mcpJson({{"path", path}});
                  });
@@ -1007,6 +1009,12 @@ void drawCamera(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // cámara de 
   dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.21f, IM_COL32(40, 40, 48, 255), 24);  // objetivo
   dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.12f, col, 24);
 }
+void drawFloppy(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // disquete de guardado
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  dl->AddRectFilled(P(0.08f, 0.08f), P(0.92f, 0.92f), col, sz * 0.06f);
+  dl->AddRectFilled(P(0.28f, 0.08f), P(0.72f, 0.42f), IM_COL32(40, 40, 48, 255));  // ventana
+  dl->AddRectFilled(P(0.22f, 0.58f), P(0.78f, 0.92f), IM_COL32(40, 40, 48, 255));  // etiqueta
+}
 void drawPhiGrid(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // marco con la rejilla áurea
   auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
   const float t = std::max(1.0f, sz * 0.06f);
@@ -1060,6 +1068,24 @@ void App::setFastMode(bool on) {
   }
   fast_.on = on;
   needReset_ = true;
+}
+
+void App::drawSavePanel() {
+  if (!showSavePanel_) return;
+  ImGui::SetNextWindowPos(ImVec2(8, 44), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Guardar", &showSavePanel_, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::End();
+    return;
+  }
+  ImGui::TextWrapped("El preset guarda la configuración global y las %zu tomas con sus overrides.", shots_.size());
+  if (ImGui::Button("Guardar preset ahora...")) requests_.savePreset = true;
+  ImGui::Checkbox("Autoguardado cada 5 minutos", &autosave_);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Escribe <nombre>_autosave_HH_MM.json junto al último preset manual\n"
+                      "(o en %%APPDATA%%/mcrt/autosave/ si aún no guardaste ninguno).");
+  if (!presetPath_.empty()) ImGui::TextDisabled("Último preset: %s", presetPath_.c_str());
+  ImGui::End();
 }
 
 void App::drawAiButtonAndPanel() {
@@ -1118,9 +1144,16 @@ void App::drawAiButtonAndPanel() {
       ImGui::SetTooltip("Guías de composición %s: rejilla áurea (phi, 38,2 %% y 61,8 %%) y recorte 1:1\n"
                         "sobre el visor. Solo se ven aquí: no salen en las capturas ni en los PNG.",
                         showComposition_ ? "(visibles)" : "(ocultas)");
+    ImGui::SameLine();
+    if (iconButton("##saveBtn", showSavePanel_, ImVec4(0.20f, 0.55f, 0.45f, 1.0f), drawFloppy))
+      showSavePanel_ = !showSavePanel_;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Guardar preset (ajustes + tomas con sus overrides).\nAutoguardado cada 5 minutos: %s",
+                        autosave_ ? "activo" : "desactivado");
   }
   ImGui::End();
   if (showComposition_) drawCompositionOverlay();
+  drawSavePanel();
   if (!showAiPanel_) return;
 
   ImGui::SetNextWindowPos(ImVec2(8, 44), ImGuiCond_FirstUseEver);

@@ -29,6 +29,8 @@ struct Camera {
   // floorY: superficie del océano (o -inf). Si con el encuadre normal la cámara queda bajo el agua (zonas
   // de mundo altas: el centro de los límites cae bajo el mar), se encuadra solo lo que asoma encima.
   void frame(const glm::vec3& bmin, const glm::vec3& bmax, float floorY = -1e30f);
+  // Vista al cargar un mapa: pivote en el centro y cámara a 1/16 de la diagonal sobre lo más alto
+  void frameCenter(const glm::vec3& bmin, const glm::vec3& bmax);
 
   bool operator==(const Camera&) const = default;
 };

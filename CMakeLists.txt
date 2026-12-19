@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mcrt VERSION 0.2.0 LANGUAGES C CXX)
+project(mcrt VERSION 0.3.0 LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 # mcrt - Minecraft path tracer (Vulkan ray query, DLSS-RR / OptiX opcionales)
