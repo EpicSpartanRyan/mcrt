@@ -16,6 +16,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <json.hpp>
 #include <stb_image_write.h>
 
 #include <algorithm>
@@ -76,7 +77,7 @@ int App::run(const AppOptions& opts) {
   initImGui();
   settings_.texturePack = savedPack_ = loadLastTexturePack();  // el último elegido (un preset puede traer otro)
   if (!opts.presetFile.empty()) {
-    if (!loadSettingsJson(settings_, opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
+    if (!loadPresetFrom(opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
   }
   if (opts.hasTexturePack) settings_.texturePack = opts.texturePack == "vanilla" ? std::string() : opts.texturePack;
   if (opts.packMaxRes > 0) settings_.packMaxRes = std::clamp(opts.packMaxRes, 16, 256);
@@ -148,10 +149,16 @@ int App::run(const AppOptions& opts) {
         std::snprintf(buf, sizeof(buf), " | océano ajustado a Y %.1f", settings_.oceanY);
         stats_.message += buf;
       }
-      camera_.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings_));  // tras ajustar el océano
+      camera_.frameCenter(scene.boundsMin, scene.boundsMax);  // centro del mapa, altura = diagonal/16 sobre él
       settings_.focusDistance = camera_.distance;
       settings_.focusMode = 0;  // un punto fijo de la escena anterior no vale aquí (las tomas traen el suyo)
       shotsEnterScene(scene.sourcePath);
+      if (!pendingPresetShots_.empty()) {  // el preset de arranque traía tomas: mandan sobre las de la escena
+        shots_ = pendingPresetShots_;
+        pendingPresetShots_.clear();
+        shotsDirty_ = true;
+      }
+      lastAutosave_ = glfwGetTime();  // el primer autoguardado, a los 5 minutos de cargar
       if (!pendingPngMeta_.empty()) {  // se abrió arrastrando un PNG de mcrt: su cámara y sus ajustes
         std::string m;
         applyPngMeta(pendingPngMeta_, m);
@@ -230,6 +237,7 @@ int App::run(const AppOptions& opts) {
     drawZoneSelector(zone_);  // también con la UI oculta (Tab)
     ImGui::Render();
     updateShots();
+    updateAutosave();
 
     handleZoneResult();
     processUiRequests();
@@ -253,7 +261,7 @@ int App::run(const AppOptions& opts) {
   if (!opts_.autoSavePreset.empty()) {
     std::string err;
     std::printf("[auto] preset %s: %s\n", opts_.autoSavePreset.c_str(),
-                saveSettingsJson(settings_, opts_.autoSavePreset, err) ? "guardado" : err.c_str());
+                savePresetTo(opts_.autoSavePreset, err) ? "guardado" : err.c_str());
   }
   shutdown();
   return 0;
@@ -1052,6 +1060,74 @@ void App::handleInput(float dt) {
   }
 }
 
+// Preset completo: la configuración global (sin el override de la toma activa) y todas las tomas
+// con sus overrides, en el mismo JSON. Los presets viejos sin "shots" cargan igual que antes.
+bool App::savePresetTo(const std::string& path, std::string& error) {
+  const RenderSettings global = activeShot_ >= 0 ? globalSettings_ : userSettings();
+  nlohmann::json j = nlohmann::json::parse(settingsToJsonText(global), nullptr, false);
+  if (j.is_discarded()) { error = "No se pudo serializar el preset"; return false; }
+  j["shots"] = nlohmann::json::parse(shotsToJsonText(shots_));
+  j["activeShot"] = activeShot_;
+  std::ofstream f(u8path(path));
+  if (!f) { error = "No se puede escribir " + path; return false; }
+  f << j.dump(2);
+  return bool(f);
+}
+
+bool App::loadPresetFrom(const std::string& path, std::string& error) {
+  std::ifstream f(u8path(path));
+  if (!f) { error = "No se puede abrir " + path; return false; }
+  nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) { error = "JSON inválido: " + path; return false; }
+  RenderSettings s = settings_;
+  if (!applySettingsJsonText(s, j.dump(), error)) { error = "Preset " + path + ": " + error; return false; }
+  settings_ = s;
+  globalSettings_ = s;
+  activeShot_ = -1;
+  if (j.contains("shots") && j["shots"].is_array()) {
+    std::vector<Shot> loaded;
+    if (!shotsFromJsonText(loaded, j["shots"].dump(), error)) return false;
+    if (tracer_.hasScene()) {
+      shots_ = std::move(loaded);
+      shotsDirty_ = true;  // quedan también como tomas de esta escena
+    } else {
+      pendingPresetShots_ = std::move(loaded);  // se aplican al cargar la escena
+    }
+  }
+  needReset_ = true;
+  return true;
+}
+
+// Cada 5 minutos: <preset>_autosave_HH_MM.json junto al último preset manual, o en
+// %APPDATA%/mcrt/autosave/<escena>_autosave_HH_MM.json si aún no se guardó ninguno a mano
+void App::updateAutosave() {
+  if (!autosave_ || !tracer_.hasScene()) return;
+  const double now = glfwGetTime();
+  if (now - lastAutosave_ < 300.0) return;
+  lastAutosave_ = now;
+  std::time_t t = std::time(nullptr);
+  char suffix[32];
+  std::strftime(suffix, sizeof(suffix), "_autosave_%H_%M", std::localtime(&t));
+  fs::path path;
+  if (!presetPath_.empty()) {
+    path = u8path(presetPath_);
+    path.replace_filename(pathToUtf8(path.stem()) + suffix + ".json");
+  } else {
+#ifdef _WIN32
+    const char* base = std::getenv("APPDATA");
+#else
+    const char* base = std::getenv("HOME");
+#endif
+    fs::path dir = base ? u8path(base) / "mcrt" / "autosave" : fs::temp_directory_path() / "mcrt_autosave";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    path = dir / ((shotsStem_.empty() ? std::string("preset") : shotsStem_) + suffix + ".json");
+  }
+  std::string err;
+  const std::string p = pathToUtf8(path);
+  stats_.message = savePresetTo(p, err) ? "Autoguardado: " + p : "ERROR autoguardado: " + err;
+}
+
 void App::processUiRequests() {
   UiRequests r = requests_;
   requests_ = UiRequests{};
@@ -1077,12 +1153,20 @@ void App::processUiRequests() {
   if (r.savePreset) {
     std::string p = saveFileDialog(FileKind::Preset, "preset.json");
     std::string err;
-    if (!p.empty()) stats_.message = saveSettingsJson(settings_, p, err) ? "Preset guardado: " + p : "ERROR: " + err;
+    if (!p.empty()) {
+      stats_.message = savePresetTo(p, err) ? "Preset guardado (con " + std::to_string(shots_.size()) + " tomas): " + p
+                                            : "ERROR: " + err;
+      if (stats_.message.rfind("ERROR", 0) != 0) presetPath_ = p;
+    }
   }
   if (r.loadPreset) {
     std::string p = openFileDialog(FileKind::Preset);
     std::string err;
-    if (!p.empty()) stats_.message = loadSettingsJson(settings_, p, err) ? "Preset cargado: " + p : "ERROR: " + err;
+    if (!p.empty()) {
+      stats_.message = loadPresetFrom(p, err) ? "Preset cargado (con " + std::to_string(shots_.size()) + " tomas): " + p
+                                              : "ERROR: " + err;
+      if (stats_.message.rfind("ERROR", 0) != 0) presetPath_ = p;
+    }
     if (fast_.on) {  // el preset trae su calidad: el modo rápido la guarda y vuelve a aplicarse encima
       fast_.on = false;
       setFastMode(true);

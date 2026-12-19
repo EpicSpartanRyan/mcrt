@@ -26,6 +26,8 @@ struct Shot {
 std::string settingsOverrideJson(const RenderSettings& global, const RenderSettings& edited);
 std::vector<std::string> overrideKeyList(const std::string& overrideJson);
 
+std::string shotsToJsonText(const std::vector<Shot>& shots);  // array JSON (para incrustar en un preset)
+bool shotsFromJsonText(std::vector<Shot>& shots, const std::string& text, std::string& error);
 bool saveShots(const std::vector<Shot>& shots, const std::string& path, std::string& error);
 bool loadShots(std::vector<Shot>& shots, const std::string& path, std::string& error);  // sin archivo: vacío y true
 

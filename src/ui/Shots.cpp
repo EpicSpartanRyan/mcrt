@@ -46,7 +46,7 @@ std::vector<std::string> overrideKeyList(const std::string& overrideJson) {
   return keys;
 }
 
-bool saveShots(const std::vector<Shot>& shots, const std::string& path, std::string& error) {
+std::string shotsToJsonText(const std::vector<Shot>& shots) {
   json arr = json::array();
   for (const Shot& s : shots) {
     json o;
@@ -59,28 +59,16 @@ bool saveShots(const std::vector<Shot>& shots, const std::string& path, std::str
     if (o["override"].is_discarded()) o["override"] = json::object();
     arr.push_back(std::move(o));
   }
-  std::error_code ec;
-  std::filesystem::create_directories(fsPath(path).parent_path(), ec);
-  std::ofstream f(fsPath(path));
-  if (!f) {
-    error = "No se puede escribir " + path;
-    return false;
-  }
-  f << json{{"version", 1}, {"shots", arr}}.dump(2);
-  return bool(f);
+  return arr.dump();
 }
 
-bool loadShots(std::vector<Shot>& shots, const std::string& path, std::string& error) {
+bool shotsFromJsonText(std::vector<Shot>& shots, const std::string& text, std::string& error) {
+  json arr = json::parse(text, nullptr, false);
+  if (!arr.is_array()) { error = "Tomas: JSON inválido"; return false; }
   shots.clear();
-  std::ifstream f(fsPath(path));
-  if (!f) return true;  // escena sin tomas guardadas
-  json j = json::parse(f, nullptr, false);
-  if (j.is_discarded() || !j.contains("shots") || !j["shots"].is_array()) {
-    error = "Tomas: archivo inválido (" + path + ")";
-    return false;
-  }
-  for (const json& o : j["shots"]) {
+  for (const json& o : arr) {
     if (shots.size() >= kMaxShots) break;
+    if (!o.is_object()) continue;
     Shot s;
     s.name = o.value("name", std::string("Toma"));
     if (o.contains("target") && o["target"].is_array() && o["target"].size() == 3)
@@ -93,6 +81,27 @@ bool loadShots(std::vector<Shot>& shots, const std::string& path, std::string& e
     shots.push_back(std::move(s));
   }
   return true;
+}
+
+bool saveShots(const std::vector<Shot>& shots, const std::string& path, std::string& error) {
+  std::error_code ec;
+  std::filesystem::create_directories(fsPath(path).parent_path(), ec);
+  std::ofstream f(fsPath(path));
+  if (!f) { error = "No se puede escribir " + path; return false; }
+  f << json{{"version", 1}, {"shots", json::parse(shotsToJsonText(shots))}}.dump(2);
+  return bool(f);
+}
+
+bool loadShots(std::vector<Shot>& shots, const std::string& path, std::string& error) {
+  shots.clear();
+  std::ifstream f(fsPath(path));
+  if (!f) return true;  // escena sin tomas guardadas
+  json j = json::parse(f, nullptr, false);
+  if (j.is_discarded() || !j.contains("shots") || !j["shots"].is_array()) {
+    error = "Tomas: archivo inválido (" + path + ")";
+    return false;
+  }
+  return shotsFromJsonText(shots, j["shots"].dump(), error);
 }
 
 }  // namespace mcrt

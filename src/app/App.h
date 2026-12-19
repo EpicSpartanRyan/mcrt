@@ -137,6 +137,17 @@ private:
   void shotsLeaveScene();
   void shotsEnterScene(const std::string& sourcePath);
   void drawShotsPanel();
+  // Preset completo: ajustes globales + todas las tomas con sus overrides. Autoguardado cada
+  // 5 minutos (<nombre>_autosave_HH_MM.json); botón de guardado arriba a la izquierda
+  bool        autosave_ = true;
+  bool        showSavePanel_ = false;
+  double      lastAutosave_ = 0.0;
+  std::string presetPath_;            // último preset guardado/cargado a mano (base del autoguardado)
+  std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
+  bool savePresetTo(const std::string& path, std::string& error);
+  bool loadPresetFrom(const std::string& path, std::string& error);
+  void updateAutosave();
+  void drawSavePanel();
   // Exportar todas las tomas (el botón de exportar, con más de una): una tras otra, cada una con su
   // cámara y sus ajustes; al acabar vuelve la toma y la cámara de antes
   struct ShotExportBatch {

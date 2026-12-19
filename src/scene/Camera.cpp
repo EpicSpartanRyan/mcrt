@@ -41,6 +41,15 @@ void Camera::move(const glm::vec3& d) {
   target += right() * d.x + glm::vec3(0, 1, 0) * d.y + flat * d.z;
 }
 
+void Camera::frameCenter(const glm::vec3& bmin, const glm::vec3& bmax) {
+  target = (bmin + bmax) * 0.5f;
+  const float diagonal = glm::length(bmax - bmin);
+  if (pitch < 10.0f) pitch = 26.4f;  // casi horizontal no puede estar sobre el mapa mirando al centro
+  const float heightAboveTarget = (bmax.y - target.y) + diagonal / 16.0f;
+  distance = std::max(2.0f, heightAboveTarget / std::sin(glm::radians(pitch)));
+  farPlane = std::max(1000.0f, distance * 20.0f + diagonal);
+}
+
 void Camera::frame(const glm::vec3& bminIn, const glm::vec3& bmax, float floorY) {
   glm::vec3 bmin = bminIn;
   for (int pass = 0; pass < 2; ++pass) {
