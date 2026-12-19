@@ -13,6 +13,7 @@
 #include "ui/Shots.h"
 #include "ui/ZoneSelector.h"
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -147,6 +148,18 @@ private:
   std::string presetPath_;            // último preset guardado/cargado a mano (base del autoguardado)
   std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
   bool savePresetTo(const std::string& path, std::string& error, bool autosave = false);
+  // Atajos de teclado configurables (botón de control arriba a la izquierda): guardar preset,
+  // guardar toma y modo rápido. Por defecto Ctrl+S, P y F (F ya no encuadra: quedan Inicio y
+  // el . del teclado numérico, y el botón Encuadrar). Se guardan en %APPDATA%/mcrt/hotkeys.json
+  struct Hotkey { int key = 0; bool ctrl = false, shift = false, alt = false; };  // key = ImGuiKey
+  std::array<Hotkey, 3> hotkeys_{};
+  bool showHotkeys_ = false;
+  int  rebinding_ = -1;  // acción esperando tecla nueva (-1 = ninguna)
+  void loadHotkeys();
+  void saveHotkeys() const;
+  bool hotkeyPressed(int action) const;
+  std::string hotkeyText(int action) const;
+  void drawHotkeysPanel();
   std::string savedAgoText() const;  // "(auto)guardado hace n horas y m minutos" para el título
   bool loadPresetFrom(const std::string& path, std::string& error);
   void updateAutosave();

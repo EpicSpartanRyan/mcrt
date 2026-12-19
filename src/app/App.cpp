@@ -75,6 +75,7 @@ int App::run(const AppOptions& opts) {
     return 1;
   }
   initImGui();
+  loadHotkeys();
   settings_.texturePack = savedPack_ = loadLastTexturePack();  // el último elegido (un preset puede traer otro)
   if (!opts.presetFile.empty()) {
     if (!loadPresetFrom(opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
@@ -1028,10 +1029,10 @@ void App::handleInput(float dt) {
     float speed = settings_.moveSpeed * std::max(2.0f, radius * 0.6f) * dt;
     if (shift) speed *= 4.0f;
     glm::vec3 m(0.0f);
-    if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
-    if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
-    if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
-    if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
+    if (!ctrl && glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
+    if (!ctrl && glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
+    if (!ctrl && glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
+    if (!ctrl && glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
     if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
     if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
     if (m != glm::vec3(0.0f)) {
@@ -1052,10 +1053,13 @@ void App::handleInput(float dt) {
     if (ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) { to.zoom(1.0f); view = true; }
     if (ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) { to.zoom(-1.0f); view = true; }
     if (view) startCameraAnim(to);
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false) || ImGui::IsKeyPressed(ImGuiKey_Home, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_KeypadDecimal, false))
+    if (ImGui::IsKeyPressed(ImGuiKey_Home, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadDecimal, false))
       requests_.frameScene = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_P, false)) requests_.quickScreenshot = true;
+    if (rebinding_ < 0) {  // atajos configurables (botón de control)
+      if (hotkeyPressed(0)) requests_.savePreset = true;
+      if (hotkeyPressed(1) && tracer_.hasScene()) addShot();
+      if (hotkeyPressed(2)) setFastMode(!fast_.on);
+    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) requests_.openFile = true;
   }
 }
@@ -1111,6 +1115,57 @@ bool App::loadPresetFrom(const std::string& path, std::string& error) {
   }
   needReset_ = true;
   return true;
+}
+
+// Atajos: %APPDATA%/mcrt/hotkeys.json (como el último texture pack). Sin archivo, los de fábrica.
+static std::string hotkeysFile() {
+  const char* base = std::getenv("APPDATA");
+  return base ? pathToUtf8(u8path(base) / "mcrt" / "hotkeys.json") : std::string();
+}
+void App::loadHotkeys() {
+  hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_P}, Hotkey{ImGuiKey_F}};
+  const std::string f = hotkeysFile();
+  std::ifstream in(u8path(f));
+  if (!in) return;
+  nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+  if (j.is_discarded()) return;
+  const char* names[3] = {"save", "shot", "fast"};
+  for (int i = 0; i < 3; ++i) {
+    if (!j.contains(names[i])) continue;
+    const auto& h = j[names[i]];
+    const int key = h.value("key", 0);
+    if (key < ImGuiKey_NamedKey_BEGIN || key >= ImGuiKey_NamedKey_END) continue;
+    hotkeys_[size_t(i)] = {key, h.value("ctrl", false), h.value("shift", false), h.value("alt", false)};
+  }
+}
+void App::saveHotkeys() const {
+  const std::string f = hotkeysFile();
+  if (f.empty()) return;
+  const char* names[3] = {"save", "shot", "fast"};
+  nlohmann::json j;
+  for (int i = 0; i < 3; ++i) {
+    const Hotkey& h = hotkeys_[size_t(i)];
+    j[names[i]] = {{"key", h.key}, {"ctrl", h.ctrl}, {"shift", h.shift}, {"alt", h.alt}};
+  }
+  std::error_code ec;
+  fs::create_directories(u8path(f).parent_path(), ec);
+  std::ofstream(u8path(f)) << j.dump(2);
+}
+bool App::hotkeyPressed(int action) const {
+  const Hotkey& h = hotkeys_[size_t(action)];
+  if (h.key == 0) return false;
+  const ImGuiIO& io = ImGui::GetIO();
+  return io.KeyCtrl == h.ctrl && io.KeyShift == h.shift && io.KeyAlt == h.alt &&
+         ImGui::IsKeyPressed(ImGuiKey(h.key), false);
+}
+std::string App::hotkeyText(int action) const {
+  const Hotkey& h = hotkeys_[size_t(action)];
+  if (h.key == 0) return "sin asignar";
+  std::string s;
+  if (h.ctrl) s += "Ctrl+";
+  if (h.alt) s += "Alt+";
+  if (h.shift) s += "Shift+";
+  return s + ImGui::GetKeyName(ImGuiKey(h.key));
 }
 
 // Cada 5 minutos: <preset>_autosave_HH_MM.json junto al último preset manual, o en

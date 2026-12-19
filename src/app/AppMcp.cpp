@@ -1025,6 +1025,15 @@ void drawPhiGrid(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // marco con 
     dl->AddLine(P(0.14f, y), P(0.86f, y), col, t);
   }
 }
+void drawGamepad(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // mando de control
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  dl->AddRectFilled(P(0.04f, 0.28f), P(0.96f, 0.78f), col, sz * 0.24f);  // cuerpo
+  const ImU32 dark = IM_COL32(40, 40, 48, 255);
+  dl->AddRectFilled(P(0.24f, 0.40f), P(0.36f, 0.66f), dark);  // cruceta vertical
+  dl->AddRectFilled(P(0.17f, 0.47f), P(0.43f, 0.59f), dark);  // cruceta horizontal
+  dl->AddCircleFilled(P(0.68f, 0.44f), sz * 0.07f, dark, 16);  // botones
+  dl->AddCircleFilled(P(0.82f, 0.58f), sz * 0.07f, dark, 16);
+}
 // Botón cuadrado con un icono; devuelve si se pulsó
 bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
   const float s = ImGui::GetFrameHeight() + 6.0f;
@@ -1085,6 +1094,56 @@ void App::drawSavePanel() {
     ImGui::SetTooltip("Escribe <nombre>_autosave_HH_MM.json junto al último preset manual\n"
                       "(o en %%APPDATA%%/mcrt/autosave/ si aún no guardaste ninguno).");
   if (!presetPath_.empty()) ImGui::TextDisabled("Último preset: %s", presetPath_.c_str());
+  ImGui::End();
+}
+
+void App::drawHotkeysPanel() {
+  if (!showHotkeys_) { rebinding_ = -1; return; }
+  ImGui::SetNextWindowPos(ImVec2(8, 44), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_FirstUseEver);
+  if (!ImGui::Begin("Atajos de teclado", &showHotkeys_,
+                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::End();
+    return;
+  }
+  ImGui::TextWrapped("Pulsa una acción y luego la tecla o combinación nueva (Esc cancela). "
+                     "Se guardan en %%APPDATA%%/mcrt/hotkeys.json.");
+  const char* labels[3] = {"Guardar preset", "Guardar toma", "Modo rápido (on/off)"};
+  for (int i = 0; i < 3; ++i) {
+    ImGui::Text("%s", labels[i]);
+    ImGui::SameLine(190);
+    const std::string text = rebinding_ == i ? "pulsa una tecla..." : hotkeyText(i);
+    if (ImGui::Button((text + "##hotkey" + std::to_string(i)).c_str(), ImVec2(150, 0)))
+      rebinding_ = rebinding_ == i ? -1 : i;
+  }
+  if (ImGui::Button("Restablecer (Ctrl+S / P / F)")) {
+    hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_P}, Hotkey{ImGuiKey_F}};
+    rebinding_ = -1;
+    saveHotkeys();
+  }
+  ImGui::TextDisabled("Encuadrar sigue en Inicio, el . del teclado numérico y su botón.");
+  // Captura de la tecla nueva: cualquier tecla nombrada que no sea un modificador
+  if (rebinding_ >= 0) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+      rebinding_ = -1;
+    } else {
+      for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
+        const ImGuiKey key = ImGuiKey(k);
+        if (key >= ImGuiKey_LeftCtrl && key <= ImGuiKey_RightSuper) continue;  // modificadores
+        if (!ImGui::IsKeyPressed(key, false)) continue;
+        const ImGuiIO& io = ImGui::GetIO();
+        Hotkey h{k, io.KeyCtrl, io.KeyShift, io.KeyAlt};
+        for (int i = 0; i < 3; ++i)  // si otra acción tenía esa combinación, queda sin asignar
+          if (i != rebinding_ && hotkeys_[size_t(i)].key == h.key && hotkeys_[size_t(i)].ctrl == h.ctrl &&
+              hotkeys_[size_t(i)].shift == h.shift && hotkeys_[size_t(i)].alt == h.alt)
+            hotkeys_[size_t(i)] = Hotkey{};
+        hotkeys_[size_t(rebinding_)] = h;
+        rebinding_ = -1;
+        saveHotkeys();
+        break;
+      }
+    }
+  }
   ImGui::End();
 }
 
@@ -1150,10 +1209,19 @@ void App::drawAiButtonAndPanel() {
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Guardar preset (ajustes + tomas con sus overrides).\nAutoguardado cada 5 minutos: %s",
                         autosave_ ? "activo" : "desactivado");
+    ImGui::SameLine();
+    if (iconButton("##hotkeysBtn", showHotkeys_, ImVec4(0.35f, 0.45f, 0.75f, 1.0f), [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
+          drawGamepad(dl, ImVec2(a.x + s * 0.12f, a.y + s * 0.18f), s * 0.76f, col);
+        }))
+      showHotkeys_ = !showHotkeys_;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Atajos de teclado: guardar preset (%s), guardar toma (%s),\nmodo rápido (%s). Pulsa para cambiarlos.",
+                        hotkeyText(0).c_str(), hotkeyText(1).c_str(), hotkeyText(2).c_str());
   }
   ImGui::End();
   if (showComposition_) drawCompositionOverlay();
   drawSavePanel();
+  drawHotkeysPanel();
   if (!showAiPanel_) return;
 
   ImGui::SetNextWindowPos(ImVec2(8, 44), ImGuiCond_FirstUseEver);
