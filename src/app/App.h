@@ -203,7 +203,8 @@ private:
   PlayerState   player_;
   bool          spaceDown_ = false;
   double        lastSpacePress_ = -1.0;  // doble Espacio: volar <-> caminar
-  float         curveDropAt(const glm::vec3& p) const;  // bajada del mundo esférico en ese punto (0 si plano)
+  // Bajada del mundo esférico en p con el centro en 'center' (0 si plano)
+  float         curveDropAt(const glm::vec3& p, const glm::vec3& center) const;
   void startCameraAnim(const Camera& to);
   void updateCameraAnim();
   glm::vec3 cursorOnPivotPlane(double x, double y, int ww, int wh) const;

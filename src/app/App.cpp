@@ -692,11 +692,9 @@ float lerpAngle(float a, float b, float t) {
 }
 }  // namespace
 
-float App::curveDropAt(const glm::vec3& p) const {
+float App::curveDropAt(const glm::vec3& p, const glm::vec3& center) const {
   if (!settings_.curvedWorld || !tracer_.curvePipelinesReady() || !tracer_.hasScene()) return 0.0f;
-  const SceneData& si = tracer_.sceneInfo();
-  const glm::vec2 c = 0.5f * (glm::vec2(si.boundsMin.x, si.boundsMin.z) + glm::vec2(si.boundsMax.x, si.boundsMax.z));
-  const glm::vec2 q = glm::vec2(p.x, p.z) - c;
+  const glm::vec2 q = glm::vec2(p.x, p.z) - glm::vec2(center.x, center.z);
   return glm::dot(q, q) * 0.5f / std::max(settings_.planetRadius, 1.0f);  // como curveDrop (pathtrace.glsl)
 }
 
@@ -747,7 +745,8 @@ void App::setWalk(bool on, bool cancel, bool minecraft) {
   if (on) walk_.minecraft = minecraft;
   if (on && minecraft) {  // el jugador empieza volando (sin colisiones) donde está la cámara
     player_ = PlayerState{};
-    player_.feet = camera_.position() + glm::vec3(0.0f, curveDropAt(camera_.position()) - kPlayerEye, 0.0f);
+    // Lo que se veía bajo la cámara con el mundo curvado alrededor del pivote, en coordenadas planas
+    player_.feet = camera_.position() + glm::vec3(0.0f, curveDropAt(camera_.position(), camera_.target) - kPlayerEye, 0.0f);
     lastSpacePress_ = -1.0;
     spaceDown_ = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
   }
@@ -845,9 +844,8 @@ void App::handleInput(float dt) {
     const SceneData& si = tracer_.sceneInfo();
     env.voidY = std::min(si.boundsMin.y, settings_.ocean ? settings_.oceanY : si.boundsMin.y) - 64.0f;
     stepPlayer(player_, in, glm::radians(camera_.yaw), collider_, env, dt);
-    // La cámara en los ojos; con el mundo esférico, bajada como la de lo que se ve
-    glm::vec3 eye = player_.feet + glm::vec3(0.0f, !player_.flying && shift ? kPlayerEyeSneak : kPlayerEye, 0.0f);
-    eye.y -= curveDropAt(eye);
+    // La cámara en los ojos (el mundo esférico se centra bajo ellos: ahí no baja nada)
+    const glm::vec3 eye = player_.feet + glm::vec3(0.0f, !player_.flying && shift ? kPlayerEyeSneak : kPlayerEye, 0.0f);
     camera_.target = eye + camera_.forward() * camera_.distance;
     return;
   }
@@ -1376,6 +1374,7 @@ void App::renderFrame() {
   fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
   fi.samplesPerFrame = settings_.samplesPerFrame;
   fi.prevViewProj = prevViewProj_;
+  fi.curveAtEye = walk_.active;
   fi.envLoaded = tracer_.hasEnvironment();
   fi.envDist = tracer_.environmentDistSize();
   if (tracer_.hasScene()) { fi.sceneMin = tracer_.sceneInfo().boundsMin; fi.sceneMax = tracer_.sceneInfo().boundsMax; }

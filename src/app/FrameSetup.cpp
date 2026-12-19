@@ -85,10 +85,10 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   fu.fogParams2 = glm::vec4(s.fogHaze, s.fogPatchiness, 0.0f, 0.0f);
   fu.cloudParams = glm::vec4(s.cloudHeight, s.cloudThickness, s.cloudCellSize, s.cloudCoverage);
   fu.cloudParams2 = glm::vec4(s.cloudRoundness, s.cloudShadows, 0.0f, 0.0f);
-  // Mundo esférico: centro (xz) de la escena, 1/(2R) y la Y por encima de la que ya no hay nada que
-  // ver (escena, océano y nubes): un rayo curvado que la supera subiendo ya es cielo
+  // Mundo esférico: centro (xz) bajo la cámara o el pivote, 1/(2R) y la Y por encima de la que ya no
+  // hay nada que ver (escena, océano y nubes): un rayo curvado que la supera subiendo ya es cielo
   {
-    glm::vec3 c = 0.5f * (in.sceneMin + in.sceneMax);
+    const glm::vec3 c = in.curveAtEye ? in.camera.position() : in.camera.target;
     float ceilY = std::max(in.sceneMax.y, s.oceanY + 2.0f);
     if (s.clouds) ceilY = std::max(ceilY, s.cloudHeight + s.cloudThickness * 2.5f);
     fu.curveParams = glm::vec4(c.x, c.z, 0.5f / std::max(s.planetRadius, 1.0f), ceilY + 1.0f);

@@ -20,7 +20,10 @@ struct FrameInputs {
   int                   samplesPerFrame = 1;
   bool                  envLoaded = false;      // hay un HDRI cargado en el path tracer
   glm::vec2             envDist{1.0f, 1.0f};    // tamaño de su distribución de muestreo
-  glm::vec3             sceneMin{0.0f}, sceneMax{0.0f};  // límites de la escena (centro del mundo esférico)
+  glm::vec3             sceneMin{0.0f}, sceneMax{0.0f};  // límites de la escena
+  // Mundo esférico: centro bajo la cámara (modos de paseo: el suelo que pisas queda siempre arriba)
+  // o, si no, bajo el pivote de la vista orbital (lo que se mira queda encima del planeta)
+  bool                  curveAtEye = false;
 };
 
 // Memoria de una exportación PNG, decidida antes de reservar nada. Bytes de VRAM.
