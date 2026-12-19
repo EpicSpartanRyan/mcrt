@@ -370,6 +370,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
                         "Rueda: zoom al cursor  Izq: orbitar / clic enfocar  Der: desplazar\n"
                         "Teclado num.: 1/3/7 vistas (Ctrl opuesta), 4/6/8/2 girar 15°, +/- zoom\n"
                         "Shift+º (`): Walk  WASD/QE: mover  Shift: rápido\n"
+                        "Muñeco (arriba izq.): como Minecraft, doble Espacio volar/caminar, Esc o Win sale\n"
                         "Tab: ocultar panel  P: captura  F/Inicio: encuadrar");
   }
 

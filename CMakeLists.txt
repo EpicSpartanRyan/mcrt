@@ -80,6 +80,7 @@ set(MCRT_SOURCES
   src/scene/GltfLoader.cpp
   src/scene/Environment.cpp
   src/scene/GreedyMesh.cpp
+  src/scene/Collision.cpp
   src/mcp/McpServer.cpp
   src/app/AppMcp.cpp
   src/scene/BlockMaterials.cpp

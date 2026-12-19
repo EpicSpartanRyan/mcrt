@@ -6,6 +6,7 @@
 #include "renderer/OptixDenoiser.h"
 #include "renderer/PathTracer.h"
 #include "scene/Camera.h"
+#include "scene/Collision.h"
 #include "ui/Settings.h"
 #include "ui/SettingsPanel.h"
 #include "ui/ZoneSelector.h"
@@ -24,7 +25,7 @@ struct AppOptions {
   std::string presetFile;
   bool        validation = false;
   bool        vsync = true;
-  bool        fastMode = false;  // arrancar con el modo rápido (botón del rayo)
+  bool        fastMode = true;   // arrancar con el modo rápido (botón del rayo); --no-fast lo apaga
   int         width = 1600, height = 900;
   // Automatización (pruebas): capturar la ventana tras N frames y salir
   std::string autoScreenshot;
@@ -159,12 +160,18 @@ private:
     bool   active = false;
     Camera saved;                    // para cancelar
     float  speed = 1.0f;             // multiplicador (rueda)
+    bool   minecraft = false;        // modo Minecraft (botón del muñeco): sale con Esc/Win
   } walk_;
+  VoxelCollider collider_;           // colisiones del modo Minecraft (se construye al cargar la escena)
+  PlayerState   player_;
+  bool          spaceDown_ = false;
+  double        lastSpacePress_ = -1.0;  // doble Espacio: volar <-> caminar
+  float         curveDropAt(const glm::vec3& p) const;  // bajada del mundo esférico en ese punto (0 si plano)
   void startCameraAnim(const Camera& to);
   void updateCameraAnim();
   glm::vec3 cursorOnPivotPlane(double x, double y, int ww, int wh) const;
   void zoomAt(float steps, const glm::vec3& p);
-  void setWalk(bool on, bool cancel);
+  void setWalk(bool on, bool cancel, bool minecraft = false);
 
   // Exportación PNG progresiva
   struct ExportJob {

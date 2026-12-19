@@ -458,6 +458,13 @@ bool App::uploadScene(const SceneData& scene, std::string& error) {
   const uint64_t reserve = PathTracer::estimateTargetBytes(rsMin, os, smallest.restir) +
                            denoiserBytes(settings_.dlssRR && dlss_.available(), settings_.optixDenoiser && optix_.available(), rsMin, os);
   const bool ok = tracer_.setScene(scene, error, reserve);
+  if (ok) {
+    const double t0 = glfwGetTime();
+    collider_.build(scene);
+    std::printf("[colisión] %zu celdas de medio bloque en %.0f ms\n", collider_.cellCount(), (glfwGetTime() - t0) * 1000.0);
+  } else {
+    collider_.clear();
+  }
   planViewBudget();
   return ok;
 }
@@ -661,11 +668,20 @@ constexpr float  kRotateStepDeg = 15.0f;  // Rotation Angle (teclado numérico 4
 constexpr double kSmoothViewS = 0.2;      // Smooth View (200 ms)
 constexpr float  kWalkDegPerPx = 0.15f;   // mirar en Walk
 constexpr float  kDollyPxPerStep = 25.0f; // Ctrl+central: píxeles de arrastre por paso de zoom
+constexpr double kDoubleTapS = 0.3;       // modo Minecraft: doble Espacio
 float lerpAngle(float a, float b, float t) {
   const float d = std::fmod(b - a + 540.0f, 360.0f) - 180.0f;  // por el camino corto
   return std::fmod(a + d * t + 360.0f, 360.0f);
 }
 }  // namespace
+
+float App::curveDropAt(const glm::vec3& p) const {
+  if (!settings_.curvedWorld || !tracer_.curvePipelinesReady() || !tracer_.hasScene()) return 0.0f;
+  const SceneData& si = tracer_.sceneInfo();
+  const glm::vec2 c = 0.5f * (glm::vec2(si.boundsMin.x, si.boundsMin.z) + glm::vec2(si.boundsMax.x, si.boundsMax.z));
+  const glm::vec2 q = glm::vec2(p.x, p.z) - c;
+  return glm::dot(q, q) * 0.5f / std::max(settings_.planetRadius, 1.0f);  // como curveDrop (pathtrace.glsl)
+}
 
 void App::startCameraAnim(const Camera& to) {
   camAnim_.from = camera_;
@@ -708,9 +724,16 @@ void App::zoomAt(float steps, const glm::vec3& p) {
   camera_.target += (p - camera_.target) * (1.0f - camera_.distance / d0);
 }
 
-void App::setWalk(bool on, bool cancel) {
+void App::setWalk(bool on, bool cancel, bool minecraft) {
   if (on == walk_.active) return;
   walk_.active = on;
+  if (on) walk_.minecraft = minecraft;
+  if (on && minecraft) {  // el jugador empieza volando (sin colisiones) donde está la cámara
+    player_ = PlayerState{};
+    player_.feet = camera_.position() + glm::vec3(0.0f, curveDropAt(camera_.position()) - kPlayerEye, 0.0f);
+    lastSpacePress_ = -1.0;
+    spaceDown_ = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
+  }
   ImGuiIO& io = ImGui::GetIO();
   if (on) {
     camAnim_.active = false;
@@ -718,13 +741,16 @@ void App::setWalk(bool on, bool cancel) {
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     if (glfwRawMouseMotionSupported()) glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     io.ConfigFlags |= ImGuiConfigFlags_NoMouse;  // el panel no reacciona mientras se mira con el ratón
-    stats_.message = "Walk: ratón para mirar, WASD/QE para moverse (Shift rápido, Alt lento), rueda = velocidad. "
-                     "Clic izquierdo/Enter confirma, clic derecho/Esc cancela.";
+    stats_.message = minecraft ? "Modo Minecraft (volando, sin colisiones): ratón para mirar, WASD para moverse, Espacio "
+                                 "sube, Shift baja, Ctrl esprinta, rueda = velocidad. Doble Espacio: caminar con gravedad. "
+                                 "Esc o Win para salir."
+                               : "Walk: ratón para mirar, WASD/QE para moverse (Shift rápido, Alt lento), rueda = velocidad. "
+                                 "Clic izquierdo/Enter confirma, clic derecho/Esc cancela.";
   } else {
     if (cancel) camera_ = walk_.saved;
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
-    stats_.message = cancel ? "Walk cancelado" : "Walk: vista confirmada";
+    stats_.message = walk_.minecraft ? "Modo Minecraft: fuera" : cancel ? "Walk cancelado" : "Walk: vista confirmada";
   }
   glfwGetCursorPos(window_, &lastX_, &lastY_);  // sin salto del cursor al cambiar de modo
 }
@@ -758,6 +784,56 @@ void App::handleInput(float dt) {
   const bool grave = glfwGetKey(window_, GLFW_KEY_GRAVE_ACCENT) == GLFW_PRESS;
   if (grave && !graveDown_ && shift && !io.WantCaptureKeyboard && tracer_.hasScene()) setWalk(!walk_.active, false);
   graveDown_ = grave;
+  if (walk_.active && walk_.minecraft) {
+    // Como el vuelo del modo creativo: sin colisiones; sale con Esc, Win o al perder el foco
+    const bool unfocused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == 0;
+    if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_LEFT_SUPER) == GLFW_PRESS ||
+        glfwGetKey(window_, GLFW_KEY_RIGHT_SUPER) == GLFW_PRESS || unfocused) {
+      setWalk(false, false);
+      leftDown_ = left;
+      dragging_ = true;
+      return;
+    }
+    camera_.yaw = std::fmod(camera_.yaw - float(dx) * kWalkDegPerPx + 360.0f, 360.0f);
+    camera_.pitch = std::clamp(camera_.pitch + float(dy) * kWalkDegPerPx, -89.0f, 89.0f);
+    if (scrollAccum_ != 0.0f) walk_.speed = std::clamp(walk_.speed * std::pow(1.2f, scrollAccum_), 0.05f, 20.0f);
+    scrollAccum_ = 0.0f;
+    // Doble Espacio (como en creativo): volar sin colisiones <-> caminar con gravedad
+    const bool space = glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS;
+    if (space && !spaceDown_) {
+      const double now = glfwGetTime();
+      if (lastSpacePress_ > 0.0 && now - lastSpacePress_ < kDoubleTapS) {
+        player_.flying = !player_.flying;
+        player_.vel = glm::vec3(0.0f);
+        if (!player_.flying) unstuckPlayer(player_, collider_);
+        stats_.message = player_.flying ? "Modo Minecraft: volando (sin colisiones)" : "Modo Minecraft: caminando (gravedad y colisiones)";
+        lastSpacePress_ = -1.0;
+      } else {
+        lastSpacePress_ = now;
+      }
+    }
+    spaceDown_ = space;
+    PlayerInput in;
+    if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) in.move.y += 1;
+    if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) in.move.y -= 1;
+    if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) in.move.x += 1;
+    if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) in.move.x -= 1;
+    if (glm::length(in.move) > 0.0f) in.move = glm::normalize(in.move);  // en diagonal no va más rápido
+    in.jump = space;
+    in.sneak = shift;
+    in.sprint = ctrl;
+    in.speedScale = settings_.moveSpeed * walk_.speed;
+    PlayerEnv env;
+    if (settings_.ocean) env.oceanY = settings_.oceanY;
+    const SceneData& si = tracer_.sceneInfo();
+    env.voidY = std::min(si.boundsMin.y, settings_.ocean ? settings_.oceanY : si.boundsMin.y) - 64.0f;
+    stepPlayer(player_, in, glm::radians(camera_.yaw), collider_, env, dt);
+    // La cámara en los ojos; con el mundo esférico, bajada como la de lo que se ve
+    glm::vec3 eye = player_.feet + glm::vec3(0.0f, !player_.flying && shift ? kPlayerEyeSneak : kPlayerEye, 0.0f);
+    eye.y -= curveDropAt(eye);
+    camera_.target = eye + camera_.forward() * camera_.distance;
+    return;
+  }
   if (walk_.active) {
     if (left || glfwGetKey(window_, GLFW_KEY_ENTER) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS) {
       setWalk(false, false);
@@ -895,6 +971,10 @@ void App::processUiRequests() {
     std::string p = openFileDialog(FileKind::Preset);
     std::string err;
     if (!p.empty()) stats_.message = loadSettingsJson(settings_, p, err) ? "Preset cargado: " + p : "ERROR: " + err;
+    if (fast_.on) {  // el preset trae su calidad: el modo rápido la guarda y vuelve a aplicarse encima
+      fast_.on = false;
+      setFastMode(true);
+    }
   }
   if (r.quickScreenshot && tracer_.hasScene()) pendingQuickShot_ = pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_captura_"));
   if (r.exportPng && tracer_.hasScene() && !export_.active) {

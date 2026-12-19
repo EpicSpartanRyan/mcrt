@@ -85,6 +85,7 @@ public:
   bool        pollCurvePipelines(bool wanted);
   void        waitCurvePipelines();   // headless: compila (si hace falta) y espera
   std::string curveStatus() const;
+  bool        curvePipelinesReady() const { return curveUsable_; }  // la vista ya sale curvada (si se pide)
   void resetSharc() { sharcNeedsClear_ = true; }
   const SceneData& sceneInfo() const { return sceneCopyLite_; }
 

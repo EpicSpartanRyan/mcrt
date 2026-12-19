@@ -647,6 +647,19 @@ void drawBolt(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // o = esquina s
   dl->AddQuadFilled(P(0.48f, 0.00f), P(0.84f, 0.00f), P(0.60f, 0.60f), P(0.14f, 0.60f), col);
   dl->AddTriangleFilled(P(0.40f, 0.40f), P(0.88f, 0.40f), P(0.26f, 1.00f), col);
 }
+void drawBlockFigure(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // muñeco de bloques genérico
+  auto R = [&](float x0, float y0, float x1, float y1, ImU32 c) {
+    dl->AddRectFilled(ImVec2(o.x + x0 * sz, o.y + y0 * sz), ImVec2(o.x + x1 * sz, o.y + y1 * sz), c);
+  };
+  R(0.34f, 0.04f, 0.66f, 0.36f, col);  // cabeza
+  R(0.40f, 0.18f, 0.47f, 0.25f, IM_COL32(40, 40, 48, 255));  // ojos
+  R(0.53f, 0.18f, 0.60f, 0.25f, IM_COL32(40, 40, 48, 255));
+  R(0.34f, 0.39f, 0.66f, 0.70f, col);  // cuerpo
+  R(0.19f, 0.39f, 0.31f, 0.68f, col);  // brazos
+  R(0.69f, 0.39f, 0.81f, 0.68f, col);
+  R(0.34f, 0.72f, 0.48f, 0.98f, col);  // piernas
+  R(0.52f, 0.72f, 0.66f, 0.98f, col);
+}
 // Botón cuadrado con un icono; devuelve si se pulsó
 bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
   const float s = ImGui::GetFrameHeight() + 6.0f;
@@ -711,6 +724,18 @@ void App::drawAiButtonAndPanel() {
           drawBolt(dl, ImVec2(a.x + s * 0.18f, a.y + s * 0.16f), s * 0.68f, col);
         }))
       setFastMode(!fast_.on);
+    ImGui::SameLine();
+    if (iconButton("##mcBtn", walk_.active && walk_.minecraft, ImVec4(0.25f, 0.60f, 0.25f, 1.0f),
+                   [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
+                     drawBlockFigure(dl, ImVec2(a.x + s * 0.18f, a.y + s * 0.14f), s * 0.64f, col);
+                   }) &&
+        tracer_.hasScene())
+      setWalk(true, false, true);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Navegar como en Minecraft: captura el ratón. Empieza volando sin colisiones\n"
+                        "(Espacio sube, Shift baja); doble Espacio para caminar con gravedad y colisiones\n"
+                        "(Espacio salta, Shift se agacha, en el océano se nada). WASD moverse, Ctrl esprintar,\n"
+                        "rueda velocidad. Esc o Win para salir.");
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Modo rápido %s: vista previa fluida para buscar encuadres.\n"
                         "Resolución interna 0.5x (DLSS-RR en rendimiento), 1 muestra por frame, 2 rebotes\n"
