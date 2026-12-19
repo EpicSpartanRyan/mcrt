@@ -245,10 +245,10 @@ int App::run(const AppOptions& opts) {
     updateEnvironment();
     renderFrame();
 
-    char title[256];
-    std::snprintf(title, sizeof(title), "mcrt - %s - %u muestras - %.1f ms",
+    char title[320];
+    std::snprintf(title, sizeof(title), "mcrt - %s - %u muestras - %.1f ms - %s",
                   stats_.hasScene ? pathToUtf8(u8path(stats_.scenePath).filename()).c_str() : "sin escena",
-                  view_.accumulated, renderMs_ > 0.0f ? renderMs_ : frameMs_);
+                  view_.accumulated, renderMs_ > 0.0f ? renderMs_ : frameMs_, savedAgoText().c_str());
     glfwSetWindowTitle(window_, title);
     if (!opts_.autoExport.empty() && !autoExportStarted_ && tracer_.hasScene()) {
       startExport(opts_.autoExport, uint32_t(std::max(16, settings_.exportWidth)),
@@ -1062,7 +1062,7 @@ void App::handleInput(float dt) {
 
 // Preset completo: la configuración global (sin el override de la toma activa) y todas las tomas
 // con sus overrides, en el mismo JSON. Los presets viejos sin "shots" cargan igual que antes.
-bool App::savePresetTo(const std::string& path, std::string& error) {
+bool App::savePresetTo(const std::string& path, std::string& error, bool autosave) {
   const RenderSettings global = activeShot_ >= 0 ? globalSettings_ : userSettings();
   nlohmann::json j = nlohmann::json::parse(settingsToJsonText(global), nullptr, false);
   if (j.is_discarded()) { error = "No se pudo serializar el preset"; return false; }
@@ -1071,7 +1071,22 @@ bool App::savePresetTo(const std::string& path, std::string& error) {
   std::ofstream f(u8path(path));
   if (!f) { error = "No se puede escribir " + path; return false; }
   f << j.dump(2);
-  return bool(f);
+  if (!f) return false;
+  lastSaveAt_ = glfwGetTime();
+  lastSaveAuto_ = autosave;
+  return true;
+}
+
+// Para la barra de título: cuánto hace del último guardado, manual o autoguardado
+std::string App::savedAgoText() const {
+  if (lastSaveAt_ < 0.0) return "sin guardar";
+  const long long mins = static_cast<long long>((glfwGetTime() - lastSaveAt_) / 60.0);
+  const char* what = lastSaveAuto_ ? "autoguardado" : "guardado";
+  if (mins < 1) return std::string(what) + " ahora mismo";
+  if (mins < 60) return std::string(what) + " hace " + std::to_string(mins) + (mins == 1 ? " minuto" : " minutos");
+  const long long hours = mins / 60, rest = mins % 60;
+  return std::string(what) + " hace " + std::to_string(hours) + (hours == 1 ? " hora y " : " horas y ") +
+         std::to_string(rest) + (rest == 1 ? " minuto" : " minutos");
 }
 
 bool App::loadPresetFrom(const std::string& path, std::string& error) {
@@ -1125,7 +1140,7 @@ void App::updateAutosave() {
   }
   std::string err;
   const std::string p = pathToUtf8(path);
-  stats_.message = savePresetTo(p, err) ? "Autoguardado: " + p : "ERROR autoguardado: " + err;
+  stats_.message = savePresetTo(p, err, true) ? "Autoguardado: " + p : "ERROR autoguardado: " + err;
 }
 
 void App::processUiRequests() {

@@ -905,6 +905,8 @@ void App::registerMcpTools() {
                  return onMain([this, path]() -> json {
                    std::string err;
                    if (!saveSettingsJson(settings_, path, err)) return mcpError(err);
+                   lastSaveAt_ = glfwGetTime();
+                   lastSaveAuto_ = false;
                    stats_.message = "Preset guardado: " + path;
                    return mcpJson({{"path", path}});
                  });

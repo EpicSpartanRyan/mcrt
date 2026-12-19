@@ -142,9 +142,12 @@ private:
   bool        autosave_ = true;
   bool        showSavePanel_ = false;
   double      lastAutosave_ = 0.0;
+  double      lastSaveAt_ = -1.0;     // glfwGetTime() del último guardado (manual o autoguardado); -1 = nunca
+  bool        lastSaveAuto_ = false;  // el último guardado fue el autoguardado
   std::string presetPath_;            // último preset guardado/cargado a mano (base del autoguardado)
   std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
-  bool savePresetTo(const std::string& path, std::string& error);
+  bool savePresetTo(const std::string& path, std::string& error, bool autosave = false);
+  std::string savedAgoText() const;  // "(auto)guardado hace n horas y m minutos" para el título
   bool loadPresetFrom(const std::string& path, std::string& error);
   void updateAutosave();
   void drawSavePanel();
