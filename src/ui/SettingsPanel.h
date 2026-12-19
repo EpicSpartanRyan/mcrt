@@ -48,6 +48,7 @@ struct UiRequests {
   bool openFile = false;
   bool exportPng = false;
   bool savePreset = false;
+  bool savePresetAs = false;  // siempre con diálogo (elegir ruta nueva)
   bool loadPreset = false;
   bool frameScene = false;
   bool resetAccumulation = false;

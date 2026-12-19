@@ -1088,7 +1088,14 @@ void App::drawSavePanel() {
     return;
   }
   ImGui::TextWrapped("El preset guarda la configuración global y las %zu tomas con sus overrides.", shots_.size());
-  if (ImGui::Button("Guardar preset ahora...")) requests_.savePreset = true;
+  if (ImGui::Button("Guardar preset ahora")) requests_.savePreset = true;
+  ImGui::SameLine();
+  if (ImGui::Button("Guardar como...")) requests_.savePresetAs = true;
+  ImGui::Checkbox("Guardado incremental", &incrementalSave_);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("Al guardar sobre un preset ya guardado (Ctrl+S), escribe <nombre>_1.json,\n"
+                      "<nombre>_2.json, ... en la misma carpeta, sin sobrescribir.\n"
+                      "Desactivado: sobrescribe el mismo archivo.");
   ImGui::Checkbox("Autoguardado cada 5 minutos", &autosave_);
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Escribe <nombre>_autosave_HH_MM.json junto al último preset manual\n"
@@ -1108,16 +1115,17 @@ void App::drawHotkeysPanel() {
   }
   ImGui::TextWrapped("Pulsa una acción y luego la tecla o combinación nueva (Esc cancela). "
                      "Se guardan en %%APPDATA%%/mcrt/hotkeys.json.");
-  const char* labels[3] = {"Guardar preset", "Guardar toma", "Modo rápido (on/off)"};
-  for (int i = 0; i < 3; ++i) {
+  const char* labels[4] = {"Guardar preset", "Guardar toma", "Modo rápido (on/off)",
+                           "Modo navegación Minecraft (on/off)"};
+  for (int i = 0; i < 4; ++i) {
     ImGui::Text("%s", labels[i]);
     ImGui::SameLine(190);
     const std::string text = rebinding_ == i ? "pulsa una tecla..." : hotkeyText(i);
     if (ImGui::Button((text + "##hotkey" + std::to_string(i)).c_str(), ImVec2(150, 0)))
       rebinding_ = rebinding_ == i ? -1 : i;
   }
-  if (ImGui::Button("Restablecer (Ctrl+S / P / F)")) {
-    hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_P}, Hotkey{ImGuiKey_F}};
+  if (ImGui::Button("Restablecer (Ctrl+S / R / F / Z)")) {
+    hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_R}, Hotkey{ImGuiKey_F}, Hotkey{ImGuiKey_Z}};
     rebinding_ = -1;
     saveHotkeys();
   }
@@ -1133,7 +1141,7 @@ void App::drawHotkeysPanel() {
         if (!ImGui::IsKeyPressed(key, false)) continue;
         const ImGuiIO& io = ImGui::GetIO();
         Hotkey h{k, io.KeyCtrl, io.KeyShift, io.KeyAlt};
-        for (int i = 0; i < 3; ++i)  // si otra acción tenía esa combinación, queda sin asignar
+        for (int i = 0; i < 4; ++i)  // si otra acción tenía esa combinación, queda sin asignar
           if (i != rebinding_ && hotkeys_[size_t(i)].key == h.key && hotkeys_[size_t(i)].ctrl == h.ctrl &&
               hotkeys_[size_t(i)].shift == h.shift && hotkeys_[size_t(i)].alt == h.alt)
             hotkeys_[size_t(i)] = Hotkey{};
@@ -1215,8 +1223,9 @@ void App::drawAiButtonAndPanel() {
         }))
       showHotkeys_ = !showHotkeys_;
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Atajos de teclado: guardar preset (%s), guardar toma (%s),\nmodo rápido (%s). Pulsa para cambiarlos.",
-                        hotkeyText(0).c_str(), hotkeyText(1).c_str(), hotkeyText(2).c_str());
+      ImGui::SetTooltip("Atajos de teclado: guardar preset (%s), guardar toma (%s),\nmodo rápido (%s), navegación Minecraft (%s). Pulsa para cambiarlos.",
+                        hotkeyText(0).c_str(), hotkeyText(1).c_str(), hotkeyText(2).c_str(),
+                        hotkeyText(3).c_str());
   }
   ImGui::End();
   if (showComposition_) drawCompositionOverlay();

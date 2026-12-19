@@ -501,7 +501,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::EndDisabled();
     if (st.exporting)
       ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Exportando..." : st.exportLabel.c_str());
-    if (ImGui::Button("Guardar preset...")) req.savePreset = true;
+    if (ImGui::Button("Guardar preset...")) req.savePresetAs = true;
     ImGui::SameLine();
     if (ImGui::Button("Cargar preset...")) req.loadPreset = true;
   }

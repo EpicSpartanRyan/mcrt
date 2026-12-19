@@ -901,6 +901,9 @@ void App::handleInput(float dt) {
   const bool grave = glfwGetKey(window_, GLFW_KEY_GRAVE_ACCENT) == GLFW_PRESS;
   if (grave && !graveDown_ && shift && !io.WantCaptureKeyboard && tracer_.hasScene()) setWalk(!walk_.active, false);
   graveDown_ = grave;
+  // Atajos configurables: también dentro del modo inmersivo (Walk/Minecraft), antes de que
+  // esos modos se queden el teclado y devuelvan el control
+  if (processHotkeys()) { leftDown_ = left; dragging_ = true; return; }
   if (walk_.active && walk_.minecraft) {
     // Como el vuelo del modo creativo: sin colisiones; sale con Esc, Win o al perder el foco
     const bool unfocused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == 0;
@@ -1055,11 +1058,6 @@ void App::handleInput(float dt) {
     if (view) startCameraAnim(to);
     if (ImGui::IsKeyPressed(ImGuiKey_Home, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadDecimal, false))
       requests_.frameScene = true;
-    if (rebinding_ < 0) {  // atajos configurables (botón de control)
-      if (hotkeyPressed(0)) requests_.savePreset = true;
-      if (hotkeyPressed(1) && tracer_.hasScene()) addShot();
-      if (hotkeyPressed(2)) setFastMode(!fast_.on);
-    }
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) requests_.openFile = true;
   }
 }
@@ -1122,28 +1120,47 @@ static std::string hotkeysFile() {
   const char* base = std::getenv("APPDATA");
   return base ? pathToUtf8(u8path(base) / "mcrt" / "hotkeys.json") : std::string();
 }
+bool App::processHotkeys() {
+  if (rebinding_ >= 0) return false;
+  if (!walk_.active && ImGui::GetIO().WantCaptureKeyboard) return false;  // escribiendo en un campo
+  if (hotkeyPressed(0)) requests_.savePreset = true;
+  if (hotkeyPressed(1) && tracer_.hasScene()) addShot();
+  if (hotkeyPressed(2)) setFastMode(!fast_.on);
+  if (hotkeyPressed(3) && tracer_.hasScene()) {  // Z: entrar/salir del modo Minecraft (el muñeco)
+    if (walk_.active && walk_.minecraft) setWalk(false, false);
+    else {
+      if (walk_.active) setWalk(false, false);  // Walk de Blender -> Minecraft
+      setWalk(true, false, true);
+    }
+    return true;  // el cursor cambió de modo: no procesar el ratón este frame
+  }
+  return false;
+}
 void App::loadHotkeys() {
-  hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_P}, Hotkey{ImGuiKey_F}};
+  hotkeys_ = {Hotkey{ImGuiKey_S, true}, Hotkey{ImGuiKey_R}, Hotkey{ImGuiKey_F}, Hotkey{ImGuiKey_Z}};
   const std::string f = hotkeysFile();
   std::ifstream in(u8path(f));
   if (!in) return;
   nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
   if (j.is_discarded()) return;
-  const char* names[3] = {"save", "shot", "fast"};
-  for (int i = 0; i < 3; ++i) {
+  const char* names[4] = {"save", "shot", "fast", "nav"};
+  for (int i = 0; i < 4; ++i) {
     if (!j.contains(names[i])) continue;
     const auto& h = j[names[i]];
     const int key = h.value("key", 0);
     if (key < ImGuiKey_NamedKey_BEGIN || key >= ImGuiKey_NamedKey_END) continue;
     hotkeys_[size_t(i)] = {key, h.value("ctrl", false), h.value("shift", false), h.value("alt", false)};
   }
+  // P era el default anterior de guardar toma; el nuevo es R
+  if (hotkeys_[1].key == ImGuiKey_P && !hotkeys_[1].ctrl && !hotkeys_[1].shift && !hotkeys_[1].alt)
+    hotkeys_[1] = Hotkey{ImGuiKey_R};
 }
 void App::saveHotkeys() const {
   const std::string f = hotkeysFile();
   if (f.empty()) return;
-  const char* names[3] = {"save", "shot", "fast"};
+  const char* names[4] = {"save", "shot", "fast", "nav"};
   nlohmann::json j;
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     const Hotkey& h = hotkeys_[size_t(i)];
     j[names[i]] = {{"key", h.key}, {"ctrl", h.ctrl}, {"shift", h.shift}, {"alt", h.alt}};
   }
@@ -1198,6 +1215,38 @@ void App::updateAutosave() {
   stats_.message = savePresetTo(p, err, true) ? "Autoguardado: " + p : "ERROR autoguardado: " + err;
 }
 
+// Guardado incremental: junto al preset actual, <nombre>_n.json con n siguiendo la secuencia
+// ya existente en la carpeta (nunca sobrescribe). Si el actual ya termina en _n, sigue desde ahí.
+std::string App::nextIncrementalPresetPath() const {
+  const fs::path p = u8path(presetPath_);
+  std::string stem = pathToUtf8(p.stem());
+  std::string ext = pathToUtf8(p.extension());
+  if (ext.empty()) ext = ".json";
+  const size_t us = stem.rfind('_');
+  if (us != std::string::npos && us + 1 < stem.size() &&
+      stem.find_first_not_of("0123456789", us + 1) == std::string::npos)
+    stem = stem.substr(0, us);
+  fs::path dir = p.parent_path();
+  if (dir.empty()) dir = ".";
+  long long next = 1;
+  std::error_code ec;
+  for (const auto& e : fs::directory_iterator(dir, ec)) {
+    const std::string name = pathToUtf8(e.path().filename());
+    const std::string prefix = stem + "_";
+    if (name.rfind(prefix, 0) != 0) continue;
+    if (name.size() <= prefix.size() + ext.size()) continue;
+    if (name.compare(name.size() - ext.size(), ext.size(), ext) != 0) continue;
+    const std::string digits = name.substr(prefix.size(), name.size() - prefix.size() - ext.size());
+    if (digits.empty() || digits.size() > 9 ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+      continue;
+    next = std::max(next, std::stoll(digits) + 1);
+  }
+  fs::path out = dir / (stem + "_" + std::to_string(next) + ext);
+  while (fs::exists(out, ec)) out = dir / (stem + "_" + std::to_string(++next) + ext);
+  return pathToUtf8(out);
+}
+
 void App::processUiRequests() {
   UiRequests r = requests_;
   requests_ = UiRequests{};
@@ -1220,8 +1269,16 @@ void App::processUiRequests() {
     startCameraAnim(to);
   }
   if (r.resetAccumulation) needReset_ = true;
-  if (r.savePreset) {
-    std::string p = saveFileDialog(FileKind::Preset, "preset.json");
+  if (r.savePreset || r.savePresetAs) {
+    std::string p;
+    if (!r.savePresetAs && !presetPath_.empty()) {
+      // Ctrl+S sobre un archivo ya guardado: directo, sin diálogo. Incremental escribe
+      // <nombre>_n.json; sin el checkbox, sobrescribe el mismo archivo.
+      p = incrementalSave_ ? nextIncrementalPresetPath() : presetPath_;
+    } else {
+      if (walk_.active) setWalk(false, false);  // el diálogo necesita el cursor libre
+      p = saveFileDialog(FileKind::Preset, "preset.json");
+    }
     std::string err;
     if (!p.empty()) {
       stats_.message = savePresetTo(p, err) ? "Preset guardado (con " + std::to_string(shots_.size()) + " tomas): " + p

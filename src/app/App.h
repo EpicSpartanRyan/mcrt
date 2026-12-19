@@ -141,6 +141,7 @@ private:
   // Preset completo: ajustes globales + todas las tomas con sus overrides. Autoguardado cada
   // 5 minutos (<nombre>_autosave_HH_MM.json); botón de guardado arriba a la izquierda
   bool        autosave_ = true;
+  bool        incrementalSave_ = true;  // Ctrl+S sobre un preset ya guardado escribe <nombre>_n.json
   bool        showSavePanel_ = false;
   double      lastAutosave_ = 0.0;
   double      lastSaveAt_ = -1.0;     // glfwGetTime() del último guardado (manual o autoguardado); -1 = nunca
@@ -149,10 +150,12 @@ private:
   std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
   bool savePresetTo(const std::string& path, std::string& error, bool autosave = false);
   // Atajos de teclado configurables (botón de control arriba a la izquierda): guardar preset,
-  // guardar toma y modo rápido. Por defecto Ctrl+S, P y F (F ya no encuadra: quedan Inicio y
-  // el . del teclado numérico, y el botón Encuadrar). Se guardan en %APPDATA%/mcrt/hotkeys.json
+  // guardar toma, modo rápido y modo de navegación Minecraft (el del muñeco). Por defecto
+  // Ctrl+S, R, F y Z (F ya no encuadra: quedan Inicio y el . del teclado numérico, y el botón
+  // Encuadrar). Funcionan también dentro del modo inmersivo. Se guardan en
+  // %APPDATA%/mcrt/hotkeys.json
   struct Hotkey { int key = 0; bool ctrl = false, shift = false, alt = false; };  // key = ImGuiKey
-  std::array<Hotkey, 3> hotkeys_{};
+  std::array<Hotkey, 4> hotkeys_{};
   bool showHotkeys_ = false;
   int  rebinding_ = -1;  // acción esperando tecla nueva (-1 = ninguna)
   void loadHotkeys();
@@ -160,6 +163,8 @@ private:
   bool hotkeyPressed(int action) const;
   std::string hotkeyText(int action) const;
   void drawHotkeysPanel();
+  bool processHotkeys();  // true si Z cambió el modo de navegación (no seguir con el ratón)
+  std::string nextIncrementalPresetPath() const;  // <nombre>_n.json libre, siguiendo la secuencia
   std::string savedAgoText() const;  // "(auto)guardado hace n horas y m minutos" para el título
   bool loadPresetFrom(const std::string& path, std::string& error);
   void updateAutosave();
