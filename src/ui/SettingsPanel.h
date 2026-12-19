@@ -29,6 +29,8 @@ struct UiStats {
   std::string vramNote;   // la imagen de render se creó más pequeña / sin ReSTIR para que quepa la escena
   bool        exporting = false;
   float       exportProgress = 0.0f;
+  std::string exportLabel;      // texto de la barra ("Exportando toma 2/5...")
+  int         shotCount = 0;    // tomas de cámara: con más de una, se exportan todas
   std::string exportCommandHint;
   std::vector<std::string> hdriNames;   // HDRI incluidos (carpeta hdri/)
   std::string hdriLoaded;               // ruta del HDRI cargado ("" = ninguno)

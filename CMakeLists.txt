@@ -83,9 +83,11 @@ set(MCRT_SOURCES
   src/scene/Collision.cpp
   src/mcp/McpServer.cpp
   src/app/AppMcp.cpp
+  src/app/AppShots.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp
   src/ui/Settings.cpp
+  src/ui/Shots.cpp
   src/ui/SettingsPanel.cpp
   src/ui/ZoneSelector.cpp
   src/convert/Converter.cpp

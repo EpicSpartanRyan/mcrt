@@ -114,6 +114,7 @@ int App::run(const AppOptions& opts) {
       needReset_ = true;
     } else if (res == Converter::Result::Ready) {
       stats_.message = msg;
+      shotsLeaveScene();  // antes de ajustar la escena nueva: la global queda sin overrides de tomas
       fitFogToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
       fitCloudsToScene(settings_, scene.boundsMin.y, scene.boundsMax.y);
       if (fitOceanToScene(settings_, scene.boundsMin.y, scene.boundsMax.y)) {
@@ -123,6 +124,7 @@ int App::run(const AppOptions& opts) {
       }
       camera_.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings_));  // tras ajustar el océano
       settings_.focusDistance = camera_.distance;
+      shotsEnterScene(scene.sourcePath);
       needReset_ = true;
       ++convertSerial_;
       lastConvertOk_ = true;
@@ -172,6 +174,10 @@ int App::run(const AppOptions& opts) {
     stats_.convertLog = converter_.log();
     stats_.exporting = export_.active;
     stats_.exportProgress = export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f;
+    stats_.shotCount = int(shots_.size());
+    stats_.exportLabel = shotBatch_.active ? "Exportando toma " + std::to_string(shotBatch_.next) + "/" +
+                                                 std::to_string(shots_.size()) + "..."
+                                           : std::string();
     stats_.hdriNames = hdriNames_;
     stats_.hdriLoaded = loadedHdri_;
     stats_.sharcAvailable = tracer_.sharcAvailable();
@@ -181,8 +187,10 @@ int App::run(const AppOptions& opts) {
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
     drawAiButtonAndPanel();
+    drawShotsPanel();
     drawZoneSelector(zone_);  // también con la UI oculta (Tab)
     ImGui::Render();
+    updateShots();
 
     handleZoneResult();
     processUiRequests();
@@ -199,7 +207,7 @@ int App::run(const AppOptions& opts) {
                   uint32_t(std::max(16, settings_.exportHeight)), uint32_t(settings_.exportSamples));
       autoExportStarted_ = true;
     }
-    bool autoDone = opts_.autoExport.empty() || (autoExportStarted_ && !export_.active);
+    bool autoDone = (opts_.autoExport.empty() || autoExportStarted_) && !export_.active && !shotBatch_.active;
     if (opts_.autoFrames > 0 && frameCounter_ > opts_.autoFrames + 2 && !converter_.busy() && autoDone) break;
   }
   if (!opts_.autoSavePreset.empty()) {
@@ -331,6 +339,7 @@ void App::initImGui() {
 }
 
 void App::shutdown() {
+  saveShotsNow();
   if (mcp_) mcp_->stop();  // antes de destruir nada que usen sus tareas
   mapBuilder_.cancel();
   if (ctx_.device) vkDeviceWaitIdle(ctx_.device);
@@ -403,6 +412,7 @@ void App::openFile(const std::string& path, bool pickZone) {
   const bool schematic =
       ext == ".schem" || ext == ".schematic" || ext == ".litematic" || ext == ".nbt" || ext == ".mcstructure";
   if (ext == ".glb" || ext == ".gltf") {
+    setShotsSource(path, "");
     converter_.startGlb(path);
   } else if (ext == ".zip") {
     openZoneSelector(ZoneSelector::Kind::World, path);
@@ -413,6 +423,7 @@ void App::openFile(const std::string& path, bool pickZone) {
     stats_.message = "Elige la zona de " + pathToUtf8(u8path(path).filename());
     return;
   } else if (schematic) {
+    setShotsSource(path, "");
     converter_.startSchematic(path);
   } else {
     stats_.message = "Formato no soportado: " + ext;
@@ -650,12 +661,18 @@ void App::handleZoneResult() {
     sel.z0 = z.rect.z0;
     sel.x1 = z.rect.x1;
     sel.z1 = z.rect.z1;
+    setShotsSource(z.path, "world " + sel.dimension + " " + std::to_string(sel.x0) + " " + std::to_string(sel.z0) + " " +
+                               std::to_string(sel.x1) + " " + std::to_string(sel.z1) + " " + std::to_string(sel.minY) + " " +
+                               std::to_string(sel.maxY));
     converter_.startWorld(z.path, sel);
     stats_.message = "Convirtiendo zona del mundo...";
   } else if (whole) {
+    setShotsSource(z.path, "");
     converter_.startSchematic(z.path);
     stats_.message = "Abriendo " + name + "...";
   } else {
+    setShotsSource(z.path, "zone " + std::to_string(z.rect.x0) + " " + std::to_string(z.rect.z0) + " " +
+                               std::to_string(z.rect.x1) + " " + std::to_string(z.rect.z1));
     converter_.startSchematicZone(z.path, z.rect);
     stats_.message = "Abriendo zona de " + name + "...";
   }
@@ -981,7 +998,10 @@ void App::processUiRequests() {
     std::string p = saveFileDialog(FileKind::Png, pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_render_")));
     uint32_t w = settings_.exportWidth > 0 ? uint32_t(settings_.exportWidth) : view_.outputSize.width;
     uint32_t h = settings_.exportHeight > 0 ? uint32_t(settings_.exportHeight) : view_.outputSize.height;
-    if (!p.empty()) startExport(p, w, h, uint32_t(settings_.exportSamples));
+    if (!p.empty()) {
+      if (shots_.size() > 1) startShotExportBatch(p, w, h, uint32_t(settings_.exportSamples));
+      else startExport(p, w, h, uint32_t(settings_.exportSamples));
+    }
   }
 }
 
@@ -1525,7 +1545,10 @@ void App::renderFrame() {
     destroyBuffer(ctx_, capture);
   }
 
-  if (export_.active && !slices_.active && export_.samplesDone >= export_.total) finishExport();
+  if (export_.active && !slices_.active && export_.samplesDone >= export_.total) {
+    finishExport();
+    if (shotBatch_.active) continueShotExportBatch();
+  }
 }
 
 }  // namespace mcrt

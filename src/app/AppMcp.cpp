@@ -440,6 +440,9 @@ void App::registerMcpTools() {
              sel.maxY = std::clamp(w.value("max_y", sel.maxY), sel.minY, 320);
              sel.dimension = w.value("dimension", sel.dimension);
              converter_.configure(executableDir(), settings_.offlineConversion);
+             setShotsSource(path, "world " + sel.dimension + " " + std::to_string(sel.x0) + " " + std::to_string(sel.z0) +
+                                      " " + std::to_string(sel.x1) + " " + std::to_string(sel.z1) + " " +
+                                      std::to_string(sel.minY) + " " + std::to_string(sel.maxY));
              converter_.startWorld(path, sel);
              stats_.message = "Convirtiendo zona del mundo...";
              return {{"kind", "world"}, {"serial", serial},
@@ -660,6 +663,13 @@ void drawBlockFigure(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // muñec
   R(0.34f, 0.72f, 0.48f, 0.98f, col);  // piernas
   R(0.52f, 0.72f, 0.66f, 0.98f, col);
 }
+void drawCamera(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // cámara de fotos
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  dl->AddRectFilled(P(0.30f, 0.18f), P(0.62f, 0.32f), col, sz * 0.04f);  // visor
+  dl->AddRectFilled(P(0.04f, 0.28f), P(0.96f, 0.86f), col, sz * 0.10f);  // cuerpo
+  dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.21f, IM_COL32(40, 40, 48, 255), 24);  // objetivo
+  dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.12f, col, 24);
+}
 // Botón cuadrado con un icono; devuelve si se pulsó
 bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
   const float s = ImGui::GetFrameHeight() + 6.0f;
@@ -706,7 +716,8 @@ void App::setFastMode(bool on) {
 }
 
 void App::drawAiButtonAndPanel() {
-  // Botones arriba a la izquierda (siempre visibles, también con el panel oculto): IA y modo rápido
+  // Botones arriba a la izquierda (siempre visibles, también con el panel oculto): IA, modo rápido,
+  // modo Minecraft y tomas de cámara
   ImGui::SetNextWindowPos(ImVec2(8, 8));
   ImGui::SetNextWindowBgAlpha(0.75f);
   ImGuiWindowFlags fl = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
@@ -724,6 +735,12 @@ void App::drawAiButtonAndPanel() {
           drawBolt(dl, ImVec2(a.x + s * 0.18f, a.y + s * 0.16f), s * 0.68f, col);
         }))
       setFastMode(!fast_.on);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Modo rápido %s: vista previa fluida para buscar encuadres.\n"
+                        "Resolución interna 0.5x (DLSS-RR en rendimiento), 1 muestra por frame, 2 rebotes\n"
+                        "y ReSTIR ligero. Al apagarlo vuelven tus ajustes; exportar PNG lo apaga.%s",
+                        fast_.on ? "(activo)" : "(apagado)",
+                        dlss_.available() ? "" : "\nDLSS-RR no está disponible: sin él la imagen se ve más pixelada.");
     ImGui::SameLine();
     if (iconButton("##mcBtn", walk_.active && walk_.minecraft, ImVec4(0.25f, 0.60f, 0.25f, 1.0f),
                    [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
@@ -736,12 +753,17 @@ void App::drawAiButtonAndPanel() {
                         "(Espacio sube, Shift baja); doble Espacio para caminar con gravedad y colisiones\n"
                         "(Espacio salta, Shift se agacha, en el océano se nada). WASD moverse, Ctrl esprintar,\n"
                         "rueda velocidad. Esc o Win para salir.");
-    if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Modo rápido %s: vista previa fluida para buscar encuadres.\n"
-                        "Resolución interna 0.5x (DLSS-RR en rendimiento), 1 muestra por frame, 2 rebotes\n"
-                        "y ReSTIR ligero. Al apagarlo vuelven tus ajustes; exportar PNG lo apaga.%s",
-                        fast_.on ? "(activo)" : "(apagado)",
-                        dlss_.available() ? "" : "\nDLSS-RR no está disponible: sin él la imagen se ve más pixelada.");
+    ImGui::SameLine();
+    if (iconButton("##shotBtn", showShots_, ImVec4(0.55f, 0.30f, 0.75f, 1.0f), [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
+          drawCamera(dl, ImVec2(a.x + s * 0.16f, a.y + s * 0.16f), s * 0.68f, col);
+        }))
+      showShots_ = !showShots_;
+    if (ImGui::IsItemHovered()) {
+      const std::string name = activeShot_ >= 0 && activeShot_ < int(shots_.size()) ? shots_[size_t(activeShot_)].name : "";
+      ImGui::SetTooltip("Tomas de cámara: guarda hasta %zu posiciones y ángulos, cada una con su\n"
+                        "propio override de los ajustes sobre la configuración global.%s%s",
+                        kMaxShots, name.empty() ? "" : "\nActiva: ", name.c_str());
+    }
   }
   ImGui::End();
   if (!showAiPanel_) return;

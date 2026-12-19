@@ -9,6 +9,7 @@
 #include "scene/Collision.h"
 #include "ui/Settings.h"
 #include "ui/SettingsPanel.h"
+#include "ui/Shots.h"
 #include "ui/ZoneSelector.h"
 
 #include <memory>
@@ -90,6 +91,42 @@ private:
     bool  dlssRR = true;
   } fast_;
   void setFastMode(bool on);
+
+  // Tomas de cámara (botón de la cámara): hasta kMaxShots por escena, con override de los ajustes
+  std::vector<Shot> shots_;
+  int            activeShot_ = -1;     // -1 = vista libre (los ajustes son la configuración global)
+  RenderSettings globalSettings_;      // la global mientras hay una toma activa
+  bool           showShots_ = false, shotsDirty_ = false;
+  double         shotsSavedAt_ = 0.0;
+  std::string    shotsPath_;
+  RenderSettings userSettings() const;  // settings_ sin lo que baja el modo rápido
+  void applyUserSettings(const RenderSettings& u);
+  void activateShot(int i);
+  void addShot();
+  void deleteShot(int i);
+  void updateShots();
+  void saveShotsNow();
+  // Las tomas van con el archivo original y su zona (no con el GLB de la caché, cuyo nombre cambia
+  // si se edita el archivo): se fija al empezar cada conversión
+  std::string shotsKey_, shotsStem_;
+  void setShotsSource(const std::string& input, const std::string& zone);
+  std::string shotsFileFor(const std::string& key, const std::string& stem) const;
+  void shotsLeaveScene();
+  void shotsEnterScene(const std::string& sourcePath);
+  void drawShotsPanel();
+  // Exportar todas las tomas (el botón de exportar, con más de una): una tras otra, cada una con su
+  // cámara y sus ajustes; al acabar vuelve la toma y la cámara de antes
+  struct ShotExportBatch {
+    bool        active = false;
+    std::string base;                // ruta elegida sin ".png"
+    size_t      next = 0;
+    std::vector<std::string> failed;
+    int         prevShot = -1;
+    Camera      prevCamera;
+    uint32_t    w = 0, h = 0, samples = 0;
+  } shotBatch_;
+  void startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
+  void continueShotExportBatch();
   bool        mcpEnabled_ = true;
   uint64_t    convertSerial_ = 0;     // +1 cada vez que termina una conversión (bien o mal)
   bool        lastConvertOk_ = false;

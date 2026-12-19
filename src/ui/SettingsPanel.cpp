@@ -389,11 +389,17 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     s.exportHeight = std::clamp(s.exportHeight, 0, 2160);
     ImGui::SliderInt("Muestras PNG", &s.exportSamples, 16, 8192, "%d", ImGuiSliderFlags_Logarithmic);
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
-    if (ImGui::Button("Exportar PNG...")) req.exportPng = true;
+    char exportText[64];
+    if (st.shotCount > 1) std::snprintf(exportText, sizeof(exportText), "Exportar PNGs (%d tomas)...", st.shotCount);
+    else std::snprintf(exportText, sizeof(exportText), "Exportar PNG...");
+    if (ImGui::Button(exportText)) req.exportPng = true;
+    if (st.shotCount > 1 && ImGui::IsItemHovered())
+      ImGui::SetTooltip("Un PNG por toma, cada una con su cámara y sus ajustes:\n<nombre>_01_<toma>.png, <nombre>_02_<toma>.png...");
     ImGui::SameLine();
     if (ImGui::Button("Captura rápida (P)")) req.quickScreenshot = true;
     ImGui::EndDisabled();
-    if (st.exporting) ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), "Exportando...");
+    if (st.exporting)
+      ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Exportando..." : st.exportLabel.c_str());
     if (ImGui::Button("Guardar preset...")) req.savePreset = true;
     ImGui::SameLine();
     if (ImGui::Button("Cargar preset...")) req.loadPreset = true;
