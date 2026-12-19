@@ -1146,6 +1146,14 @@ float foamLace(vec2 x, float coverage) {
 
 // Crestas de espuma (océano): manchas irregulares (ruido fractal sesgado por la altura de las olas
 // grandes y por el viento) con núcleo blanco, agujeros redondos de burbuja y venas finas alrededor.
+// Tramado por texel de un nivel continuo lv (0..2) a 0, 1 o 2. Umbral de la secuencia R2 (casi
+// ruido azul: irregular, parecido a Floyd-Steinberg, que aquí no se puede porque cada texel se
+// calcula por separado). En el espacio del mundo: el patrón se queda pegado al agua
+int waterDitherLevel(float lv, ivec2 t) {
+  float thr = fract(0.5 + float(t.x) * 0.7548776662 + float(t.y) * 0.5698402910);
+  return int(clamp(floor(lv + thr), 0.0, 2.0));
+}
+
 vec2 whitecapFoam(vec2 x) {
   float amount = waterWhitecapAmount();
   if (amount <= 0.0 || fu.waterWaves.x <= 0.0) return vec2(0.0);
@@ -1872,8 +1880,14 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         if (ocean) {
           vec2 wc = whitecapFoam(pw.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
           if (waterPixel()) {  // pixel art: la cresta tenue es un color plano más claro, no blanco a medias
-            light = max(wc.y * 0.5, wc.x * 0.7);
-            paint = waterTone(wc.x > 0.5 ? 0.6 : 0.35);
+            // El brillo junto a la cresta va en 3 tonos (agua, banda media, banda clara) tramados
+            // por texel: continuo salía como un degradado borroso al acumular muestras
+            ivec2 tq = ivec2(floor(pw.xz * 16.0));
+            float lvf = clamp(wc.y / 0.55, 0.0, 1.0) * 2.0;
+            int lvl = waterDitherLevel(lvf, tq);
+            float band = lvl == 2 ? 0.75 : (lvl == 1 ? 0.35 : 0.0);
+            light = max(band, wc.x * 0.7);
+            paint = waterTone(wc.x > 0.5 ? 0.6 : (band > 0.5 ? 0.4 : 0.3));
           } else {
             foam = max(foam, wc.x * 0.4);   // mar abierto: crestas tenues, el blanco fuerte es de la orilla
             light = wc.y * 0.5;
