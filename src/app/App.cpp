@@ -654,6 +654,81 @@ void App::handleZoneResult() {
   }
 }
 
+namespace {
+// Valores de la navegación de Blender (Preferencias > Navegación)
+constexpr float  kOrbitDegPerPx = 0.4f;   // Orbit Sensitivity
+constexpr float  kRotateStepDeg = 15.0f;  // Rotation Angle (teclado numérico 4/6/8/2)
+constexpr double kSmoothViewS = 0.2;      // Smooth View (200 ms)
+constexpr float  kWalkDegPerPx = 0.15f;   // mirar en Walk
+constexpr float  kDollyPxPerStep = 25.0f; // Ctrl+central: píxeles de arrastre por paso de zoom
+float lerpAngle(float a, float b, float t) {
+  const float d = std::fmod(b - a + 540.0f, 360.0f) - 180.0f;  // por el camino corto
+  return std::fmod(a + d * t + 360.0f, 360.0f);
+}
+}  // namespace
+
+void App::startCameraAnim(const Camera& to) {
+  camAnim_.from = camera_;
+  camAnim_.to = to;
+  camAnim_.t0 = glfwGetTime();
+  camAnim_.active = true;
+}
+
+void App::updateCameraAnim() {
+  if (!camAnim_.active) return;
+  const float t = float((glfwGetTime() - camAnim_.t0) / kSmoothViewS);
+  const Camera& a = camAnim_.from;
+  const Camera& b = camAnim_.to;
+  if (t >= 1.0f) {
+    camera_ = b;
+    camAnim_.active = false;
+    return;
+  }
+  const float s = t * t * (3.0f - 2.0f * t);
+  camera_ = b;
+  camera_.target = glm::mix(a.target, b.target, s);
+  camera_.distance = a.distance * std::pow(b.distance / a.distance, s);
+  camera_.yaw = lerpAngle(a.yaw, b.yaw, s);
+  camera_.pitch = glm::mix(a.pitch, b.pitch, s);
+}
+
+// Punto bajo el cursor en el plano del pivote (perpendicular a la vista)
+glm::vec3 App::cursorOnPivotPlane(double x, double y, int ww, int wh) const {
+  const float nx = float(2.0 * x / std::max(1, ww) - 1.0), ny = float(1.0 - 2.0 * y / std::max(1, wh));
+  const float th = std::tan(glm::radians(settings_.fov) * 0.5f), aspect = float(ww) / float(std::max(1, wh));
+  const glm::vec3 f = camera_.forward(), r = camera_.right(), u = glm::normalize(glm::cross(r, f));
+  return camera_.target + (r * nx * th * aspect + u * ny * th) * camera_.distance;
+}
+
+// Zoom manteniendo p bajo el cursor (Zoom to Mouse Position): el pivote se acerca a p en la misma
+// proporción que la distancia
+void App::zoomAt(float steps, const glm::vec3& p) {
+  const float d0 = camera_.distance;
+  camera_.zoom(steps);
+  camera_.target += (p - camera_.target) * (1.0f - camera_.distance / d0);
+}
+
+void App::setWalk(bool on, bool cancel) {
+  if (on == walk_.active) return;
+  walk_.active = on;
+  ImGuiIO& io = ImGui::GetIO();
+  if (on) {
+    camAnim_.active = false;
+    walk_.saved = camera_;
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (glfwRawMouseMotionSupported()) glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouse;  // el panel no reacciona mientras se mira con el ratón
+    stats_.message = "Walk: ratón para mirar, WASD/QE para moverse (Shift rápido, Alt lento), rueda = velocidad. "
+                     "Clic izquierdo/Enter confirma, clic derecho/Esc cancela.";
+  } else {
+    if (cancel) camera_ = walk_.saved;
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+    stats_.message = cancel ? "Walk cancelado" : "Walk: vista confirmada";
+  }
+  glfwGetCursorPos(window_, &lastX_, &lastY_);  // sin salto del cursor al cambiar de modo
+}
+
 void App::handleInput(float dt) {
   ImGuiIO& io = ImGui::GetIO();
   double x, y;
@@ -667,18 +742,63 @@ void App::handleInput(float dt) {
   float radius = tracer_.hasScene()
                      ? glm::length(tracer_.sceneInfo().boundsMax - tracer_.sceneInfo().boundsMin) * 0.5f
                      : 10.0f;
+  const float th = std::tan(glm::radians(settings_.fov) * 0.5f);
+  const float panPerPx = 2.0f * th / float(std::max(1, wh));  // en fracciones de la distancia: sigue al cursor
+  updateCameraAnim();
+
+  const bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+  const bool rightBtn = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+  const bool middle = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
+  const bool shift = glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+  const bool ctrl = glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+  const bool alt = glfwGetKey(window_, GLFW_KEY_LEFT_ALT) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
+
+  // ---- Walk (Shift+`, como Blender) ----
+  // La tecla física a la izquierda del 1 (` en inglés, º en español)
+  const bool grave = glfwGetKey(window_, GLFW_KEY_GRAVE_ACCENT) == GLFW_PRESS;
+  if (grave && !graveDown_ && shift && !io.WantCaptureKeyboard && tracer_.hasScene()) setWalk(!walk_.active, false);
+  graveDown_ = grave;
+  if (walk_.active) {
+    if (left || glfwGetKey(window_, GLFW_KEY_ENTER) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_SPACE) == GLFW_PRESS) {
+      setWalk(false, false);
+      leftDown_ = left;
+      dragging_ = true;  // soltar el clic de confirmar no enfoca
+    } else if (rightBtn || glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+      setWalk(false, true);
+    } else {
+      // Mirar: la cámara se queda donde está y gira la dirección de la vista
+      const glm::vec3 pos = camera_.position();
+      camera_.yaw = std::fmod(camera_.yaw - float(dx) * kWalkDegPerPx + 360.0f, 360.0f);
+      camera_.pitch = std::clamp(camera_.pitch + float(dy) * kWalkDegPerPx, -89.0f, 89.0f);
+      camera_.target = pos + camera_.forward() * camera_.distance;
+      if (scrollAccum_ != 0.0f) walk_.speed = std::clamp(walk_.speed * std::pow(1.2f, scrollAccum_), 0.05f, 20.0f);
+      scrollAccum_ = 0.0f;
+      float speed = settings_.moveSpeed * walk_.speed * std::max(2.0f, radius * 0.6f) * dt;
+      if (shift) speed *= 4.0f;
+      if (alt) speed *= 0.25f;
+      glm::vec3 m(0.0f);
+      if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
+      if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
+      if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
+      if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
+      if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
+      if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
+      if (m != glm::vec3(0.0f)) camera_.move(m * speed);
+      return;
+    }
+  }
 
   if (!io.WantCaptureMouse) {
-    bool left = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-    bool right = glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS ||
-                 glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
     if (left && !leftDown_) {
       pressX_ = x;
       pressY_ = y;
       dragging_ = false;
     }
     if (left && (std::abs(x - pressX_) + std::abs(y - pressY_) > 4.0)) dragging_ = true;
-    if (left && dragging_) camera_.orbit(float(dx) * 0.3f, float(dy) * 0.3f);
+    if (left && dragging_) {
+      camAnim_.active = false;
+      camera_.orbit(float(dx) * kOrbitDegPerPx, float(dy) * kOrbitDegPerPx);
+    }
     if (!left && leftDown_ && !dragging_ && view_.valid()) {
       // Click sin arrastrar: enfocar en ese punto (lee la profundidad en GPU)
       double sx = x * fw / std::max(1, ww), sy = y * fh / std::max(1, wh);
@@ -687,16 +807,35 @@ void App::handleInput(float dt) {
       pickRequested_ = true;
     }
     leftDown_ = left;
-    if (right) camera_.pan(float(dx) / float(std::max(1, wh)), float(dy) / float(std::max(1, wh)));
-    if (scrollAccum_ != 0.0f) camera_.zoom(scrollAccum_);
+    // Botón central como Blender: orbitar; Shift = desplazar; Ctrl = dolly (arrastre vertical)
+    if (middle && !mmbDown_) {
+      mmbMode_ = shift ? 1 : ctrl ? 2 : 0;
+      dollyPoint_ = cursorOnPivotPlane(x, y, ww, wh);
+    }
+    if (middle && (dx != 0.0 || dy != 0.0)) {
+      camAnim_.active = false;
+      if (mmbMode_ == 1) camera_.pan(float(dx) * panPerPx, float(dy) * panPerPx);
+      else if (mmbMode_ == 2) zoomAt(-float(dy) / kDollyPxPerStep, dollyPoint_);
+      else camera_.orbit(float(dx) * kOrbitDegPerPx, float(dy) * kOrbitDegPerPx);
+    }
+    mmbDown_ = middle;
+    if (rightBtn && (dx != 0.0 || dy != 0.0)) {
+      camAnim_.active = false;
+      camera_.pan(float(dx) * panPerPx, float(dy) * panPerPx);
+    }
+    if (scrollAccum_ != 0.0f) {  // Zoom to Mouse Position
+      camAnim_.active = false;
+      zoomAt(scrollAccum_, cursorOnPivotPlane(x, y, ww, wh));
+    }
   } else {
     leftDown_ = false;
+    mmbDown_ = false;
   }
   scrollAccum_ = 0.0f;
 
   if (!io.WantCaptureKeyboard) {
     float speed = settings_.moveSpeed * std::max(2.0f, radius * 0.6f) * dt;
-    if (glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) speed *= 4.0f;
+    if (shift) speed *= 4.0f;
     glm::vec3 m(0.0f);
     if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
     if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
@@ -704,8 +843,27 @@ void App::handleInput(float dt) {
     if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
     if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
     if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
-    if (m != glm::vec3(0.0f)) camera_.move(m * speed);
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) requests_.frameScene = true;
+    if (m != glm::vec3(0.0f)) {
+      camAnim_.active = false;
+      camera_.move(m * speed);
+    }
+    // Teclado numérico como Blender: 1/3/7 frente/derecha/arriba (Ctrl: la opuesta), 4/6/8/2 giran
+    // kRotateStepDeg, +/- zoom; Inicio y . del teclado numérico encuadran. Todo con Smooth View.
+    Camera to = camAnim_.active ? camAnim_.to : camera_;
+    bool view = false;
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad1, false)) { to.yaw = ctrl ? 180.0f : 0.0f; to.pitch = 0.0f; view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad3, false)) { to.yaw = ctrl ? 270.0f : 90.0f; to.pitch = 0.0f; view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad7, false)) { to.pitch = ctrl ? -89.0f : 89.0f; view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad4)) { to.orbit(-kRotateStepDeg, 0.0f); view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad6)) { to.orbit(kRotateStepDeg, 0.0f); view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad8)) { to.orbit(0.0f, kRotateStepDeg); view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_Keypad2)) { to.orbit(0.0f, -kRotateStepDeg); view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) { to.zoom(1.0f); view = true; }
+    if (ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) { to.zoom(-1.0f); view = true; }
+    if (view) startCameraAnim(to);
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false) || ImGui::IsKeyPressed(ImGuiKey_Home, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadDecimal, false))
+      requests_.frameScene = true;
     if (ImGui::IsKeyPressed(ImGuiKey_P, false)) requests_.quickScreenshot = true;
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) requests_.openFile = true;
   }
@@ -722,8 +880,11 @@ void App::processUiRequests() {
     std::string p = openFileDialog(FileKind::Hdri);
     if (!p.empty()) openFile(p);
   }
-  if (r.frameScene && tracer_.hasScene())
-    camera_.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax, cameraFloorY(settings_));
+  if (r.frameScene && tracer_.hasScene()) {  // con Smooth View
+    Camera to = camera_;
+    to.frame(tracer_.sceneInfo().boundsMin, tracer_.sceneInfo().boundsMax, cameraFloorY(settings_));
+    startCameraAnim(to);
+  }
   if (r.resetAccumulation) needReset_ = true;
   if (r.savePreset) {
     std::string p = saveFileDialog(FileKind::Preset, "preset.json");

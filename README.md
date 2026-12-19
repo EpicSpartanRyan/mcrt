@@ -101,12 +101,15 @@ cmake -S . -B build && cmake --build build -j
 
 | Input | Action |
 |---|---|
+| Middle drag · Shift+middle · Ctrl+middle | Orbit (turntable) · pan · dolly (Blender style) |
 | Left drag | Orbit |
 | Left click (no drag) | Focus at that point (for depth of field) |
-| Right / middle drag | Pan |
-| Wheel | Zoom |
+| Right drag | Pan |
+| Wheel | Zoom toward the cursor |
+| Numpad 1 / 3 / 7 (Ctrl: opposite) · 4 / 6 / 8 / 2 · + / − | Front / right / top views · orbit 15° · zoom (animated, 200 ms) |
+| Shift+` | Walk: mouse look, WASD/QE move, wheel speed; left click/Enter confirm, right click/Esc cancel |
 | WASD / QE (Shift ×4) | Move the pivot |
-| F · Tab · P | Frame scene · hide panel · quick screenshot |
+| F / Home · Tab · P | Frame scene · hide panel · quick screenshot |
 
 **Panel** (every change applies live):
 - **Sun and sky:** time of day, sun azimuth, intensity, color and size, automatic tint by time of day, sky colors.

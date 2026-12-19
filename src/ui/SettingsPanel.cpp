@@ -366,7 +366,11 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::SliderFloat("Velocidad WASD", &s.moveSpeed, 0.1f, 10.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
     ImGui::DragFloat3("Pivote", &cam.target.x, 0.1f);
     ImGui::DragFloat("Distancia", &cam.distance, 0.1f, 0.5f, 4000.0f);
-    ImGui::TextDisabled("Izq: orbitar/enfocar  Der/Medio: desplazar\nRueda: zoom  WASD/QE: mover  Shift: rápido\nTab: ocultar panel  P: captura  F: encuadrar");
+    ImGui::TextDisabled("Como Blender: central orbitar, Shift+central desplazar, Ctrl+central dolly\n"
+                        "Rueda: zoom al cursor  Izq: orbitar / clic enfocar  Der: desplazar\n"
+                        "Teclado num.: 1/3/7 vistas (Ctrl opuesta), 4/6/8/2 girar 15°, +/- zoom\n"
+                        "Shift+º (`): Walk  WASD/QE: mover  Shift: rápido\n"
+                        "Tab: ocultar panel  P: captura  F/Inicio: encuadrar");
   }
 
   // --- Exportar / presets --------------------------------------------------------------

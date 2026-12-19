@@ -146,6 +146,25 @@ private:
   bool      pickRequested_ = false, pickPending_ = false;
   uint32_t  pickX_ = 0, pickY_ = 0;
   float     scrollAccum_ = 0.0f;
+  // Navegación como Blender (Turntable, Dolly con zoom al cursor, Smooth View, Walk)
+  bool      mmbDown_ = false, graveDown_ = false;
+  int       mmbMode_ = 0;            // 0 orbitar, 1 desplazar (Shift), 2 dolly (Ctrl)
+  glm::vec3 dollyPoint_{0.0f};       // punto hacia el que acerca el dolly de Ctrl+central
+  struct CameraAnim {                // Smooth View: transición animada a una vista
+    bool   active = false;
+    Camera from, to;
+    double t0 = 0.0;
+  } camAnim_;
+  struct WalkMode {                  // Walk (Shift+`): mirar con el ratón, WASD/QE moverse
+    bool   active = false;
+    Camera saved;                    // para cancelar
+    float  speed = 1.0f;             // multiplicador (rueda)
+  } walk_;
+  void startCameraAnim(const Camera& to);
+  void updateCameraAnim();
+  glm::vec3 cursorOnPivotPlane(double x, double y, int ww, int wh) const;
+  void zoomAt(float steps, const glm::vec3& p);
+  void setWalk(bool on, bool cancel);
 
   // Exportación PNG progresiva
   struct ExportJob {
