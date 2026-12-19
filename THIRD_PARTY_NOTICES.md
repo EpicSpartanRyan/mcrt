@@ -22,6 +22,7 @@ Minecraft is a trademark of Mojang Synergies AB. See the
 | [nlohmann/json](https://github.com/nlohmann/json) (via tinygltf) | 3.10.4 | MIT | `licenses/nlohmann-json.txt` |
 | [GLM](https://github.com/g-truc/glm) | 1.0.1 | MIT (Happy Bunny / MIT) | `licenses/glm-MIT.txt` |
 | [miniz](https://github.com/richgel999/miniz) | 3.0.2 | MIT | `licenses/miniz-MIT.txt` |
+| [tinyexr](https://github.com/syoyo/tinyexr) | 1.0.13 | BSD-3-Clause | `licenses/tinyexr-BSD-3-Clause.txt` |
 | NVIDIA DLSS SDK (NGX static library) | 310.9.16 | NVIDIA DLSS SDK license | `licenses/nvidia-dlss-sdk.txt` |
 | NVIDIA OptiX SDK headers (compiled in; OptiX itself is loaded from the driver) | 9.1 | NVIDIA proprietary | `licenses/nvidia-optix.txt` |
 | [NVIDIA SHaRC](https://github.com/NVIDIA-RTX/SHARC) (RTX Global Illumination SDK) shader headers, compiled into `shaders/pathtrace_sharc.comp.spv` and `shaders/sharc_*.comp.spv` | 1.6.5.0 | NVIDIA RTX SDKs license | `licenses/nvidia-rtx-sdk-sharc.txt` |

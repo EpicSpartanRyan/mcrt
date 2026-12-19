@@ -5,6 +5,7 @@
 #include "convert/Process.h"
 #include "renderer/ImageExport.h"
 #include "app/AppPaths.h"
+#include "app/LookBake.h"
 #include "app/PassExport.h"
 #include "mcp/McpServer.h"
 #include "scene/Environment.h"
@@ -442,6 +443,12 @@ void App::openFile(const std::string& path, bool pickZone) {
   }
   if (ext == ".png") {
     openPngSettings(path);
+    return;
+  }
+  if (ext == ".exr") {  // EXR editado en Krita: se compone y se le aplica el look de su render
+    std::string msg, err;
+    stats_.message = bakeLookPng(path, "", bakedPngPath(path), msg, err) ? msg : "ERROR: EXR sin hornear: " + err;
+    std::printf("%s\n", stats_.message.c_str());
     return;
   }
   if (ext == ".json") {
@@ -1237,10 +1244,13 @@ void App::finishExport() {
         PassCheck pc;
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
         std::string perr;
-        if (exportPassesPsd(ctx_, tracer_, t, psd, exr, pc, perr)) {
+        if (exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src), psd, exr, pc, perr)) {
           export_.psdPath = psd;
-          stats_.message += ". PSD y EXR con pases (sin denoiser): " + psd + ", " + exr;
-          std::printf("[export] pases: suma vs imagen, error relativo %.3g\n", pc.relErr);
+          stats_.message += ". PSD y EXR con pases" + std::string(pc.optix ? " (+ capas de OptiX)" : " (sin denoiser)") + ": " + psd +
+                            ", " + exr + "; look para Krita/OCIO: " + exr.substr(0, exr.size() - 4) + ".ocio";
+          std::printf("[export] pases: suma vs imagen, error relativo %.3g; look .cube vs PNG: máx %.1f, media %.2f "
+                      "niveles%s%s\n",
+                      pc.relErr, pc.lookLutMax, pc.lookLutMean, pc.optix ? ", con OptiX (+/-)" : "", pc.bloom ? ", con bloom" : "");
         } else {
           stats_.message += ". PSD/EXR no exportados: " + perr;
         }

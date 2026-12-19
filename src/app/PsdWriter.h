@@ -9,7 +9,7 @@ namespace mcrt {
 struct PsdLayer {
   std::string  name;           // UTF-8
   const float* rgb = nullptr;  // w*h*3, lineal
-  char         blend[5] = "norm";  // "norm" normal, "lddg" sobreexponer lineal (añadir)
+  char         blend[5] = "norm";  // "norm" normal, "lddg" sobreexponer lineal (añadir), "fsub" restar
   bool         visible = true;
 };
 

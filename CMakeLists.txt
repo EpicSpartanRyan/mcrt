@@ -93,6 +93,9 @@ set(MCRT_SOURCES
   src/app/PassExport.cpp
   src/app/PsdWriter.cpp
   src/app/ExrWriter.cpp
+  src/app/LookLut.cpp
+  src/app/ExrRead.cpp
+  src/app/LookBake.cpp
   src/app/CaptureGuides.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp
@@ -109,7 +112,7 @@ set(MCRT_SOURCES
 )
 add_executable(mcrt ${MCRT_SOURCES})
 add_dependencies(mcrt mcrt_shaders)
-target_include_directories(mcrt PRIVATE src ${httplib_SOURCE_DIR})
+target_include_directories(mcrt PRIVATE src ${httplib_SOURCE_DIR} ${tinyexr_SOURCE_DIR})
 target_link_libraries(mcrt PRIVATE Vulkan::Vulkan glfw imgui_vk tinygltf_headers glm::glm miniz)
 target_compile_definitions(mcrt PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_ENABLE_EXPERIMENTAL
   MCRT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -263,6 +266,7 @@ mcrt_install_license("${glfw_SOURCE_DIR}/LICENSE.md" "glfw-zlib.txt")
 mcrt_install_license("${imgui_SOURCE_DIR}/LICENSE.txt" "dear-imgui-MIT.txt")
 mcrt_install_license("${httplib_SOURCE_DIR}/LICENSE" "cpp-httplib-MIT.txt")
 mcrt_install_license("${tinygltf_SOURCE_DIR}/LICENSE" "tinygltf-MIT.txt")
+mcrt_install_license("${tinyexr_SOURCE_DIR}/LICENSE" "tinyexr-BSD-3-Clause.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/stb.txt" "stb.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt" "nlohmann-json.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/hdri-CC0.txt" "hdri-CC0.txt")

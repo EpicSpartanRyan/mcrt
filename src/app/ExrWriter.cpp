@@ -84,7 +84,7 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
     std::string x = "<!DOCTYPE krita-extra-layers-info>\n<root>\n";
     for (const ExrLayer& L : layers) {
       const std::string n = L.name.empty() ? "HDR Layer" : asciiName(L.name);
-      x += " <layer compositeop=\"" + std::string(L.add ? "add" : "normal") +
+      x += " <layer compositeop=\"" + L.op +
            "\" opacity=\"255\" nodetype=\"paintlayer\" channelflags=\"\" colorspacename=\"RGBAF16\" name=\"" + n +
            "\" collapsed=\"0\" intimeline=\"0\" locked=\"0\" channellockflags=\"\" exr_name=\"" + n +
            "\" visible=\"" + (L.visible ? "1" : "0") + "\" colorlabel=\"0\" onionskin=\"0\"/>\n";

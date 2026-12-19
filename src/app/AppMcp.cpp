@@ -656,6 +656,10 @@ void App::registerMcpTools() {
              if (converter_.busy()) return {{"kind", "scene"}, {"serial", serial}, {"message", stats_.message}};
              return {{"kind", "png"}, {"message", stats_.message}};
            }
+           if (ext == ".exr") {  // EXR editado (Krita): look de su render -> PNG al lado
+             openFile(path);
+             return {{"kind", "look"}, {"message", stats_.message}};
+           }
            if (ext == ".hdr" || ext == ".json") {
              openFile(path);
              return {{"kind", ext == ".hdr" ? "hdri" : "preset"}, {"message", stats_.message}};

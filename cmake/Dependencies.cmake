@@ -30,6 +30,11 @@ FetchContent_Declare(miniz GIT_REPOSITORY https://github.com/richgel999/miniz.gi
 FetchContent_Declare(httplib GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git GIT_TAG v0.71.0 GIT_SHALLOW TRUE
                      SOURCE_SUBDIR _sin_cmake)
 
+# tinyexr 1.0.13 (BSD-3-Clause, una cabecera): leer los EXR que guarda Krita (ZIP, PIZ, RLE...) para hornear
+# el look de mcrt. Se compila en src/app/ExrRead.cpp con el miniz de arriba.
+FetchContent_Declare(tinyexr GIT_REPOSITORY https://github.com/syoyo/tinyexr.git GIT_TAG v1.0.13 GIT_SHALLOW TRUE
+                     SOURCE_SUBDIR _sin_cmake)
+
 # SHaRC 1.6.5.0 (NVIDIA RTX Global Illumination SDK, licencia NVIDIA RTX SDKs): cabeceras de shader
 # de la caché de radiancia. Solo se compilan dentro de los SPIR-V; no se guardan en el repo.
 option(MCRT_WITH_SHARC "Descargar SHaRC y compilar la caché de radiancia" ON)
@@ -49,7 +54,7 @@ set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
 # y avisa por < 3.10. Esta variable fija el mínimo efectivo solo para esas dependencias.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
 # imgui no trae CMakeLists: MakeAvailable solo lo descarga.
-FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz httplib)
+FetchContent_MakeAvailable(glfw glm imgui tinygltf miniz httplib tinyexr)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 
 add_library(imgui_vk STATIC

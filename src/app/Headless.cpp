@@ -332,9 +332,13 @@ int runHeadless(const HeadlessOptions& o) {
     if (o.passes && rc == 0) {
       PassCheck pc;
       const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
-      if (exportPassesPsd(ctx, tracer, target, psd, exr, pc, err))
-        std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)\n", psd.c_str(), exr.c_str(),
-                    pc.maxErr, pc.relErr);
+      if (exportPassesPsd(ctx, tracer, target, makePostParams(settings, src), psd, exr, pc, err)) {
+        std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)%s%s\n", psd.c_str(), exr.c_str(),
+                    pc.maxErr, pc.relErr, pc.optix ? "; capas OptiX (+/-)" : "", pc.bloom ? "; capa Bloom" : "");
+        std::printf("[look] reconstrucción vs PNG (niveles 0..255): post en CPU máx %.2f media %.3f; LUT .cube máx %.2f "
+                    "media %.3f\n",
+                    pc.lookExactMax, pc.lookExactMean, pc.lookLutMax, pc.lookLutMean);
+      }
       else
         std::fprintf(stderr, "[pases] PSD no exportado: %s\n", err.c_str()), rc = 1;
     }

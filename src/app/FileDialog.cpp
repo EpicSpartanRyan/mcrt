@@ -22,7 +22,7 @@ static std::string narrow(const wchar_t* w) {
 static const wchar_t* filterFor(FileKind k) {
   switch (k) {
     case FileKind::Scene:
-      return L"Minecraft o PNG de mcrt (*.schem;*.schematic;*.litematic;*.nbt;*.zip;*.glb;*.png)\0*.schem;*.schematic;*.litematic;*.nbt;*.zip;*.glb;*.png\0"
+      return L"Minecraft, PNG o EXR de mcrt (*.schem;*.schematic;*.litematic;*.nbt;*.zip;*.glb;*.png;*.exr)\0*.schem;*.schematic;*.litematic;*.nbt;*.zip;*.glb;*.png;*.exr\0"
              L"Todos los archivos\0*.*\0";
     case FileKind::Preset: return L"Preset JSON (*.json)\0*.json\0";
     case FileKind::Png: return L"Imagen PNG (*.png)\0*.png\0";
@@ -66,7 +66,7 @@ static std::string zenity(std::vector<std::string> args) {
 }
 
 std::string openFileDialog(FileKind kind) {
-  const char* filter = kind == FileKind::Scene ? "--file-filter=Minecraft | *.schem *.schematic *.litematic *.nbt *.zip *.glb *.png"
+  const char* filter = kind == FileKind::Scene ? "--file-filter=Minecraft | *.schem *.schematic *.litematic *.nbt *.zip *.glb *.png *.exr"
                        : kind == FileKind::Preset ? "--file-filter=Preset | *.json"
                        : kind == FileKind::Hdri   ? "--file-filter=HDRI | *.hdr"
                                                   : "--file-filter=PNG | *.png";

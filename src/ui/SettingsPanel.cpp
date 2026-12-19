@@ -486,7 +486,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     help("Junto al PNG, un PSD de 32 bits (lineal) con los pases de luz: difuso, glossy y transmisión (directo e\n"
          "indirecto), volumen, nubes, emisión y entorno. En modo Sobreexponer lineal (añadir) suman la imagen antes\n"
          "del tonemapping; arriba va la imagen final de mcrt y debajo, ocultas, albedo, normal y profundidad.\n"
-         "Y un EXR multicapa (half) con lo mismo; su imagen principal es la suma de los pases (HDR). Sin denoiser.");
+         "Y un EXR multicapa (half) que Krita abre ya reconstruido. Con OptiX, capas OptiX (+)/(-) con su diferencia;\n"
+         "con bloom, su capa. El look del PNG va en un .cube + .ocio (Krita: Gestión de LUT, solo en pantalla).\n"
+         "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).");
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
     char exportText[64];
     if (st.shotCount > 1) std::snprintf(exportText, sizeof(exportText), "Exportar PNGs (%d tomas)...", st.shotCount);

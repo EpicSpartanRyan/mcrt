@@ -10,7 +10,7 @@ namespace mcrt {
 struct ExrLayer {
   std::string  name;           // "" = canales principales R, G, B
   const float* rgb = nullptr;  // w*h*3, lineal
-  bool         add = false;    // Krita: modo "Añadir" (si no, normal)
+  std::string  op = "normal";  // Krita: modo de fusión ("normal", "add", "subtract")
   bool         visible = true; // Krita: visible al abrir
 };
 

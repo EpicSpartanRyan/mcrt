@@ -1,6 +1,7 @@
 // mcrt: renderer de Minecraft con path tracing (Vulkan ray query -> RT cores).
 #include "app/App.h"
 #include "app/Headless.h"
+#include "app/LookBake.h"
 #include "mcp/McpServer.h"
 
 #include <cstdio>
@@ -19,6 +20,7 @@ static void usage() {
       "       [--pack texture_pack.zip|carpeta|vanilla] [--pack-res 128]   texture pack (LabPBR si trae _n/_s)\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
       "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0 --target x y z] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline] [--passes]\n"
+      "  mcrt --bake-look editado.exr [--look x_pases_look.cube] [--out final.png]   look de mcrt sobre un EXR (Krita)\n"
       "       [--world-center X Z --world-radius R --world-y MIN MAX] [--zone X0 Z0 X1 Z1]\n"
       "  mcrt --mcp-stdio [--mcp-port 47800]   puente MCP stdio para agentes de IA (abre mcrt si hace falta)\n"
       "  Ventana: [--mcp-port N] [--no-mcp]    servidor MCP en http://127.0.0.1:47800/mcp\n"
@@ -34,6 +36,7 @@ int main(int argc, char** argv) {
   SetConsoleOutputCP(CP_UTF8);
 #endif
   bool headless = false, mcpStdio = false;
+  std::string bakeIn, bakeCube;  // --bake-look / --look
   mcrt::AppOptions app;
   mcrt::HeadlessOptions hl;
   int worldCx = 0, worldCz = 0, worldRadius = 48;
@@ -81,6 +84,8 @@ int main(int argc, char** argv) {
       hl.hasZone = true;
     }
     else if (a == "--map") { hl.mapOnly = next(); headless = true; }
+    else if (a == "--bake-look") bakeIn = next();
+    else if (a == "--look") bakeCube = next();
     else if (a == "--world-y") { hl.world.minY = std::atoi(next().c_str()); hl.world.maxY = std::atoi(next().c_str()); }
     else if (a == "--auto-screenshot") app.autoScreenshot = next();
     else if (a == "--auto-frames") app.autoFrames = std::atoi(next().c_str());
@@ -88,6 +93,16 @@ int main(int argc, char** argv) {
     else if (a == "--auto-save-preset") app.autoSavePreset = next();
     else if (!a.empty() && a[0] != '-') hl.input = app.inputFile = a;
     else { std::fprintf(stderr, "Opción desconocida: %s\n", a.c_str()); usage(); return 2; }
+  }
+  if (!bakeIn.empty()) {  // EXR editado (Krita) + look del render -> PNG, sin GPU
+    std::string msg, err;
+    const std::string out = hl.output != "render.png" ? hl.output : mcrt::bakedPngPath(bakeIn);
+    if (!mcrt::bakeLookPng(bakeIn, bakeCube, out, msg, err)) {
+      std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+      return 1;
+    }
+    std::printf("[look] %s\n", msg.c_str());
+    return 0;
   }
   if (mcpStdio) return mcrt::runMcpStdioBridge(app.mcpPort);
   hl.world.setCenterRadius(worldCx, worldCz, worldRadius);
