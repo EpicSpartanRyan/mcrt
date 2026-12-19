@@ -79,6 +79,7 @@ int App::run(const AppOptions& opts) {
   if (!opts.inputFile.empty()) openFile(opts.inputFile, false);  // schematic directo; un .zip abre el selector
   mcpEnabled_ = opts.mcp;
   startMcp();
+  if (opts.fastMode) setFastMode(true);
 
   lastTime_ = glfwGetTime();
   while (!glfwWindowShouldClose(window_)) {
@@ -770,6 +771,7 @@ void App::updateEnvironment() {
 static uint64_t toMiB(uint64_t bytes) { return bytes >> 20; }
 
 bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
+  setFastMode(false);  // el PNG con la calidad de verdad, no la de la vista previa rápida
   w = std::clamp(w, 16u, 3840u);
   h = std::clamp(h, 16u, 2160u);
   const VkExtent2D size{w, h};

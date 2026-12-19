@@ -622,20 +622,101 @@ std::string App::agentPrompt() const {
       "Mi petición: ";
 }
 
+namespace {
+// Iconos dibujados como vectores (no hay fuente de iconos): estrella de 4 puntas y rayo
+void drawSparkle(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
+  const ImVec2 tip[4] = {{c.x, c.y - r}, {c.x + r, c.y}, {c.x, c.y + r}, {c.x - r, c.y}};
+  const float k = r * 0.12f;  // los lados se curvan hacia el centro
+  const ImVec2 ctl[4] = {{c.x + k, c.y - k}, {c.x + k, c.y + k}, {c.x - k, c.y + k}, {c.x - k, c.y - k}};
+  // Puntos de las 4 curvas sin repetir el primero al cerrar: el relleno cóncavo de ImGui se cuelga
+  // con vértices duplicados
+  constexpr int kSeg = 8;
+  ImVec2 pts[4 * kSeg];
+  for (int i = 0; i < 4; ++i) {
+    const ImVec2 a = tip[i], b = ctl[i], e = tip[(i + 1) % 4];
+    for (int j = 0; j < kSeg; ++j) {
+      const float t = float(j) / float(kSeg), u = 1.0f - t;
+      pts[i * kSeg + j] = ImVec2(u * u * a.x + 2 * u * t * b.x + t * t * e.x, u * u * a.y + 2 * u * t * b.y + t * t * e.y);
+    }
+  }
+  dl->AddConcavePolyFilled(pts, 4 * kSeg, col);
+}
+void drawBolt(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // o = esquina superior izquierda
+  // Un cuadrilátero arriba y un triángulo abajo que se cruzan en el centro: la Z del rayo (convexos, sin triangulación cóncava)
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  dl->AddQuadFilled(P(0.48f, 0.00f), P(0.84f, 0.00f), P(0.60f, 0.60f), P(0.14f, 0.60f), col);
+  dl->AddTriangleFilled(P(0.40f, 0.40f), P(0.88f, 0.40f), P(0.26f, 1.00f), col);
+}
+// Botón cuadrado con un icono; devuelve si se pulsó
+bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
+  const float s = ImGui::GetFrameHeight() + 6.0f;
+  ImGui::PushStyleColor(ImGuiCol_Button, active ? onColor : ImVec4(0.30f, 0.30f, 0.33f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(onColor.x + 0.1f, onColor.y + 0.1f, onColor.z + 0.1f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, onColor);
+  const bool pressed = ImGui::Button(id, ImVec2(s, s));
+  ImGui::PopStyleColor(3);
+  const ImVec2 a = ImGui::GetItemRectMin();
+  draw(ImGui::GetWindowDrawList(), a, s, IM_COL32(255, 255, 255, 240));
+  return pressed;
+}
+}  // namespace
+
+void App::setFastMode(bool on) {
+  if (on == fast_.on) return;
+  RenderSettings& s = settings_;
+  constexpr float kScale = 0.5f;  // DLSS rendimiento: la mitad de resolución por eje
+  constexpr int kSpp = 1, kBounces = 2, kCand = 4, kSpatial = 1;
+  if (on) {
+    fast_.renderScale = s.renderScale;
+    fast_.samplesPerFrame = s.samplesPerFrame;
+    fast_.maxBounces = s.maxBounces;
+    fast_.restirCandidates = s.restirCandidates;
+    fast_.restirSpatial = s.restirSpatial;
+    fast_.dlssRR = s.dlssRR;
+    s.renderScale = std::min(s.renderScale, kScale);
+    s.samplesPerFrame = std::min(s.samplesPerFrame, kSpp);
+    s.maxBounces = std::min(s.maxBounces, kBounces);
+    s.restirCandidates = std::min(s.restirCandidates, kCand);
+    s.restirSpatial = std::min(s.restirSpatial, kSpatial);
+    s.dlssRR = true;  // sin DLSS disponible no hace nada (el estado del panel lo dice)
+  } else {
+    // Solo vuelve lo que sigue con el valor del modo rápido: lo que se cambió a mano se queda
+    if (s.renderScale == std::min(fast_.renderScale, kScale)) s.renderScale = fast_.renderScale;
+    if (s.samplesPerFrame == std::min(fast_.samplesPerFrame, kSpp)) s.samplesPerFrame = fast_.samplesPerFrame;
+    if (s.maxBounces == std::min(fast_.maxBounces, kBounces)) s.maxBounces = fast_.maxBounces;
+    if (s.restirCandidates == std::min(fast_.restirCandidates, kCand)) s.restirCandidates = fast_.restirCandidates;
+    if (s.restirSpatial == std::min(fast_.restirSpatial, kSpatial)) s.restirSpatial = fast_.restirSpatial;
+    if (s.dlssRR) s.dlssRR = fast_.dlssRR;
+  }
+  fast_.on = on;
+  needReset_ = true;
+}
+
 void App::drawAiButtonAndPanel() {
-  // Botón "IA" arriba a la izquierda (siempre visible, también con el panel oculto)
+  // Botones arriba a la izquierda (siempre visibles, también con el panel oculto): IA y modo rápido
   ImGui::SetNextWindowPos(ImVec2(8, 8));
   ImGui::SetNextWindowBgAlpha(0.75f);
   ImGuiWindowFlags fl = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
   if (ImGui::Begin("##ia", nullptr, fl)) {
-    bool on = mcp_ && mcp_->running();
-    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(0.20f, 0.45f, 0.85f, 1.0f) : ImVec4(0.35f, 0.35f, 0.38f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.55f, 0.95f, 1.0f));
-    if (ImGui::Button(" IA ")) showAiPanel_ = !showAiPanel_;
-    ImGui::PopStyleColor(2);
+    const bool on = mcp_ && mcp_->running();
+    if (iconButton("##iaBtn", on, ImVec4(0.20f, 0.45f, 0.85f, 1.0f), [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
+          drawSparkle(dl, ImVec2(a.x + s * 0.5f, a.y + s * 0.5f), s * 0.36f, col);
+        }))
+      showAiPanel_ = !showAiPanel_;
     if (ImGui::IsItemHovered())
       ImGui::SetTooltip("Controlar mcrt con agentes de IA (MCP)\n%s", mcpStatus_.c_str());
+    ImGui::SameLine();
+    if (iconButton("##fastBtn", fast_.on, ImVec4(0.85f, 0.55f, 0.10f, 1.0f), [](ImDrawList* dl, ImVec2 a, float s, ImU32 col) {
+          drawBolt(dl, ImVec2(a.x + s * 0.18f, a.y + s * 0.16f), s * 0.68f, col);
+        }))
+      setFastMode(!fast_.on);
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Modo rápido %s: vista previa fluida para buscar encuadres.\n"
+                        "Resolución interna 0.5x (DLSS-RR en rendimiento), 1 muestra por frame, 2 rebotes\n"
+                        "y ReSTIR ligero. Al apagarlo vuelven tus ajustes; exportar PNG lo apaga.%s",
+                        fast_.on ? "(activo)" : "(apagado)",
+                        dlss_.available() ? "" : "\nDLSS-RR no está disponible: sin él la imagen se ve más pixelada.");
   }
   ImGui::End();
   if (!showAiPanel_) return;

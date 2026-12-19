@@ -15,7 +15,7 @@
 static void usage() {
   std::printf(
       "Uso:\n"
-      "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync]\n"
+      "  mcrt [archivo.schem|.litematic|.nbt|.glb|.zip] [--preset p.json] [--validation] [--no-vsync] [--fast]\n"
       "  mcrt --headless --input archivo.schem --out render.png [--width 1920 --height 1080 --spp 512]\n"
       "       [--preset p.json] [--yaw 45 --pitch 30 --zoom 1.0 --target x y z] [--time 17.5] [--hdri venice_sunset_1k.hdr] [--optix] [--offline]\n"
       "       [--world-center X Z --world-radius R --world-y MIN MAX] [--zone X0 Z0 X1 Z1]\n"
@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
     else if (a == "--convert") { hl.convertOnly = next(); headless = true; }
     else if (a == "--validation") hl.validation = app.validation = true;
     else if (a == "--no-vsync") app.vsync = false;
+    else if (a == "--fast") app.fastMode = true;  // modo rápido (vista previa fluida)
     else if (a == "--mcp-stdio") mcpStdio = true;
     else if (a == "--mcp-port") app.mcpPort = std::atoi(next().c_str());
     else if (a == "--no-mcp") app.mcp = false;

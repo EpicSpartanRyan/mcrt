@@ -24,6 +24,7 @@ struct AppOptions {
   std::string presetFile;
   bool        validation = false;
   bool        vsync = true;
+  bool        fastMode = false;  // arrancar con el modo rápido (botón del rayo)
   int         width = 1600, height = 900;
   // Automatización (pruebas): capturar la ventana tras N frames y salir
   std::string autoScreenshot;
@@ -79,6 +80,15 @@ private:
   std::unique_ptr<McpServer> mcp_;
   std::string mcpStatus_;
   bool        showAiPanel_ = false;
+  // Modo rápido (botón del rayo): vista previa fluida para buscar encuadres. Guarda los valores que
+  // cambia y al salir los devuelve, salvo los que se tocaron mientras estaba activo
+  struct FastMode {
+    bool  on = false;
+    float renderScale = 1.0f;
+    int   samplesPerFrame = 10, maxBounces = 8, restirCandidates = 16, restirSpatial = 4;
+    bool  dlssRR = true;
+  } fast_;
+  void setFastMode(bool on);
   bool        mcpEnabled_ = true;
   uint64_t    convertSerial_ = 0;     // +1 cada vez que termina una conversión (bien o mal)
   bool        lastConvertOk_ = false;
