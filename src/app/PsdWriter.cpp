@@ -1,0 +1,162 @@
+#include "app/PsdWriter.h"
+
+#include "convert/Process.h"
+
+#include <miniz.h>
+
+#include <cstring>
+#include <fstream>
+
+namespace mcrt {
+namespace {
+
+void put16(std::vector<uint8_t>& o, uint32_t v) {
+  o.push_back(uint8_t(v >> 8));
+  o.push_back(uint8_t(v));
+}
+void put32(std::vector<uint8_t>& o, uint32_t v) {
+  for (int s = 24; s >= 0; s -= 8) o.push_back(uint8_t(v >> s));
+}
+void set32(std::vector<uint8_t>& o, size_t at, uint32_t v) {
+  for (int i = 0; i < 4; ++i) o[at + i] = uint8_t(v >> (24 - 8 * i));
+}
+void putFloat(std::vector<uint8_t>& o, float f) {
+  uint32_t u;
+  std::memcpy(&u, &f, 4);
+  put32(o, u);
+}
+
+// UTF-8 -> UTF-16 (BMP; lo demás como '?')
+std::vector<uint16_t> utf16(const std::string& s) {
+  std::vector<uint16_t> r;
+  for (size_t i = 0; i < s.size();) {
+    const uint8_t c = uint8_t(s[i]);
+    uint32_t cp = '?';
+    size_t n = 1;
+    if (c < 0x80) cp = c;
+    else if ((c >> 5) == 6 && i + 1 < s.size()) cp = ((c & 31u) << 6) | (uint8_t(s[i + 1]) & 63u), n = 2;
+    else if ((c >> 4) == 14 && i + 2 < s.size())
+      cp = ((c & 15u) << 12) | ((uint8_t(s[i + 1]) & 63u) << 6) | (uint8_t(s[i + 2]) & 63u), n = 3;
+    else if ((c >> 3) == 30) n = 4;
+    r.push_back(uint16_t(cp > 0xFFFF ? '?' : cp));
+    i += n;
+  }
+  return r;
+}
+
+// Un canal (plano de floats big-endian) comprimido con ZIP sin predicción (compresión 2)
+bool zipPlane(const float* src, size_t count, size_t stride, std::vector<uint8_t>& out) {
+  std::vector<uint8_t> raw;
+  raw.reserve(count * 4);
+  for (size_t i = 0; i < count; ++i) putFloat(raw, src ? src[i * stride] : 1.0f);
+  mz_ulong len = mz_compressBound(mz_ulong(raw.size()));
+  out.assign(2 + len, 0);
+  out[0] = 0;
+  out[1] = 2;
+  if (mz_compress2(out.data() + 2, &len, raw.data(), mz_ulong(raw.size()), 6) != MZ_OK) return false;
+  out.resize(2 + len);
+  return true;
+}
+
+}  // namespace
+
+bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vector<PsdLayer>& layers,
+                const float* merged, std::string& error) {
+  if (w == 0 || h == 0 || w > 30000 || h > 30000) {
+    error = "tamaño fuera de los límites del PSD (30000 px)";
+    return false;
+  }
+  const size_t n = size_t(w) * h;
+  // Datos de canal por capa: alfa (-1, opaco) + R G B
+  std::vector<std::vector<uint8_t>> chans(layers.size() * 4);
+  uint64_t total = 0;
+  for (size_t l = 0; l < layers.size(); ++l)
+    for (int c = 0; c < 4; ++c) {
+      std::vector<uint8_t>& d = chans[l * 4 + c];
+      if (!zipPlane(c == 0 ? nullptr : layers[l].rgb + (c - 1), n, 3, d)) {
+        error = "no se pudo comprimir la capa " + layers[l].name;
+        return false;
+      }
+      total += d.size();
+    }
+  if (total + uint64_t(n) * 12 > 0x7FFF0000ull) {
+    error = "el PSD pasaría de 2 GB; baja la resolución";
+    return false;
+  }
+
+  // Información de capas (va en el bloque 'Lr32', como la escribe Photoshop a 32 bits)
+  std::vector<uint8_t> li;
+  put16(li, uint32_t(layers.size()));
+  for (size_t l = 0; l < layers.size(); ++l) {
+    const PsdLayer& L = layers[l];
+    put32(li, 0);
+    put32(li, 0);
+    put32(li, h);
+    put32(li, w);
+    put16(li, 4);
+    const int ids[4] = {-1, 0, 1, 2};
+    for (int c = 0; c < 4; ++c) {
+      put16(li, uint32_t(uint16_t(int16_t(ids[c]))));
+      put32(li, uint32_t(chans[l * 4 + c].size()));
+    }
+    li.insert(li.end(), {'8', 'B', 'I', 'M'});
+    li.insert(li.end(), L.blend, L.blend + 4);
+    li.push_back(255);                        // opacidad
+    li.push_back(0);                          // recorte
+    li.push_back(L.visible ? 0x08 : 0x0A);    // bit 1: oculta; bit 3: el bit 4 tiene sentido
+    li.push_back(0);
+    const size_t extraAt = li.size();
+    put32(li, 0);
+    put32(li, 0);  // máscara
+    put32(li, 0);  // rangos de fusión
+    // Nombre Pascal (ASCII), relleno a múltiplo de 4
+    std::string ascii;
+    for (char ch : L.name) ascii.push_back((uint8_t(ch) < 0x80) ? ch : '_');
+    if (ascii.size() > 255) ascii.resize(255);
+    li.push_back(uint8_t(ascii.size()));
+    li.insert(li.end(), ascii.begin(), ascii.end());
+    for (size_t p = (ascii.size() + 1) % 4; p != 0 && p < 4; ++p) li.push_back(0);
+    // Nombre Unicode ('luni')
+    const std::vector<uint16_t> u = utf16(L.name);
+    li.insert(li.end(), {'8', 'B', 'I', 'M', 'l', 'u', 'n', 'i'});
+    put32(li, uint32_t(4 + u.size() * 2 + (u.size() % 2 ? 2 : 0)));
+    put32(li, uint32_t(u.size()));
+    for (uint16_t ch : u) put16(li, ch);
+    if (u.size() % 2) put16(li, 0);
+    set32(li, extraAt, uint32_t(li.size() - extraAt - 4));
+  }
+  for (const auto& d : chans) li.insert(li.end(), d.begin(), d.end());
+  while (li.size() % 4) li.push_back(0);
+
+  std::vector<uint8_t> o;
+  o.reserve(64 + li.size() + n * 12);
+  o.insert(o.end(), {'8', 'B', 'P', 'S'});
+  put16(o, 1);
+  for (int i = 0; i < 6; ++i) o.push_back(0);
+  put16(o, 3);   // canales
+  put32(o, h);
+  put32(o, w);
+  put16(o, 32);  // bits por canal
+  put16(o, 3);   // RGB
+  put32(o, 0);   // modo de color
+  put32(o, 0);   // recursos de imagen
+  put32(o, uint32_t(4 + 4 + 12 + li.size()));  // capas y máscaras
+  put32(o, 0);   // info de capas vacía (las capas van en Lr32)
+  put32(o, 0);   // máscara global
+  o.insert(o.end(), {'8', 'B', 'I', 'M', 'L', 'r', '3', '2'});
+  put32(o, uint32_t(li.size()));
+  o.insert(o.end(), li.begin(), li.end());
+  // Imagen compuesta: sin comprimir, planos R, G, B
+  put16(o, 0);
+  for (int c = 0; c < 3; ++c)
+    for (size_t i = 0; i < n; ++i) putFloat(o, merged[i * 3 + c]);
+
+  std::ofstream f(u8path(path), std::ios::binary);
+  if (!f.write(reinterpret_cast<const char*>(o.data()), std::streamsize(o.size()))) {
+    error = "no se pudo escribir " + path;
+    return false;
+  }
+  return true;
+}
+
+}  // namespace mcrt

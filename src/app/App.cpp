@@ -5,6 +5,7 @@
 #include "convert/Process.h"
 #include "renderer/ImageExport.h"
 #include "app/AppPaths.h"
+#include "app/PassExport.h"
 #include "mcp/McpServer.h"
 #include "scene/Environment.h"
 
@@ -150,11 +151,18 @@ int App::run(const AppOptions& opts) {
       settings_.focusDistance = camera_.distance;
       settings_.focusMode = 0;  // un punto fijo de la escena anterior no vale aquí (las tomas traen el suyo)
       shotsEnterScene(scene.sourcePath);
+      if (!pendingPngMeta_.empty()) {  // se abrió arrastrando un PNG de mcrt: su cámara y sus ajustes
+        std::string m;
+        applyPngMeta(pendingPngMeta_, m);
+        stats_.message += " | " + m;
+        pendingPngMeta_.clear();
+      }
       needReset_ = true;
       ++convertSerial_;
       lastConvertOk_ = true;
       lastConvertMsg_ = msg;
     } else if (res == Converter::Result::Failed) {
+      pendingPngMeta_.clear();
       stats_.message = "ERROR: " + msg;
       ++convertSerial_;
       lastConvertOk_ = false;
@@ -311,6 +319,7 @@ bool App::initWindowAndVulkan(std::string& error) {
   VK_CHECK(vkCreateSemaphore(ctx_.device, &sci, nullptr, &acquireSem_));
 
   if (!tracer_.init(ctx_, pathToUtf8(u8path(executableDir()) / "shaders"), error)) return false;
+  tracer_.preparePassPipelines();
   dlss_.init(ctx_);
   optix_.init(ctx_);
   std::printf("[dlss] %s\n[optix] %s\n", dlss_.status().c_str(), optix_.status().c_str());
@@ -429,6 +438,10 @@ void App::openFile(const std::string& path, bool pickZone) {
     settings_.hdri = path;
     settings_.useHdri = true;
     stats_.message = "HDRI: " + pathToUtf8(u8path(path).filename());
+    return;
+  }
+  if (ext == ".png") {
+    openPngSettings(path);
     return;
   }
   if (ext == ".json") {
@@ -1106,7 +1119,7 @@ void App::updateEnvironment() {
 
 static uint64_t toMiB(uint64_t bytes) { return bytes >> 20; }
 
-bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
+bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples, int passes) {
   setFastMode(false);  // el PNG con la calidad de verdad, no la de la vista previa rápida
   w = std::clamp(w, 16u, 3840u);
   h = std::clamp(h, 16u, 2160u);
@@ -1153,6 +1166,25 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
                 (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(ctx_.deviceMemoryUsage()));
     return false;
   }
+  // Pases para el PSD: solo si su buffer cabe (con margen); si no, el PNG sale igual y se dice por qué
+  export_.passNote.clear();
+  export_.psdPath.clear();
+  if (passes < 0 ? settings_.exportPasses : passes != 0) {
+    const uint64_t pb = PathTracer::passBytes(size), freeNow = ctx_.freeDeviceMemory();
+    std::string perr;
+    if (freeNow < pb + (256ull << 20)) {
+      export_.passNote = "los pases necesitan ~" + formatGB(pb) + " de VRAM y hay " + formatGB(freeNow) + " libres";
+    } else {
+      try {
+        VkThrowScope throwOnFailure;
+        if (!tracer_.enablePasses(export_.target, true, perr)) export_.passNote = perr;
+      } catch (const VkError& e) {
+        export_.passNote = std::string("sin VRAM para los pases (") + e.what() + ")";
+      }
+    }
+  } else {
+    export_.passNote = "desactivado";
+  }
   export_.active = true;
   export_.samplesDone = 0;
   export_.total = std::max(1u, samples);
@@ -1195,11 +1227,27 @@ void App::finishExport() {
     tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
     ctx_.endOneTime(cmd);
     std::string err;
-    stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err)
+    stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err, exportMetadata())
                          ? "PNG exportado (" + std::to_string(t.accumulated) + " spp" +
                                (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path + ". " +
                                export_.restirNote + optixNote
                          : "ERROR: " + err;
+    if (stats_.message.rfind("ERROR", 0) != 0) {
+      if (t.passes.buffer) {
+        PassCheck pc;
+        const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
+        std::string perr;
+        if (exportPassesPsd(ctx_, tracer_, t, psd, exr, pc, perr)) {
+          export_.psdPath = psd;
+          stats_.message += ". PSD y EXR con pases (sin denoiser): " + psd + ", " + exr;
+          std::printf("[export] pases: suma vs imagen, error relativo %.3g\n", pc.relErr);
+        } else {
+          stats_.message += ". PSD/EXR no exportados: " + perr;
+        }
+      } else if (export_.passNote != "desactivado") {
+        stats_.message += ". PSD/EXR no exportados: " + export_.passNote;
+      }
+    }
   } catch (const VkError& e) {
     stats_.message = std::string("ERROR: Sin memoria de GPU al terminar la exportación (") + e.what() +
                      "); no se guardó el PNG. Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.";

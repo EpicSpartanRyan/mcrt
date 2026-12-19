@@ -87,6 +87,12 @@ set(MCRT_SOURCES
   src/app/AppMcp.cpp
   src/app/AppShots.cpp
   src/app/AppFocus.cpp
+  src/app/AppExport.cpp
+  src/app/ExportExtras.cpp
+  src/app/PngMeta.cpp
+  src/app/PassExport.cpp
+  src/app/PsdWriter.cpp
+  src/app/ExrWriter.cpp
   src/app/CaptureGuides.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp

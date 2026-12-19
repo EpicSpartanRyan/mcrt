@@ -73,7 +73,8 @@ private:
   bool ensureViewTarget();   // crea view_ si hace falta; false = no cabía (se baja el presupuesto)
   void finishExport();
   // false (con el error en stats_.message) si no cabe en la VRAM: el visor sigue igual
-  bool startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
+  // passes: -1 = según settings_.exportPasses
+  bool startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t samples, int passes = -1);
   void resetAccumulation() { needReset_ = true; }
   void updateEnvironment();   // carga/descarga el HDRI si cambió la selección
 
@@ -106,6 +107,13 @@ private:
   // Fija el enfoque en lo primero que ve la cámara (rayo estenopeico) en (u, v) de la imagen, [0, 1]^2.
   // Usa la cámara del último frame: llamar con la vista al día. false si es cielo o no hay frame.
   bool focusAtImagePoint(float u, float v, PathTracer::ProbeHit& hit, std::string& error);
+
+  // Ajustes dentro del PNG exportado y PNG soltado en la ventana (AppExport.cpp)
+  std::string sourceInput_, sourceZone_;  // archivo abierto y su zona (como en las tomas)
+  std::string pendingPngMeta_;            // se aplica cuando termine de abrirse la escena del PNG
+  std::string exportMetadata() const;     // "" si exportMetadata está apagado
+  void openPngSettings(const std::string& path);
+  bool applyPngMeta(const std::string& text, std::string& message);
 
   // Tomas de cámara (botón de la cámara): hasta kMaxShots por escena, con override de los ajustes
   std::vector<Shot> shots_;
@@ -236,6 +244,8 @@ private:
     std::string  restirNote;        // qué hizo con ReSTIR (planExportMemory)
     uint64_t     vramBefore = 0;    // uso de VRAM del proceso antes de crear el target
     uint64_t     vramEstimate = 0;
+    std::string  passNote;          // por qué no hay PSD (vacío = se pidió y hay pases)
+    std::string  psdPath;           // PSD escrito en la última exportación (vacío = ninguno)
   } export_;
   std::vector<Buffer> vramBallast_;  // pruebas: MCRT_VRAM_BALLAST_MB
   std::string pendingQuickShot_;

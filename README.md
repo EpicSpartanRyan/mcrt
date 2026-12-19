@@ -125,6 +125,8 @@ cmake -S . -B build && cmake --build build -j
 - **Denoisers:** DLSS-RR and OptiX.
 - **Camera:** FOV, aperture, focus.
 - **Export and presets:** PNG export up to 4K, JSON presets (examples in `presets/`).
+- **Settings inside the PNG:** every exported PNG carries all settings, the camera and the source scene (iTXt chunk `mcrt`). Drop it on the window (or `open_file` it over MCP) to get the same render back; the scene is reopened with its zone if it is a different one.
+- **Render passes (PSD):** next to the PNG, `<name>_pases.psd` (32-bit linear) with the light split into layers that add up in Linear Dodge to the pre-tonemap image (diffuse, glossy and transmission direct/indirect, volume, clouds, emission, environment), hidden albedo / glossy color / normal / depth layers, and the final image on top; plus `<name>_pases.exr` (multilayer, half float, ZIP) with the same layers and the HDR sum of the passes as the main image (it also carries Krita's layer info, so Krita opens it already rebuilt: light layers in Add, the rest hidden; layer names are ASCII because Krita does not read channels with accented names). Krita 5.3 does not open 32-bit PSDs at all; the PSD is for Photoshop. Passes are not denoised. On by default (*Exportar también PSD con pases*; MCP `export_png {passes}`); skipped with the reason when the buffer does not fit in VRAM (160 B per pixel x2). The first export after a new build waits for the driver to compile the pass shaders (minutes, once; then cached). Headless: `--passes`.
 
 Accumulation restarts when the camera or any tracing setting changes.
 
@@ -159,7 +161,7 @@ mcrt has a built-in [MCP](https://modelcontextprotocol.io) server, so an AI agen
 | `set_parameters` | Any panel setting as partial preset JSON, e.g. `{"settings": {"sun": {"timeOfDay": 18}}}` |
 | `set_camera` | Frame the scene, yaw, pitch, distance, pivot, FOV |
 | `capture_view` | Returns the current viewport as an image so the agent can see the result |
-| `export_png` | Final PNG up to 3840×2160 at N samples per pixel |
+| `export_png` | Final PNG up to 3840×2160 at N samples per pixel, plus the passes PSD and EXR (`passes`, default true) |
 | `save_preset` | Saves the current settings as a preset |
 
 ![IA panel](docs/ia_panel.jpg)

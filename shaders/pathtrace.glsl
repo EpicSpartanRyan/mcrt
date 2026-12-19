@@ -247,6 +247,39 @@ struct Surface {
   bool  spec;
 };
 
+// ---- Pases de render (solo en los pipelines de exportación con pases: constant_id 1) ----
+layout(constant_id = 1) const bool kRenderPasses = false;
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer PassBuf { vec4 v[]; };
+// Sin arrays privados (el compilador del driver se atasca con un vec3[10] indexado dinámicamente): la
+// muestra en curso se suma en la segunda mitad del buffer, v[(PASS_COUNT + pase) * np + píxel]
+uint gPassPix = 0u;
+void passAccum(uint p, vec3 c) {
+  PassBuf pb = PassBuf(fu.passAddr.xy);
+  const uint q = (uint(PASS_COUNT) + p) * fu.passAddr.z + gPassPix;
+  pb.v[q].xyz += c;
+}
+uint gLobe = 0u;          // primer evento del camino: 0 ninguno, 1 difuso, 2 glossy, 3 transmisión, 4 volumen
+uint gLobeBounce = 0u;    // rebote en el que ocurrió
+bool gSampledSpec = false;  // sampleSurface eligió el lóbulo especular
+void passReset() {
+  if (!kRenderPasses) return;
+  PassBuf pb = PassBuf(fu.passAddr.xy);
+  for (uint i = 0u; i < uint(PASS_COUNT); ++i) pb.v[(uint(PASS_COUNT) + i) * fu.passAddr.z + gPassPix] = vec4(0.0);
+  gLobe = 0u; gLobeBounce = 0u;
+}
+void passSetLobe(uint lobe, uint bounce) {
+  if (kRenderPasses && gLobe == 0u) { gLobe = lobe; gLobeBounce = bounce; }
+}
+// mode 0: luz que llega al vértice actual (NEE); 1: impacto visto desde el vértice anterior (emisión,
+// cielo, nubes); 2: siempre indirecta (caché SHaRC, niebla tras un rebote). Sin evento aún: pNone.
+void passAdd(vec3 c, uint bounce, uint pNone, uint mode) {
+  if (!kRenderPasses) return;
+  if (gLobe == 0u) { passAccum(pNone, c); return; }
+  if (gLobe == 4u) { passAccum(PASS_VOLUME, c); return; }
+  bool direct = mode == 0u ? bounce == gLobeBounce : mode == 1u ? bounce <= gLobeBounce + 1u : false;
+  passAccum((gLobe - 1u) * 2u + (direct ? 0u : 1u), c);
+}
+
 float ggxD(float NoH, float a2) {
   float d = NoH * NoH * (a2 - 1.0) + 1.0;
   return a2 / (PI * d * d);
@@ -353,10 +386,27 @@ vec3 sampleGgxVndf(vec3 wo, float a, vec2 u) {
 }
 
 // Dirección del rebote: elige lóbulo (difuso o especular) y devuelve f*cos/pdf en 'weight'
+// Parte difusa de evalSurface (el resto es el lóbulo especular): reparte la NEE entre los pases
+vec3 evalDiffusePart(Surface s, vec3 wo, vec3 wi) {
+  if (dot(s.n, wi) <= 0.0) return vec3(0.0);
+  vec3 f = s.albedo * INV_PI;
+  if (!s.spec) return f;
+  return f * (1.0 - fresnelSchlick(s.f0, max(dot(wo, normalize(wo + wi)), 0.0)));
+}
+void passNee(vec3 c, Surface s, vec3 wo, vec3 wi, vec3 f, uint bounce) {
+  if (!kRenderPasses) return;
+  if (gLobe != 0u) { passAdd(c, bounce, PASS_DIFF_DIR, 0u); return; }
+  vec3 fd = evalDiffusePart(s, wo, wi);
+  vec3 k = vec3(f.x > 0.0 ? fd.x / f.x : 1.0, f.y > 0.0 ? fd.y / f.y : 1.0, f.z > 0.0 ? fd.z / f.z : 1.0);
+  passAccum(PASS_DIFF_DIR, c * k);
+  passAccum(PASS_GLOSS_DIR, c * (1.0 - k));
+}
+
 vec3 sampleSurface(Surface s, vec3 wo, vec3 nGeo, inout uint seed, out vec3 weight, out float pdf) {
   vec3 wi;
   float uL = s.spec ? rnd(seed) : 1.0;  // sin lóbulo especular, la misma secuencia aleatoria que el Lambert de siempre
   vec2 u = rnd2(seed);
+  gSampledSpec = s.spec && uL < s.pSpec;
   if (s.spec && uL < s.pSpec) {
     vec3 t, b;
     orthoBasis(s.n, t, b);
@@ -1899,6 +1949,7 @@ void writeGuides(inout Guides g, vec3 albedo, vec3 n, float rough, vec3 pos, vec
 vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix) {
   vec3 L = vec3(0.0), beta = vec3(1.0);
   gGuidePosBent = false;
+  passReset();
   bool afterRestir = false; // el vértice anterior resolvió la luz emisiva con ReSTIR (sin MIS)
 #if SHARC_UPDATE
   SharcParameters sp = sharcParams();
@@ -1975,7 +2026,9 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
           gShadowCaustics = true;
           gVolumeCaustics = false;
           L += beta * tr * fu.sunRadiance.rgb * hgPhase(dot(rd, ld), WATER_PHASE_G);
+          passAdd(beta * tr * fu.sunRadiance.rgb * hgPhase(dot(rd, ld), WATER_PHASE_G), bounce, PASS_VOLUME, 0u);
         }
+        passSetLobe(4u, bounce);
         scatteredInWater = true;
         writeGuides(g, waterGuideAlbedo(), -rd, 1.0, p, vec3(0.0));
         if (++bounce > fu.maxBounces) break;
@@ -2004,16 +2057,16 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         vec3 fo = curveToFlat(legO);
         vec3 fe = curveHit == 0 || sPre + t > 256.0 ? curveToFlat(legO + legD * 256.0) : ro + rd * t;
         float fl = max(distance(fe, fo), 1e-4);
-        L += beta * volumetricLight(fo, (fe - fo) / fl, fl, T);
+        { vec3 c = beta * volumetricLight(fo, (fe - fo) / fl, fl, T); L += c; passAdd(c, bounce, PASS_VOLUME, 2u); }
       } else {
-        L += beta * volumetricLight(ro, rd, min(tHit, 256.0), T);
+        { vec3 c = beta * volumetricLight(ro, rd, min(tHit, 256.0), T); L += c; passAdd(c, bounce, PASS_VOLUME, 2u); }
       }
       beta *= T;
     }
 
     if (vis == 2) {  // nube en el camino curvado
       vec3 pc = ro + rd * t;
-      L += beta * cloudColor(pc, cloudNormal(pc, cHitCell, cHitMask), rd, sPre + t);
+      { vec3 c = beta * cloudColor(pc, cloudNormal(pc, cHitCell, cHitMask), rd, sPre + t); L += c; passAdd(c, bounce, PASS_CLOUDS, 1u); }
       writeGuides(g, vec3(1.0), -rd, 1.0, pc, vec3(0.0));
       break;
     }
@@ -2030,7 +2083,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         float tc; ivec2 cc; uint cm;
         if (traceClouds(ro, rd, 1e30, tc, cc, cm)) {
           vec3 pc = ro + rd * tc;
-          L += beta * cloudColor(pc, cloudNormal(pc, cc, cm), rd, tc);
+          { vec3 c = beta * cloudColor(pc, cloudNormal(pc, cc, cm), rd, tc); L += c; passAdd(c, bounce, PASS_CLOUDS, 1u); }
           writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
           break;
         }
@@ -2048,13 +2101,13 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
 #endif
       if (envOn() && primary && (fu.flags & FLAG_ENV_VISIBLE) == 0u) {
         // El HDRI solo ilumina: la cámara (y sus reflejos especulares) ven el cielo procedural
-        L += beta * proceduralSkyY(rd, skyD.y, true);
+        { vec3 c = beta * proceduralSkyY(rd, skyD.y, true); L += c; passAdd(c, bounce, PASS_ENV, 1u); }
       } else if (envOn()) {
         float wEnv = (neeDone && !specular) ? powerHeuristic(lastPdf, envPdf(rd)) : 1.0;
-        L += beta * envRadiance(skyD) * wEnv;
-        if (specular) L += beta * sunDisk(rd);
+        { vec3 c = beta * envRadiance(skyD) * wEnv; L += c; passAdd(c, bounce, PASS_ENV, 1u); }
+        if (specular) { vec3 c = beta * sunDisk(rd); L += c; passAdd(c, bounce, PASS_ENV, 1u); }
       } else {
-        L += beta * proceduralSkyY(rd, skyD.y, specular);
+        { vec3 c = beta * proceduralSkyY(rd, skyD.y, specular); L += c; passAdd(c, bounce, PASS_ENV, 1u); }
       }
       writeGuides(g, vec3(1.0), -rd, 1.0, ro + rd * 1e4, vec3(0.0));
       break;
@@ -2095,6 +2148,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       emissiveHere = Le * wMis;
 #if !SHARC_UPDATE
       L += beta * emissiveHere;
+      passAdd(beta * emissiveHere, bounce, PASS_EMIT, 1u);
 #endif
     }
 
@@ -2146,7 +2200,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         m.type = MAT_OPAQUE;
         tx = vec4(paint, 1.0);
       } else if (ng.y > 0.9 && specular && !sparkleDone && waterCozy()) {
-        L += beta * waterSparkles(pw, ocean);
+        { vec3 c = beta * waterSparkles(pw, ocean); L += c; passAdd(c, bounce, PASS_GLOSS_DIR, 1u); }
         sparkleDone = true;
       }
     }
@@ -2188,10 +2242,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       if (++passes > 24u) break;
       footW += footA * t;
       if (rnd(seed) < F) {
+        passSetLobe(2u, bounce);
         rd = reflect(rd, nfw);
         if (dot(rd, nf) <= 0.0) rd -= 2.0 * dot(rd, nf) * nf;  // la ola la mandó bajo la superficie
         ro = offsetRay(pr, nf);
       } else {
+        passSetLobe(3u, bounce);
         rd = refract(rd, nfw, eta);
         if (dot(rd, nf) >= 0.0) rd -= 2.0 * dot(rd, nf) * nf;
         rd = normalize(rd);
@@ -2207,8 +2263,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       // Lámina fina: reflexión de Fresnel o paso recto teñido
       float F = fresnelDielectric(cosI, 1.0 / 1.5);
       if (rnd(seed) < F) {
+        passSetLobe(2u, bounce);
         rd = reflect(rd, nf); ro = offsetRay(p, nf); specular = true;
       } else {
+        passSetLobe(3u, bounce);
         beta *= surfaceTransmittance(m, tx) / 0.96;
         ro = offsetRay(p, -nf);
       }
@@ -2233,6 +2291,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       emissiveHere += Le;
 #if !SHARC_UPDATE
       L += beta * Le;
+      passAdd(beta * Le, bounce, PASS_EMIT, 1u);
 #endif
     }
     {
@@ -2252,6 +2311,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         vec3 cached;
         if (SharcGetCachedRadiance(sp, hd, cached, false)) {
           L += beta * cached;
+          passAdd(beta * cached, bounce, PASS_DIFF_IND, 2u);
           break;
         }
       }
@@ -2275,6 +2335,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       if (cosS > 0.0 && dot(nf, ld) > 0.0) {
         vec3 tr = traceShadow(po, ld, 1e30);
         L += beta * f * fu.sunRadiance.rgb * cosS * tr;
+        passNee(beta * f * fu.sunRadiance.rgb * cosS * tr, surf, wo, ld, f, bounce);
       }
     }
 
@@ -2289,6 +2350,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         vec3 tr = traceShadow(po, ld, 1e30);
         float wMis = powerHeuristic(pdfE, pdfB);
         L += beta * f * envRadiance(ld) * cosS * tr * wMis / pdfE;
+        passNee(beta * f * envRadiance(ld) * cosS * tr * wMis / pdfE, surf, wo, ld, f, bounce);
       }
     }
 
@@ -2311,6 +2373,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
             vec3 f = evalSurface(surf, wo, wi, pdfB);
             vec3 tr = traceShadow(po, wi, dist * 0.999);
             L += beta * f * ls.Le * (cosS * cosL / d2) * r.W * tr;
+            passNee(beta * f * ls.Le * (cosS * cosL / d2) * r.W * tr, surf, wo, wi, f, bounce);
           }
         }
       }
@@ -2329,6 +2392,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
         vec3 tr = traceShadow(po, wi, dist * 0.999);
         float wMis = powerHeuristic(pdfL, pdfB);
         L += beta * f * ls.Le * cosS * tr * wMis / pdfL;
+        passNee(beta * f * ls.Le * cosS * tr * wMis / pdfL, surf, wo, wi, f, bounce);
       }
     }
 
@@ -2347,6 +2411,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     float bpdf;
     rd = sampleSurface(surf, wo, nf, seed, bw, bpdf);
     if (bpdf <= 0.0 || maxComp(bw) <= 0.0) break;
+    passSetLobe(gSampledSpec ? 2u : 1u, bounce);
     lastPdf = max(bpdf, 1e-6);
     footW = footprint; footA = surf.spec && surf.alpha < 0.2 ? 0.0 : 0.1;  // reflejo nítido: el haz no se abre
     beta *= bw;
@@ -2555,6 +2620,7 @@ void renderMain() {
   Guides gTmp;
 
   uint spp = max(fu.samplesPerFrame, 1u);
+  gPassPix = pixIdx;
   for (uint s = 0u; s < spp; ++s) {
     // Jitter aleatorio al acumular; secuencia Halton fija (desde CPU) para DLSS-RR
     vec3 ro, rd;
@@ -2563,6 +2629,20 @@ void renderMain() {
     gSampleIndex = s;
     if (s == 0u) radiance = tracePath(ro, rd, seed, g, restirOn ? pixIdx : RES_INVALID);
     else { gTmp.written = true; radiance = tracePath(ro, rd, seed, gTmp, RES_INVALID); }
+    if (kRenderPasses) {  // el mismo descarte y recorte que la imagen, por canal, en cada pase
+      const bool bad = any(isnan(radiance)) || any(isinf(radiance));
+      const vec3 cl = min(radiance, vec3(256.0));
+      const vec3 k = bad ? vec3(0.0) : vec3(radiance.x > 0.0 ? cl.x / radiance.x : 1.0,
+                                           radiance.y > 0.0 ? cl.y / radiance.y : 1.0,
+                                           radiance.z > 0.0 ? cl.z / radiance.z : 1.0);
+      PassBuf pb = PassBuf(fu.passAddr.xy);
+      const uint np = fu.passAddr.z;
+      const bool first = s == 0u && !(accumulate && fu.accumulated != 0u);
+      for (uint i = 0u; i < uint(PASS_COUNT); ++i) {
+        const vec4 prev = first ? vec4(0.0) : pb.v[i * np + pixIdx];
+        pb.v[i * np + pixIdx] = prev + vec4(pb.v[(uint(PASS_COUNT) + i) * np + pixIdx].xyz * k, 1.0);
+      }
+    }
     if (any(isnan(radiance)) || any(isinf(radiance))) radiance = vec3(0.0);
     radiance = min(radiance, vec3(256.0));  // anti-fireflies conservador
     sum += radiance;

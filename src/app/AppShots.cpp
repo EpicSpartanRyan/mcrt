@@ -132,6 +132,8 @@ void App::setShotsSource(const std::string& input, const std::string& zone) {
   for (char& c : key) c = char(std::tolower(static_cast<unsigned char>(c)));
 #endif
   shotsKey_ = key + (zone.empty() ? "" : "|" + zone);
+  sourceInput_ = input;
+  sourceZone_ = zone;
   shotsStem_ = pathToUtf8(u8path(input).stem());
 }
 

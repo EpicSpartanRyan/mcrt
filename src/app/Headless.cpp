@@ -1,5 +1,7 @@
 #include "app/Headless.h"
 
+#include "app/ExportExtras.h"
+#include "app/PassExport.h"
 #include "app/FrameSetup.h"
 #include "convert/Process.h"
 #include "renderer/ImageExport.h"
@@ -254,6 +256,7 @@ int runHeadless(const HeadlessOptions& o) {
     RenderTarget target;
     VkExtent2D size{uint32_t(o.width), uint32_t(o.height)};
     tracer.createTarget(target, size, size);
+    if (o.passes && !tracer.enablePasses(target, true, err)) std::fprintf(stderr, "[pases] %s\n", err.c_str());
     if (settings.curvedWorld) {
       std::printf("[headless] mundo esférico: preparando sus pipelines...\n");
       tracer.waitCurvePipelines();
@@ -307,13 +310,33 @@ int runHeadless(const HeadlessOptions& o) {
     VkCommandBuffer cmd = ctx.beginOneTime();
     tracer.recordPost(cmd, target, makePostParams(settings, src), src, makeBloomParams(settings));
     ctx.endOneTime(cmd);
-    if (saveImagePng(ctx, target.ldr, o.output, err)) {
+    std::string zoneKey;  // como las tomas: "world ..." o "zone ..." (vacío = archivo entero)
+    if (ext == ".zip")
+      zoneKey = "world " + o.world.dimension + " " + std::to_string(o.world.x0) + " " + std::to_string(o.world.z0) + " " +
+                std::to_string(o.world.x1) + " " + std::to_string(o.world.z1) + " " + std::to_string(o.world.minY) + " " +
+                std::to_string(o.world.maxY);
+    else if (o.hasZone)
+      zoneKey = "zone " + std::to_string(o.zone.x0) + " " + std::to_string(o.zone.z0) + " " + std::to_string(o.zone.x1) +
+                " " + std::to_string(o.zone.z1);
+    const std::string meta = settings.exportMetadata
+                                 ? exportMetadataText(settings, cam, pathToUtf8(fs::absolute(u8path(o.input))), zoneKey, "")
+                                 : std::string();
+    if (saveImagePng(ctx, target.ldr, o.output, err, meta)) {
       std::printf("[headless] %s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n", o.output.c_str(),
                   o.width, o.height, done, secs, gpuMs / float(done),
                   src == PostSource::Optix ? ", OptiX" : "");
       rc = 0;
     } else {
       std::fprintf(stderr, "ERROR: %s\n", err.c_str());
+    }
+    if (o.passes && rc == 0) {
+      PassCheck pc;
+      const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
+      if (exportPassesPsd(ctx, tracer, target, psd, exr, pc, err))
+        std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)\n", psd.c_str(), exr.c_str(),
+                    pc.maxErr, pc.relErr);
+      else
+        std::fprintf(stderr, "[pases] PSD no exportado: %s\n", err.c_str()), rc = 1;
     }
     tracer.destroyTarget(target);
     optix.destroy();

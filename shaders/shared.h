@@ -140,7 +140,21 @@ struct FrameUniforms {
   vec4  pbrParams;    // LabPBR: x = fuerza del normal map, y = emisión del pack, z = AO, w = especular (1/0)
   vec4  lensParams;   // x = aspas (0 = redondo), y = rotación (rad), z = ratio anamórfico, w = clip start (bloques)
   uvec4 probeAddr;    // sonda de distancias: xy = buffer (dirección), z = nº de puntos (solo la usa probe.comp)
+  uvec4 passAddr;     // pases de render (exportación): xy = buffer (dirección), z = nº de píxeles (0 = sin pases)
 };
+
+// Pases de luz de la exportación (PSD): orden del buffer y de las capas, de abajo arriba
+#define PASS_DIFF_DIR   0
+#define PASS_DIFF_IND   1
+#define PASS_GLOSS_DIR  2
+#define PASS_GLOSS_IND  3
+#define PASS_TRANS_DIR  4
+#define PASS_TRANS_IND  5
+#define PASS_VOLUME     6
+#define PASS_CLOUDS     7
+#define PASS_EMIT       8
+#define PASS_ENV        9
+#define PASS_COUNT      10
 
 struct PostParams {   // push constants del pase de post
   float exposure;     // EV

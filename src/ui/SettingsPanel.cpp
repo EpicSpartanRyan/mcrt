@@ -480,6 +480,13 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     s.exportWidth = std::clamp(s.exportWidth, 0, 3840);
     s.exportHeight = std::clamp(s.exportHeight, 0, 2160);
     ImGui::SliderInt("Muestras PNG", &s.exportSamples, 16, 8192, "%d", ImGuiSliderFlags_Logarithmic);
+    ImGui::Checkbox("Guardar ajustes en el PNG", &s.exportMetadata);
+    help("Escena, zona, cámara, enfoque y todos los ajustes dentro del PNG: arrástralo a mcrt para volver a ese render.");
+    ImGui::Checkbox("Exportar también PSD y EXR con pases", &s.exportPasses);
+    help("Junto al PNG, un PSD de 32 bits (lineal) con los pases de luz: difuso, glossy y transmisión (directo e\n"
+         "indirecto), volumen, nubes, emisión y entorno. En modo Sobreexponer lineal (añadir) suman la imagen antes\n"
+         "del tonemapping; arriba va la imagen final de mcrt y debajo, ocultas, albedo, normal y profundidad.\n"
+         "Y un EXR multicapa (half) con lo mismo; su imagen principal es la suma de los pases (HDR). Sin denoiser.");
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
     char exportText[64];
     if (st.shotCount > 1) std::snprintf(exportText, sizeof(exportText), "Exportar PNGs (%d tomas)...", st.shotCount);

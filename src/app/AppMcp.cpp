@@ -2,6 +2,7 @@
 // (arriba a la izquierda) con el prompt y la configuración para copiar en el cliente del agente.
 #include "app/App.h"
 #include "app/AppPaths.h"
+#include "app/PassExport.h"
 #include "app/CaptureGuides.h"
 #include "convert/Process.h"
 #include "mcp/McpServer.h"
@@ -621,7 +622,7 @@ void App::registerMcpTools() {
       {"open_file", "Abrir archivo",
        "Abre un archivo como si se arrastrara a la ventana: escenas .schem .schematic .litematic .nbt .mcstructure "
        ".glb; mundos Java .zip (se convierte una zona: world.center_x/center_z/radius/min_y/max_y, por defecto "
-       "alrededor del spawn; sin límite de tamaño, las zonas grandes se convierten por baldosas); HDRI .hdr (activa la iluminación por HDRI); presets .json. Rutas relativas: a la carpeta "
+       "alrededor del spawn; sin límite de tamaño, las zonas grandes se convierten por baldosas); HDRI .hdr (activa la iluminación por HDRI); presets .json; PNG exportados por mcrt (restaura su escena con la zona, la cámara y todos los ajustes). Rutas relativas: a la carpeta "
        "de mcrt (p. ej. samples/demo_house.schem, presets/atardecer.json, hdri/quarry_01_1k.hdr). Con wait=true "
        "(por defecto) espera a que la escena esté lista.",
        {{"type", "object"},
@@ -649,6 +650,12 @@ void App::registerMcpTools() {
          if (!fs::is_regular_file(u8path(path), ec)) return mcpError("No existe el archivo: " + path);
 
          json started = onMain([this, path, ext, args]() -> json {
+           if (ext == ".png") {  // PNG exportado por mcrt: su escena, cámara y ajustes
+             const uint64_t serial = convertSerial_;
+             openFile(path);
+             if (converter_.busy()) return {{"kind", "scene"}, {"serial", serial}, {"message", stats_.message}};
+             return {{"kind", "png"}, {"message", stats_.message}};
+           }
            if (ext == ".hdr" || ext == ".json") {
              openFile(path);
              return {{"kind", ext == ".hdr" ? "hdri" : "preset"}, {"message", stats_.message}};
@@ -687,6 +694,10 @@ void App::registerMcpTools() {
          if (started.contains("error")) return mcpError(started["error"].get<std::string>());
          const std::string kind = started["kind"];
          if (kind == "preset") return mcpJson(started);
+         if (kind == "png") {
+           const std::string m = started["message"];
+           return mcpJson(started, m.rfind("Ajustes", 0) != 0);
+         }
          if (kind == "hdri") {
            // El HDRI se carga en el siguiente frame
            json r = waitFor([this]() -> json {
@@ -834,7 +845,9 @@ void App::registerMcpTools() {
   srv.addTool({"export_png", "Exportar PNG",
                "Renderiza y guarda un PNG final (hasta 3840x2160) con la cámara y los ajustes actuales, acumulando "
                "'samples' muestras por píxel (OptiX se aplica si está activo). Ruta relativa = carpeta Imágenes/mcrt. "
-               "Con wait=true (por defecto) devuelve cuando el archivo está escrito.",
+               "Con wait=true (por defecto) devuelve cuando el archivo está escrito. Con passes=true (por defecto) "
+               "escribe también <nombre>_pases.psd (32 bits lineal) y <nombre>_pases.exr (multicapa, half): capas de luz que se suman (difuso, glossy, "
+               "transmisión directos/indirectos, volumen, nubes, emisión, entorno), utilidades ocultas y la final.",
                {{"type", "object"},
                 {"properties",
                  {{"path", str("Archivo .png de salida (por defecto mcrt_render_<fecha>.png)")},
@@ -842,6 +855,7 @@ void App::registerMcpTools() {
                   {"height", integer("Alto (por defecto settings.export.height)", 16, 2160)},
                   {"samples", integer("Muestras por píxel (por defecto settings.export.samples)", 1, 1048576)},
                   {"wait", boolean("Esperar a que termine (por defecto true)")},
+                  {"passes", boolean("Exportar también el PSD y el EXR con pases de render (por defecto true)")},
                   {"timeout_s", num("Espera máxima en segundos (por defecto 1800)", 1, 7200)}}}},
                false,
                [this, onMain, waitFor](const json& args) {
@@ -853,7 +867,7 @@ void App::registerMcpTools() {
                    uint32_t w = uint32_t(args.value("width", settings_.exportWidth > 0 ? settings_.exportWidth : 1920));
                    uint32_t h = uint32_t(args.value("height", settings_.exportHeight > 0 ? settings_.exportHeight : 1080));
                    uint32_t spp = uint32_t(std::max(1, args.value("samples", settings_.exportSamples)));
-                   if (!startExport(path, w, h, spp)) return {{"error", stats_.message}};
+                   if (!startExport(path, w, h, spp, args.value("passes", true) ? 1 : 0)) return {{"error", stats_.message}};
                    return {{"path", path}, {"width", export_.target.renderSize.width},
                            {"height", export_.target.renderSize.height}, {"samples", export_.total},
                            {"restir", export_.restirNote}};
@@ -862,11 +876,17 @@ void App::registerMcpTools() {
                  if (!args.value("wait", true)) return mcpJson({{"started", st}, {"note", "Progreso en get_state.export"}});
                  json done = waitFor([this]() -> json {
                    if (export_.active) return nullptr;
-                   return {{"message", stats_.message}};
+                   json r = {{"message", stats_.message}};
+                   if (!export_.psdPath.empty()) {
+                     r["psd"] = export_.psdPath;
+                     r["exr"] = passesExrPath(export_.path);
+                   }
+                   return r;
                  }, args.value("timeout_s", 1800.0));
                  if (done.is_null()) return mcpJson({{"started", st}, {"note", "Sigue exportando: consulta get_state.export"}});
                  bool ok = done["message"].get<std::string>().rfind("PNG exportado", 0) == 0;
                  st["message"] = done["message"];
+                 if (done.contains("psd")) st["psd"] = done["psd"], st["exr"] = done["exr"];
                  return mcpJson(st, !ok);
                }});
 

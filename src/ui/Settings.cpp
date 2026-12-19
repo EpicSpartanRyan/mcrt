@@ -115,7 +115,8 @@ static json settingsToJson(const RenderSettings& s) {
                {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast},
                {"warmth", s.warmth}, {"bloom", s.bloom}, {"bloomIntensity", s.bloomIntensity}, {"bloomThreshold", s.bloomThreshold},
                {"bloomRadius", s.bloomRadius}, {"bloomLocalContrast", s.bloomLocalContrast}};
-  j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples}};
+  j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples},
+                 {"metadata", s.exportMetadata}, {"passes", s.exportPasses}};
   return j;
 }
 
@@ -216,6 +217,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
     if (j.contains("export")) {
       auto& o = j["export"];
       get(o, "width", s.exportWidth); get(o, "height", s.exportHeight); get(o, "samples", s.exportSamples);
+      get(o, "metadata", s.exportMetadata); get(o, "passes", s.exportPasses);
     }
   } catch (const std::exception& e) {
     error = std::string("Tipos inválidos: ") + e.what();

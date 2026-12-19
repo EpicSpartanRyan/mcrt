@@ -20,6 +20,7 @@ struct HeadlessOptions {
   bool  hasTarget = false;
   float target[3] = {0, 0, 0};  // punto al que mira la cámara (coordenadas de la escena)
   bool optix = false, offline = false, validation = false;
+  bool passes = false;  // --passes: también <salida>_pases.psd y la comprobación de que suman la imagen
   WorldSelection world;
 };
 

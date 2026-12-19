@@ -54,6 +54,8 @@ struct RenderTarget {
   uint32_t   sliceSpp = 1;
   bool       sliceAccumulate = false, sliceRestir = false;
   uint32_t accumulated = 0;  // muestras acumuladas por píxel
+  // Pases de render (exportación con PSD): 10 vec4 por píxel (rgb sumado, a = muestras); vacío = sin pases
+  Buffer passes;
   uint32_t frameIndex = 0;
   bool     valid() const { return accum.image != VK_NULL_HANDLE; }
 };
@@ -78,12 +80,20 @@ public:
   // Caché de radiancia SHaRC: compilada (MCRT_WITH_SHARC) y soportada por la GPU
   bool sharcAvailable() const { return sharcPipe_ != VK_NULL_HANDLE; }
   const std::string& sharcStatus() const { return sharcStatus_; }
+  // Pases de render: reserva (o libera) su buffer en 't'; desde el siguiente frame el trazado los separa.
+  static uint64_t passBytes(VkExtent2D renderSize);
+  bool enablePasses(RenderTarget& t, bool on, std::string& error);
+  // Media por píxel de cada pase: rgb[(pase * h + y) * w + x] * 3, tamaño de render
+  bool readPasses(RenderTarget& t, std::vector<float>& rgb, std::string& error);
   // Mundo esférico: sus pipelines (specialization constant) se compilan en segundo plano la primera
   // vez que se piden (en frío el driver tarda minutos; luego queda en su caché). Mientras, la vista
   // sale plana y curveStatus() lo dice. Llamar una vez por frame antes de recordTrace: devuelve true
   // el frame en que pasan a usarse (hay que reiniciar la acumulación).
   bool        pollCurvePipelines(bool wanted);
   void        waitCurvePipelines();   // headless: compila (si hace falta) y espera
+  // Pipelines de pases (exportación con PSD): la primera compilación tarda minutos (la caché del driver la
+  // deja en ~1 s después), así que la app la lanza en segundo plano al arrancar
+  void        preparePassPipelines();
   std::string curveStatus() const;
   bool        curvePipelinesReady() const { return curveUsable_; }  // la vista ya sale curvada (si se pide)
   void resetSharc() { sharcNeedsClear_ = true; }
@@ -137,7 +147,10 @@ private:
   void writeTraceDescriptors(RenderTarget& t);
   void recordBloom(VkCommandBuffer cmd, RenderTarget& t, const gpu::PostParams& pp, PostSource src,
                    gpu::BloomParams bp);
-  VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout, bool curvedWorld = false);
+  VkPipeline createComputePipeline(const std::string& spv, VkPipelineLayout layout, bool curvedWorld = false,
+                                   bool renderPasses = false);
+  // Variantes del trazado con los pases (constant_id 1): [mundo esférico * 2 + SHaRC], bajo demanda
+  VkPipeline passPipes_[4] = {};
   void       buildCurvePipelines();   // hilo de fondo
 
   VulkanContext* ctx_ = nullptr;
@@ -158,6 +171,7 @@ private:
   std::string       shaderDir_;
   std::atomic<int>  curveState_{0};   // 0 sin pedir, 1 compilando, 2 listos, 3 fallo
   std::future<void> curveJob_;
+  std::future<void> passJob_;
   bool              curveUsable_ = false;  // solo el hilo principal: recordTrace los usa
   VkPipeline        traceCurvePipe_ = VK_NULL_HANDLE, sharcCurvePipe_ = VK_NULL_HANDLE, sharcUpdateCurvePipe_ = VK_NULL_HANDLE;
   VkPipeline        restirCurvePipes_[2] = {};  // inicial y temporal (el espacial no usa la curva)

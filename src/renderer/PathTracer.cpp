@@ -56,7 +56,8 @@ constexpr VkImageUsageFlags kStorage =
     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 }  // namespace
 
-VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipelineLayout layout, bool curvedWorld) {
+VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipelineLayout layout, bool curvedWorld,
+                                             bool renderPasses) {
   auto code = readSpirv(spvPath);
   if (code.empty()) return VK_NULL_HANDLE;
   VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -69,11 +70,11 @@ VkPipeline PathTracer::createComputePipeline(const std::string& spvPath, VkPipel
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   ci.stage.module = mod;
   ci.stage.pName = "main";
-  // constant_id 0 (kCurvedWorld en pathtrace.glsl): los shaders que no lo declaran lo ignoran
-  const VkBool32 curveValue = curvedWorld ? VK_TRUE : VK_FALSE;
-  const VkSpecializationMapEntry curveEntry{0, 0, sizeof(VkBool32)};
-  const VkSpecializationInfo spec{1, &curveEntry, sizeof(VkBool32), &curveValue};
-  if (curvedWorld) ci.stage.pSpecializationInfo = &spec;
+  // constant_id 0 (kCurvedWorld) y 1 (kRenderPasses) de pathtrace.glsl: los shaders que no los declaran los ignoran
+  const VkBool32 values[2] = {curvedWorld ? VK_TRUE : VK_FALSE, renderPasses ? VK_TRUE : VK_FALSE};
+  const VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
+  const VkSpecializationInfo spec{2, entries, sizeof(values), values};
+  if (curvedWorld || renderPasses) ci.stage.pSpecializationInfo = &spec;
   ci.layout = layout;
   VkPipeline pipe;
   VK_CHECK(vkCreateComputePipelines(ctx_->device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe));
@@ -125,6 +126,19 @@ bool PathTracer::pollCurvePipelines(bool wanted) {
     return curveUsable_;
   }
   return false;
+}
+
+void PathTracer::preparePassPipelines() {
+  if (passJob_.valid() || !tracePipe_) return;
+  passJob_ = std::async(std::launch::async, [this] {
+    std::future<VkPipeline> sharc;  // los dos a la vez: el driver compila cada uno en su hilo
+    if (sharcPipe_)
+      sharc = std::async(std::launch::async, [this] {
+        return createComputePipeline(shaderDir_ + "/pathtrace_sharc.comp.spv", tracePipeLayout_, false, true);
+      });
+    passPipes_[0] = createComputePipeline(shaderDir_ + "/pathtrace.comp.spv", tracePipeLayout_, false, true);
+    if (sharc.valid()) passPipes_[1] = sharc.get();
+  });
 }
 
 void PathTracer::waitCurvePipelines() {
@@ -254,6 +268,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
 void PathTracer::destroy() {
   if (!ctx_) return;
   if (curveJob_.valid()) curveJob_.wait();  // no destruir nada mientras se compilan los del mundo esférico
+  if (passJob_.valid()) passJob_.wait();
   VkDevice dev = ctx_->device;
   vkDeviceWaitIdle(dev);
   clearScene();
@@ -266,7 +281,8 @@ void PathTracer::destroy() {
   vkDestroyDescriptorPool(dev, pool_, nullptr);
   for (auto p : {tracePipe_, postPipe_, bloomPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
                  sharcUpdatePipe_, sharcResolvePipe_, traceCurvePipe_, sharcCurvePipe_, sharcUpdateCurvePipe_,
-                 restirCurvePipes_[0], restirCurvePipes_[1], probePipe_, probeCurvePipe_})
+                 restirCurvePipes_[0], restirCurvePipes_[1], probePipe_, probeCurvePipe_, passPipes_[0], passPipes_[1],
+                 passPipes_[2], passPipes_[3]})
     if (p) vkDestroyPipeline(dev, p, nullptr);
   for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) destroyBuffer(*ctx_, *b);
   for (auto l : {tracePipeLayout_, postPipeLayout_, bloomPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
@@ -631,6 +647,7 @@ void PathTracer::destroyTarget(RenderTarget& t) {
   for (const TargetImage& ti : kTargetImages) destroyImage(*ctx_, t.*ti.member);
   for (Image* img : bloomImages(t)) destroyImage(*ctx_, *img);
   destroyBuffer(*ctx_, t.uniforms);
+  destroyBuffer(*ctx_, t.passes);
   for (Buffer* b : restirBuffers(t, RestirMemory::Full)) destroyBuffer(*ctx_, *b);  // los no reservados están vacíos
   t = RenderTarget{};
 }
@@ -750,9 +767,25 @@ void PathTracer::recordTraceBegin(VkCommandBuffer cmd, RenderTarget& t, gpu::Fra
   // entonces, o si fallaron, la vista sale plana y curveStatus() lo dice)
   const bool curve = (fu.flags & FLAG_CURVE) != 0u && curveUsable_;
   if (!curve) fu.flags &= ~FLAG_CURVE;
+  // Pases de render: variantes con constant_id 1 (se compilan la primera vez que se piden)
+  VkPipeline passTrace = VK_NULL_HANDLE, passSharc = VK_NULL_HANDLE;
+  if (t.passes.buffer) {
+    if (passJob_.valid()) passJob_.wait();  // los de segundo plano (si la exportación empezó antes de acabar)
+    const int base = curve ? 2 : 0;
+    if (!passPipes_[base])
+      passPipes_[base] = createComputePipeline(shaderDir_ + "/pathtrace.comp.spv", tracePipeLayout_, curve, true);
+    if (useSharc && !passPipes_[base + 1])
+      passPipes_[base + 1] = createComputePipeline(shaderDir_ + "/pathtrace_sharc.comp.spv", tracePipeLayout_, curve, true);
+    passTrace = passPipes_[base];
+    passSharc = passPipes_[base + 1];
+    const uint32_t np = t.renderSize.width * t.renderSize.height;
+    if (passTrace && (!useSharc || passSharc))
+      fu.passAddr = glm::uvec4(uint32_t(t.passes.address), uint32_t(t.passes.address >> 32), np, 0u);
+  }
   std::memcpy(t.uniforms.mapped, &fu, sizeof(fu));
-  VkPipeline tracePipe = curve ? traceCurvePipe_ : tracePipe_;
-  VkPipeline sharcPipe = curve ? sharcCurvePipe_ : sharcPipe_;
+  const bool passOn = fu.passAddr.z > 0u;
+  VkPipeline tracePipe = passOn ? passTrace : curve ? traceCurvePipe_ : tracePipe_;
+  VkPipeline sharcPipe = passOn ? passSharc : curve ? sharcCurvePipe_ : sharcPipe_;
   VkPipeline sharcUpdatePipe = curve ? sharcUpdateCurvePipe_ : sharcUpdatePipe_;
   const VkPipeline restirPipes[3] = {curve ? restirCurvePipes_[0] : restirPipes_[0],
                                      curve ? restirCurvePipes_[1] : restirPipes_[1], restirPipes_[2]};
@@ -936,6 +969,72 @@ bool PathTracer::probe(RenderTarget& t, const std::vector<glm::vec2>& pixels, st
     std::memcpy(&h.triangle, &r[7], sizeof(uint32_t));
     h.uv = glm::vec2(r[8], r[9]);
   }
+  return true;
+}
+
+uint64_t PathTracer::passBytes(VkExtent2D s) {
+  return uint64_t(s.width) * s.height * PASS_COUNT * 32u;  // acumulado + muestra en curso
+}
+
+bool PathTracer::enablePasses(RenderTarget& t, bool on, std::string& error) {
+  if (!on) {
+    if (t.passes.buffer) {
+      vkDeviceWaitIdle(ctx_->device);
+      destroyBuffer(*ctx_, t.passes);
+    }
+    return true;
+  }
+  if (t.passes.buffer) return true;
+  if (!t.valid()) {
+    error = "sin imagen de render";
+    return false;
+  }
+  t.passes = createBuffer(*ctx_, passBytes(t.renderSize), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          MemoryUsage::GpuOnly);
+  if (!t.passes.buffer) {
+    error = "no hay VRAM para el buffer de pases";
+    return false;
+  }
+  return true;
+}
+
+bool PathTracer::readPasses(RenderTarget& t, std::vector<float>& rgb, std::string& error) {
+  if (!t.passes.buffer) {
+    error = "los pases no estaban activos";
+    return false;
+  }
+  VkDevice dev = ctx_->device;
+  VK_CHECK(vkDeviceWaitIdle(dev));
+  gpu::FrameUniforms fu;
+  std::memcpy(&fu, t.uniforms.mapped, sizeof(fu));
+  if (fu.passAddr.z == 0u) {
+    error = "no se pudieron compilar los shaders de pases";
+    return false;
+  }
+  const VkDeviceSize bytes = t.passes.size / 2;  // solo la mitad acumulada
+  Buffer staging = createBuffer(*ctx_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuToCpu);
+  if (!staging.mapped) {
+    destroyBuffer(*ctx_, staging);
+    error = "sin memoria para leer los pases";
+    return false;
+  }
+  VkCommandBuffer cmd = ctx_->beginOneTime();
+  memoryBarrier(cmd);
+  const VkBufferCopy region{0, 0, bytes};
+  vkCmdCopyBuffer(cmd, t.passes.buffer, staging.buffer, 1, &region);
+  memoryBarrier(cmd);
+  ctx_->endOneTime(cmd);
+  const size_t np = size_t(t.renderSize.width) * t.renderSize.height;
+  const float* src = static_cast<const float*>(staging.mapped);
+  rgb.assign(np * PASS_COUNT * 3, 0.0f);
+  for (size_t i = 0; i < np * PASS_COUNT; ++i) {
+    const float* v = src + i * 4;
+    const float n = v[3] > 0.0f ? 1.0f / v[3] : 0.0f;
+    rgb[i * 3 + 0] = v[0] * n;
+    rgb[i * 3 + 1] = v[1] * n;
+    rgb[i * 3 + 2] = v[2] * n;
+  }
+  destroyBuffer(*ctx_, staging);
   return true;
 }
 
