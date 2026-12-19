@@ -284,5 +284,6 @@ mcrt's own code is under the [MIT license](LICENSE). Release packages also conta
   - The DLSS SDK license requires attributing its use in the app's *About* box, which is in the panel.
   - Using NVIDIA logos in marketing needs NVIDIA's approval.
 - **Minecraft assets** aren't redistributed; mcschemora downloads them on first use.
+- **Inspiration:** three effects are modelled on Minecraft shader packs, with thanks to their authors: the stylized clouds on [Rethinking Voxels](https://modrinth.com/shader/rethinking-voxels) by gri573, the edge highlight on the "Dungeons" mode of [Super Duper Vanilla](https://modrinth.com/shader/super-duper-vanilla) by Eldeston, and the volumetric light on [Sildur's Vibrant Shaders](https://sildurs-shaders.github.io) by Sildur. mcrt doesn't ship these packs.
 - **Texture packs** aren't redistributed either: each one belongs to its authors and is used under its own terms (Vanilla Mashup is All Rights Reserved and Bare Bones forbids reuploads). Download them from their official pages: [Bare Bones PBR](https://www.curseforge.com/minecraft/texture-packs/bare-bones-pbr-x128), [Vanilla Mashup (PBR)](https://modrinth.com/resourcepack/vanilla-mashup-pbr). The `texture-packs/` folder is gitignored.
 </details>
