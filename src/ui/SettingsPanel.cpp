@@ -417,10 +417,44 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
 
   // --- Cámara ----------------------------------------------------------------------
   if (ImGui::CollapsingHeader("Cámara")) {
+    float focal = s.focalLengthMm();
+    if (ImGui::SliderFloat("Distancia focal", &focal, 8.0f, 300.0f, "%.0f mm", ImGuiSliderFlags_Logarithmic))
+      s.setFocalLengthMm(focal);
+    help("Como en Blender, con un sensor full frame de 24 mm de alto: es lo mismo que el FOV vertical.");
     ImGui::SliderFloat("FOV", &s.fov, 10.0f, 120.0f, "%.0f°");
-    ImGui::SliderFloat("Apertura (DOF)", &s.aperture, 0.0f, 1.0f, "%.3f");
-    ImGui::SliderFloat("Distancia de enfoque", &s.focusDistance, 0.5f, 500.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
-    help("Haz click (sin arrastrar) sobre la imagen para enfocar ese punto.");
+    ImGui::Checkbox("Profundidad de campo", &s.dof);
+    help("Lente fina: 1 bloque = 1 m. Con f-stop bajos (f/0.05) una construcción se ve como una maqueta;\n"
+         "los de una cámara real (f/1.4 en adelante) apenas desenfocan a escala de bloques.");
+    ImGui::BeginDisabled(!s.dof);
+    ImGui::SliderFloat("f-stop", &s.fStop, 0.01f, 4.0f, "f/%.3g", ImGuiSliderFlags_Logarithmic);
+    if (s.dof) ImGui::TextDisabled("Radio de la lente: %.3g bloques", s.lensRadius());
+    {
+      const int prev = s.blades;
+      ImGui::SliderInt("Aspas", &s.blades, 0, 16, s.blades < 3 ? "redonda" : "%d");
+      if (s.blades > 0 && s.blades < 3) s.blades = prev >= 3 ? 0 : 3;  // 1 y 2 aspas no son un polígono
+    }
+    ImGui::BeginDisabled(s.blades < 3);
+    ImGui::SliderFloat("Rotación de aspas", &s.bladeRotation, -180.0f, 180.0f, "%.0f°");
+    ImGui::EndDisabled();
+    ImGui::SliderFloat("Ratio", &s.apertureRatio, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+    help("Anamórfico: 1 = bokeh redondo; otro valor lo estira (como el Ratio de Blender).");
+    ImGui::EndDisabled();
+    if (s.focusMode == 1) {
+      ImGui::Text("Enfoque fijo en (%.1f, %.1f, %.1f)", s.focusPoint.x, s.focusPoint.y, s.focusPoint.z);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Soltar")) s.focusMode = 0;
+      if (!st.focusStatus.empty()) ImGui::TextWrapped("%s", st.focusStatus.c_str());
+    }
+    if (ImGui::SliderFloat("Distancia de enfoque", &s.focusDistance, 0.1f, 1000.0f, "%.2f", ImGuiSliderFlags_Logarithmic))
+      s.focusMode = 0;  // a mano: deja de seguir el punto
+    help("Clic (sin arrastrar) sobre la imagen: fija el enfoque en ese punto del mundo; al mover la cámara\n"
+         "la distancia lo sigue. Cada toma guarda su propio enfoque.");
+    ImGui::SliderFloat("Clip start", &s.clipStart, 0.0f, 100.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SliderFloat("Clip end", &s.clipEnd, 1.0f, 100000.0f, s.clipEnd >= 99999.0f ? "sin límite" : "%.0f",
+                       ImGuiSliderFlags_Logarithmic);
+    help("Lo que queda más cerca que el clip start o más lejos que el clip end no lo ve la cámara\n"
+         "(se ve lo de detrás o el cielo). Distancias en el eje de la cámara, en bloques.");
+    s.clipEnd = std::max(s.clipEnd, s.clipStart + 0.01f);
     ImGui::SliderFloat("Velocidad WASD", &s.moveSpeed, 0.1f, 10.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
     ImGui::DragFloat3("Pivote", &cam.target.x, 0.1f);
     ImGui::DragFloat("Distancia", &cam.distance, 0.1f, 0.5f, 4000.0f);

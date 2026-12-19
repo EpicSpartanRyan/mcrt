@@ -109,11 +109,22 @@ struct RenderSettings {
   bool  optixDenoiser = true;
   int   optixEveryNFrames = 4;
 
-  // --- Cámara ---
-  float fov = 60.0f;
-  float aperture = 0.0f;          // radio de lente (bloques); 0 = sin DOF
-  float focusDistance = 20.0f;
-  float moveSpeed = 1.0f;
+  // --- Cámara: lente como la de Blender (1 bloque = 1 m, sensor full frame de 24 mm de alto) ---
+  float     fov = 60.0f;              // campo de visión vertical (grados): la focal en mm sale de aquí
+  bool      dof = false;              // profundidad de campo (apagada: cámara estenopeica, todo nítido)
+  float     fStop = 0.05f;            // radio de lente = focal / (2 f-stop)
+  int       blades = 0;               // aspas del diafragma: 0 = redondo, 3-16 = polígono
+  float     bladeRotation = 0.0f;     // grados
+  float     apertureRatio = 1.0f;     // anamórfico: > 1 = bokeh más alto que ancho
+  float     clipStart = 0.0f;         // bloques: los rayos de cámara empiezan aquí (ver a través de lo cercano)
+  float     clipEnd = 100000.0f;      // bloques: más allá, la cámara no ve geometría (>= 1e5 = sin límite)
+  int       focusMode = 0;            // 0 = distancia fija, 1 = punto del mundo (la distancia lo sigue)
+  glm::vec3 focusPoint{0.0f};
+  float     focusDistance = 20.0f;    // en modo punto se recalcula cada frame
+  float     moveSpeed = 1.0f;
+  float focalLengthMm() const;        // a partir de fov
+  void  setFocalLengthMm(float mm);
+  float lensRadius() const;           // bloques; 0 sin profundidad de campo
 
   // --- Post (no reinician la acumulación) ---
   float      exposure = 0.55f;    // EV (+0.55 con ACES 2.0: misma luma media que la curva HDR a 0 EV en demo_house)

@@ -148,6 +148,7 @@ int App::run(const AppOptions& opts) {
       }
       camera_.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings_));  // tras ajustar el océano
       settings_.focusDistance = camera_.distance;
+      settings_.focusMode = 0;  // un punto fijo de la escena anterior no vale aquí (las tomas traen el suyo)
       shotsEnterScene(scene.sourcePath);
       needReset_ = true;
       ++convertSerial_;
@@ -962,10 +963,10 @@ void App::handleInput(float dt) {
       camera_.orbit(float(dx) * kOrbitDegPerPx, float(dy) * kOrbitDegPerPx);
     }
     if (!left && leftDown_ && !dragging_ && view_.valid()) {
-      // Click sin arrastrar: enfocar en ese punto (lee la profundidad en GPU)
+      // Click sin arrastrar: fijar el enfoque en ese punto del mundo (sonda al empezar el frame)
       double sx = x * fw / std::max(1, ww), sy = y * fh / std::max(1, wh);
-      pickX_ = uint32_t(sx * view_.renderSize.width / std::max(1u, view_.outputSize.width));
-      pickY_ = uint32_t(sy * view_.renderSize.height / std::max(1u, view_.outputSize.height));
+      pickU_ = float(sx / std::max(1u, view_.outputSize.width));
+      pickV_ = float(sy / std::max(1u, view_.outputSize.height));
       pickRequested_ = true;
     }
     leftDown_ = left;
@@ -1260,7 +1261,7 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   VK_CHECK(vkResetCommandBuffer(cmd, 0));
   VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
-  // La presentación anterior puede seguir leyendo lo que esta franja escribe (post, DLSS, pick); si
+  // La presentación anterior puede seguir leyendo lo que esta franja escribe (post, DLSS); si
   // solo copió la imagen final y dibujó la UI, la franja no tiene que esperarla
   if (presentReadsTrace_) memoryBarrier(cmd);
 
@@ -1380,13 +1381,18 @@ void App::renderFrame() {
   chunkQueued_ = false;
 
   // Resultados de la vuelta anterior
-  if (pickPending_) {
-    float d = tracer_.pickResult();
-    if (d > 0.01f && d < 1e4f) {
-      settings_.focusDistance = d;
-      stats_.message = "Enfoque a " + std::to_string(d).substr(0, 6) + " bloques";
+  if (pickRequested_) {
+    pickRequested_ = false;
+    PathTracer::ProbeHit hit;
+    std::string perr;
+    char buf[160];
+    if (focusAtImagePoint(pickU_, pickV_, hit, perr)) {
+      std::snprintf(buf, sizeof(buf), "Enfoque fijo en %s a %.1f bloques (lo sigue al mover la cámara)",
+                    focusBlock_.c_str(), hit.depth);
+      stats_.message = buf;
+    } else {
+      stats_.message = "Enfoque sin cambios: " + perr;
     }
-    pickPending_ = false;
   }
   if (!pendingQuickShot_.empty() && view_.valid()) {
     std::string err;
@@ -1431,6 +1437,7 @@ void App::renderFrame() {
   stats_.dlssActive = dlssActive;
   stats_.optixActive = optixActive;
 
+  updateFocusPoint();  // antes del hash: la distancia de un enfoque fijo sigue a la cámara
   uint64_t h = settings_.renderHash();
   if (h != lastHash_ || !(camera_ == lastCamera_)) needReset_ = true;
   // Mundo esférico: el frame en que sus pipelines (compilados en segundo plano) pasan a usarse, la
@@ -1496,10 +1503,9 @@ void App::renderFrame() {
     runPost = postChanged && !midResetFrame;
   }
   runPost = runPost && tracer_.hasScene();
-  const bool doPick = pickRequested_ && tracer_.hasScene();
   // Solo si lee lo trazado espera a la franja en marcha; si no (copia de la imagen + UI) se presenta
   // sin esperarla
-  presentReadsTrace_ = viewFrameDone || runPost || doPick;
+  presentReadsTrace_ = viewFrameDone || runPost;
 
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1523,11 +1529,6 @@ void App::renderFrame() {
     tracer_.recordPost(cmdPresent_, view_, pp, lastSrc_, bp);
     lastPost_ = pp;
     lastBloom_ = bp;
-  }
-  if (doPick) {
-    tracer_.recordPick(cmdPresent_, view_, pickX_, pickY_);
-    pickPending_ = true;
-    pickRequested_ = false;
   }
   if (viewFrameDone) {
     if (lastViewFrameTime_ > 0.0) {

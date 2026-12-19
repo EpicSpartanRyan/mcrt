@@ -243,7 +243,13 @@ int runHeadless(const HeadlessOptions& o) {
     cam.frame(scene.boundsMin, scene.boundsMax, cameraFloorY(settings));  // tras ajustar el océano
     if (o.hasTarget) cam.target = glm::vec3(o.target[0], o.target[1], o.target[2]);
     cam.distance *= o.zoom;
-    settings.focusDistance = cam.distance;
+    if (settings.focusMode == 1) {  // enfoque fijo en un punto (preset): su distancia desde esta cámara
+      const float d = focusPointDepth(settings, cam, settings.curvedWorld, false);
+      if (d > 0.01f) settings.focusDistance = d;
+      else std::printf("[headless] el punto de enfoque queda detrás de la cámara: enfoque a %.2f bloques\n", settings.focusDistance);
+    } else {
+      settings.focusDistance = cam.distance;
+    }
 
     RenderTarget target;
     VkExtent2D size{uint32_t(o.width), uint32_t(o.height)};

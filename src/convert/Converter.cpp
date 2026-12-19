@@ -212,6 +212,7 @@ void Converter::runJob(Producer produceGlb, bool reload) {
     }
     scene->packRequested = pack;
     scene->packRequestedRes = packRes;
+    if (ok) nameAtlasTiles(*scene);  // nombres de bloque para la sonda de enfoque (antes del pack, sobre el atlas vanilla)
     if (ok && !pack.empty()) {
       // Un pack que no se puede aplicar no impide abrir la escena: queda vanilla y se dice por qué
       setStage("Aplicando el texture pack " + texturePackName(pack) + "...");

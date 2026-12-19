@@ -53,6 +53,16 @@ glm::vec2 haltonJitter(uint32_t frame) {
   return {halton(i, 2) - 0.5f, halton(i, 3) - 0.5f};
 }
 
+float focusPointDepth(const RenderSettings& s, const Camera& cam, bool curveActive, bool curveAtEye) {
+  glm::vec3 p = s.focusPoint;
+  if (curveActive) {  // misma caída que curveDrop() en el shader
+    const glm::vec3 c = curveAtEye ? cam.position() : cam.target;
+    const glm::vec2 q(p.x - c.x, p.z - c.z);
+    p.y -= glm::dot(q, q) * 0.5f / std::max(s.planetRadius, 1.0f);
+  }
+  return -(cam.view() * glm::vec4(p, 1.0f)).z;
+}
+
 gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   const RenderSettings& s = *in.settings;
   Camera cam = in.camera;
@@ -65,7 +75,7 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
   fu.projInverse = glm::inverse(proj);
   fu.viewProj = proj * view;
   fu.prevViewProj = in.prevViewProj;
-  fu.camPos = glm::vec4(cam.position(), s.aperture);
+  fu.camPos = glm::vec4(cam.position(), s.lensRadius());
 
   SunSky sky = computeSunSky(s);
   float halfAngle = glm::radians(std::max(0.01f, s.sunSize) * 0.5f);
@@ -93,7 +103,8 @@ gpu::FrameUniforms makeFrameUniforms(const FrameInputs& in) {
     if (s.clouds) ceilY = std::max(ceilY, s.cloudHeight + s.cloudThickness * 2.5f);
     fu.curveParams = glm::vec4(c.x, c.z, 0.5f / std::max(s.planetRadius, 1.0f), ceilY + 1.0f);
   }
-  fu.params = glm::vec4(s.focusDistance, s.emissiveScale, s.skyIntensity, 0.0f);
+  fu.params = glm::vec4(s.focusDistance, s.emissiveScale, s.skyIntensity, s.clipEnd);  // w = clip end
+  fu.lensParams = glm::vec4(float(s.blades), glm::radians(s.bladeRotation), s.apertureRatio, s.clipStart);
   fu.jitter = in.jitter;
   fu.samplesPerFrame = uint32_t(std::max(1, in.samplesPerFrame));
   fu.maxBounces = uint32_t(std::clamp(s.maxBounces, 1, 8));

@@ -38,6 +38,12 @@ struct PackReport {
 // maxRes: texels por bloque máximos en el atlas HD (las texturas mayores se reducen). Devuelve false
 // solo ante un error (pack ilegible, sin texturas vanilla de referencia, atlas HD demasiado grande);
 // la escena queda entonces tal cual y 'error' dice por qué.
+// Identifica las casillas de los atlas vanilla de la escena (scene.tileNames) con las texturas de la
+// caché de mcschemora. Sin caché quedan vacías y la UI dice el nombre del material.
+void nameAtlasTiles(SceneData& scene);
+// Nombre de la textura en (textura, uv), "" si esa zona no se identificó
+std::string tileNameAt(const SceneData& scene, int texture, glm::vec2 uv);
+
 bool applyTexturePack(SceneData& scene, const std::string& packPath, int maxRes, PackReport& report,
                       std::string& error);
 

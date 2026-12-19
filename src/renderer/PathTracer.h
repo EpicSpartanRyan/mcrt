@@ -116,9 +116,17 @@ public:
   void recordOptixPack(VkCommandBuffer cmd, RenderTarget& t, const glm::mat4& view, const Buffer& color,
                        const Buffer& albedo, const Buffer& normal);
   void recordCopyOptixOutput(VkCommandBuffer cmd, RenderTarget& t, const Buffer& output);
-  // Copia un texel de profundidad (para enfoque con click) a un buffer legible desde CPU.
-  void recordPick(VkCommandBuffer cmd, RenderTarget& t, uint32_t x, uint32_t y);
-  float pickResult() const;
+  // Sonda de distancias (probe.comp): un rayo de cámara estenopeico por punto (píxeles del render de
+  // 't'), con la cámara y los ajustes del último frame grabado en 't'. Síncrona: espera a la GPU.
+  struct ProbeHit {
+    int       type = 0;       // 0 cielo, 1 geometría, 2 nube, 3 océano, 4 más allá del clip end
+    float     depth = 0.0f;   // en el eje de la cámara (bloques)
+    glm::vec3 pos{0.0f};      // mundo plano
+    int       material = -1, texture = -1;
+    uint32_t  triangle = 0;
+    glm::vec2 uv{0.0f};
+  };
+  bool probe(RenderTarget& t, const std::vector<glm::vec2>& pixels, std::vector<ProbeHit>& out, std::string& error);
 
   // Timestamps GPU: 4 pares (0,1)..(6,7); un índice par reinicia su par. lastTraceMs(par) en ms, o -1
   // si ese par no se escribió desde que se reinició
@@ -157,7 +165,8 @@ private:
   VkSampler nearestSampler_ = VK_NULL_HANDLE, linearSampler_ = VK_NULL_HANDLE;
   VkQueryPool queryPool_ = VK_NULL_HANDLE;
   float timestampPeriod_ = 1.0f;
-  Buffer pickBuffer_;
+  Buffer probeBuffer_;  // sonda: entrada y salida (host visible)
+  VkPipeline probePipe_ = VK_NULL_HANDLE, probeCurvePipe_ = VK_NULL_HANDLE;  // se crean al primer uso
 
   // Escena en GPU
   bool sceneLoaded_ = false;

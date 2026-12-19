@@ -27,6 +27,10 @@ struct FrameInputs {
 
 };
 
+// Enfoque fijo en un punto: su distancia en el eje de la cámara, como la mide el shader (en el mundo
+// esférico, donde la cámara ve el punto curvado). <= 0 si el punto queda detrás de la cámara.
+float focusPointDepth(const RenderSettings& s, const Camera& cam, bool curveActive, bool curveAtEye);
+
 // Memoria de una exportación PNG, decidida antes de reservar nada. Bytes de VRAM.
 struct ExportMemoryInput {
   uint64_t targetReduced = 0;   // target de exportación con ReSTIR reducido

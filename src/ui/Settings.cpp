@@ -35,6 +35,20 @@ float smooth(float a, float b, float x) {
 }
 }  // namespace
 
+// Sensor full frame (36 x 24 mm): la focal se mide contra los 24 mm de alto, así no depende del
+// aspecto de la ventana (fov es vertical)
+constexpr float kSensorHeightMm = 24.0f;
+float RenderSettings::focalLengthMm() const {
+  return 0.5f * kSensorHeightMm / std::tan(glm::radians(std::clamp(fov, 1.0f, 179.0f)) * 0.5f);
+}
+void RenderSettings::setFocalLengthMm(float mm) {
+  fov = glm::degrees(2.0f * std::atan(0.5f * kSensorHeightMm / std::max(mm, 0.1f)));
+}
+float RenderSettings::lensRadius() const {
+  if (!dof) return 0.0f;
+  return focalLengthMm() * 0.001f / (2.0f * std::max(fStop, 1e-4f));  // mm -> bloques (m)
+}
+
 uint64_t RenderSettings::renderHash() const {
   uint64_t h = 1469598103934665603ull;
   h = mix(h, timeOfDay); h = mix(h, sunAzimuth); h = mix(h, sunColorByTime); h = mix(h, sunColor);
@@ -42,7 +56,9 @@ uint64_t RenderSettings::renderHash() const {
   h = mix(h, skyHorizon); h = mix(h, groundColor); h = mix(h, skyEnabled); h = mix(h, fogEnabled);
   h = mix(h, fogDensity); h = mix(h, fogColor); h = mix(h, fogAnisotropy); h = mix(h, fogFalloff); h = mix(h, fogBaseY); h = mix(h, fogSunScale); h = mix(h, fogHaze); h = mix(h, fogPatchiness); h = mix(h, maxBounces); h = mix(h, renderScale);
   h = mix(h, emissivesEnabled); h = mix(h, emissiveScale); h = mix(h, waterReflective); h = mix(h, dlssRR);
-  h = mix(h, fov); h = mix(h, aperture); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
+  h = mix(h, fov); h = mix(h, dof); h = mix(h, fStop); h = mix(h, blades); h = mix(h, bladeRotation);
+  h = mix(h, apertureRatio); h = mix(h, clipStart); h = mix(h, clipEnd); h = mix(h, focusMode);
+  h = mix(h, focusPoint); h = mix(h, focusDistance); h = mix(h, samplesPerFrame);
   h = mix(h, useHdri); h = mix(h, hdriRotation); h = mix(h, hdriIntensity); h = mix(h, hdriVisible);
   h = mix(h, hdriKeepSun); h = fnv(h, hdri.data(), hdri.size());
   h = mix(h, sharc); h = mix(h, sharcSceneScale); h = mix(h, sharcAccumFrames); h = mix(h, restir);
@@ -89,7 +105,11 @@ static json settingsToJson(const RenderSettings& s) {
                    {"restir", s.restir}, {"restirCandidates", s.restirCandidates}, {"restirSpatial", s.restirSpatial},
                    {"restirTemporal", s.restirTemporal}};
   j["denoise"] = {{"dlssRR", s.dlssRR}, {"dlssPreset", s.dlssPreset}, {"optix", s.optixDenoiser}, {"optixEveryNFrames", s.optixEveryNFrames}};
-  j["camera"] = {{"fov", s.fov}, {"aperture", s.aperture}, {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
+  j["camera"] = {{"fov", s.fov}, {"dof", s.dof}, {"fStop", s.fStop}, {"blades", s.blades},
+                 {"bladeRotation", s.bladeRotation}, {"ratio", s.apertureRatio}, {"clipStart", s.clipStart},
+                 {"clipEnd", s.clipEnd}, {"focusMode", s.focusMode == 1 ? "point" : "distance"},
+                 {"focusPoint", {s.focusPoint.x, s.focusPoint.y, s.focusPoint.z}},
+                 {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
   j["post"] = {{"exposure", s.exposure}, {"contrast", s.contrast}, {"saturation", s.saturation},
                {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
                {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast},
@@ -170,8 +190,17 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
     }
     if (j.contains("camera")) {
       auto& o = j["camera"];
-      get(o, "fov", s.fov); get(o, "aperture", s.aperture); get(o, "focusDistance", s.focusDistance);
-      get(o, "moveSpeed", s.moveSpeed);
+      get(o, "fov", s.fov); get(o, "focusDistance", s.focusDistance); get(o, "moveSpeed", s.moveSpeed);
+      get(o, "dof", s.dof); get(o, "fStop", s.fStop); get(o, "blades", s.blades);
+      get(o, "bladeRotation", s.bladeRotation); get(o, "ratio", s.apertureRatio);
+      get(o, "clipStart", s.clipStart); get(o, "clipEnd", s.clipEnd); getVec(o, "focusPoint", s.focusPoint);
+      if (o.contains("focusMode") && o["focusMode"].is_string()) s.focusMode = o["focusMode"].get<std::string>() == "point" ? 1 : 0;
+      // Presets y tomas de antes: "aperture" era el radio de lente en bloques
+      if (o.contains("aperture") && o["aperture"].is_number()) {
+        const float r = o["aperture"].get<float>();
+        s.dof = r > 0.0f;
+        if (r > 0.0f) s.fStop = s.focalLengthMm() * 0.001f / (2.0f * r);
+      }
     }
     if (j.contains("post")) {
       auto& o = j["post"];
@@ -302,7 +331,13 @@ void clampSettings(RenderSettings& s) {
   s.restirSpatial = std::clamp(s.restirSpatial, 0, 16);
   if (s.dlssPreset != 0 && (s.dlssPreset < 4 || s.dlssPreset > 6)) s.dlssPreset = 6;
   s.fov = std::clamp(s.fov, 5.0f, 150.0f);
-  s.aperture = std::clamp(s.aperture, 0.0f, 10.0f);
+  s.fStop = std::clamp(s.fStop, 0.005f, 64.0f);
+  s.blades = s.blades < 3 ? 0 : std::min(s.blades, 16);
+  s.bladeRotation = std::clamp(s.bladeRotation, -360.0f, 360.0f);
+  s.apertureRatio = std::clamp(s.apertureRatio, 0.1f, 10.0f);
+  s.clipStart = std::clamp(s.clipStart, 0.0f, 1000.0f);
+  s.clipEnd = std::clamp(s.clipEnd, s.clipStart + 0.01f, 100000.0f);
+  s.focusMode = s.focusMode == 1 ? 1 : 0;
   s.focusDistance = std::clamp(s.focusDistance, 0.05f, 5000.0f);
   s.moveSpeed = std::clamp(s.moveSpeed, 0.01f, 100.0f);
   s.exposure = std::clamp(s.exposure, -20.0f, 20.0f);

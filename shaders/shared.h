@@ -102,7 +102,7 @@ struct FrameUniforms {
   vec4  skyHorizon;   // rgb * intensidad del cielo
   vec4  groundColor;  // rgb
   vec4  fog;          // rgb = albedo del medio, w = densidad
-  vec4  params;       // x = distancia de enfoque, y = escala emisiva, z = intensidad de cielo, w = exposición previa (no usado)
+  vec4  params;       // x = distancia de enfoque, y = escala emisiva, z = intensidad de cielo, w = clip end (bloques)
   vec2  jitter;       // en píxeles
   uvec2 renderSize;
   uint  frameIndex;
@@ -138,6 +138,8 @@ struct FrameUniforms {
   vec4  cloudParams2; // x = redondez (0-1), y = fuerza de su sombra (0-1), zw = libres
   vec4  curveParams;  // mundo esférico: xy = centro (x, z), z = 1/(2R), w = Y por encima de la que solo hay cielo
   vec4  pbrParams;    // LabPBR: x = fuerza del normal map, y = emisión del pack, z = AO, w = especular (1/0)
+  vec4  lensParams;   // x = aspas (0 = redondo), y = rotación (rad), z = ratio anamórfico, w = clip start (bloques)
+  uvec4 probeAddr;    // sonda de distancias: xy = buffer (dirección), z = nº de puntos (solo la usa probe.comp)
 };
 
 struct PostParams {   // push constants del pase de post

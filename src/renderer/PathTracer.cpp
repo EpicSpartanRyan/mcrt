@@ -4,6 +4,7 @@
 #include "renderer/VertexPacking.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <iterator>
 #include <cstring>
@@ -247,7 +248,6 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   VK_CHECK(vkCreateQueryPool(dev, &qci, nullptr, &queryPool_));
   timestampPeriod_ = ctx.props.limits.timestampPeriod;
 
-  pickBuffer_ = createBuffer(ctx, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuToCpu);
   return true;
 }
 
@@ -259,14 +259,14 @@ void PathTracer::destroy() {
   clearScene();
   destroyEnvironment();
   vkDestroySampler(dev, envSampler_, nullptr);
-  destroyBuffer(*ctx_, pickBuffer_);
+  destroyBuffer(*ctx_, probeBuffer_);
   vkDestroyQueryPool(dev, queryPool_, nullptr);
   vkDestroySampler(dev, nearestSampler_, nullptr);
   vkDestroySampler(dev, linearSampler_, nullptr);
   vkDestroyDescriptorPool(dev, pool_, nullptr);
   for (auto p : {tracePipe_, postPipe_, bloomPipe_, packPipe_, restirPipes_[0], restirPipes_[1], restirPipes_[2], sharcPipe_,
                  sharcUpdatePipe_, sharcResolvePipe_, traceCurvePipe_, sharcCurvePipe_, sharcUpdateCurvePipe_,
-                 restirCurvePipes_[0], restirCurvePipes_[1]})
+                 restirCurvePipes_[0], restirCurvePipes_[1], probePipe_, probeCurvePipe_})
     if (p) vkDestroyPipeline(dev, p, nullptr);
   for (Buffer* b : {&sharcHash_, &sharcAccum_, &sharcResolved_}) destroyBuffer(*ctx_, *b);
   for (auto l : {tracePipeLayout_, postPipeLayout_, bloomPipeLayout_, packPipeLayout_}) vkDestroyPipelineLayout(dev, l, nullptr);
@@ -431,6 +431,7 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
   sceneCopyLite_.packSummary = s.packSummary;
   sceneCopyLite_.emissiveBlockCount = s.emissiveBlockCount;
   sceneCopyLite_.materialNames = s.materialNames;
+  sceneCopyLite_.tileNames = s.tileNames;
   sceneCopyLite_.opaqueTriCount = s.opaqueTriCount;
   sceneCopyLite_.lights.resize(s.lights.size());
   sceneCopyLite_.indices.resize(s.indices.size());  // solo para contar triángulos (sin datos útiles)
@@ -870,20 +871,72 @@ void PathTracer::recordCopyOptixOutput(VkCommandBuffer cmd, RenderTarget& t, con
   memoryBarrier(cmd);
 }
 
-void PathTracer::recordPick(VkCommandBuffer cmd, RenderTarget& t, uint32_t x, uint32_t y) {
-  memoryBarrier(cmd);
-  VkBufferImageCopy region{};
-  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.imageOffset = {int32_t(std::min(x, t.renderSize.width - 1)), int32_t(std::min(y, t.renderSize.height - 1)), 0};
-  region.imageExtent = {1, 1, 1};
-  vkCmdCopyImageToBuffer(cmd, t.depth.image, VK_IMAGE_LAYOUT_GENERAL, pickBuffer_.buffer, 1, &region);
-  memoryBarrier(cmd);
-}
+bool PathTracer::probe(RenderTarget& t, const std::vector<glm::vec2>& pixels, std::vector<ProbeHit>& out,
+                       std::string& error) {
+  out.clear();
+  if (pixels.empty()) return true;
+  if (!sceneLoaded_ || !t.valid() || t.traceSet == VK_NULL_HANDLE || t.sceneVersion != sceneVersion_ ||
+      t.frameIndex == 0) {
+    error = "la vista aún no tiene un frame trazado con esta escena";
+    return false;
+  }
+  VkDevice dev = ctx_->device;
+  VK_CHECK(vkDeviceWaitIdle(dev));
+  // Los uniforms del último frame grabado: misma cámara, clip y mundo esférico que la vista
+  gpu::FrameUniforms fu;
+  std::memcpy(&fu, t.uniforms.mapped, sizeof(fu));
+  const bool curve = (fu.flags & FLAG_CURVE) != 0u;
+  VkPipeline& pipe = curve ? probeCurvePipe_ : probePipe_;
+  if (!pipe) pipe = createComputePipeline(shaderDir_ + "/probe.comp.spv", tracePipeLayout_, curve);
+  if (!pipe) {
+    error = "falta el shader de la sonda (probe.comp.spv)";
+    return false;
+  }
+  const VkDeviceSize bytes = VkDeviceSize(pixels.size()) * 48u;
+  if (probeBuffer_.size < bytes) {
+    destroyBuffer(*ctx_, probeBuffer_);
+    probeBuffer_ = createBuffer(*ctx_, std::max<VkDeviceSize>(bytes, 48u * 4096u), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                MemoryUsage::GpuToCpu);
+  }
+  float* d = static_cast<float*>(probeBuffer_.mapped);
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    d[i * 12 + 0] = pixels[i].x;
+    d[i * 12 + 1] = pixels[i].y;
+  }
+  // Solo cambia probeAddr (el siguiente frame reescribe los uniforms enteros)
+  const glm::uvec4 pa(uint32_t(probeBuffer_.address), uint32_t(probeBuffer_.address >> 32), uint32_t(pixels.size()), 0u);
+  std::memcpy(static_cast<char*>(t.uniforms.mapped) + offsetof(gpu::FrameUniforms, probeAddr), &pa, sizeof(pa));
 
-float PathTracer::pickResult() const {
-  float d = 0.0f;
-  std::memcpy(&d, pickBuffer_.mapped, sizeof(float));
-  return d;
+  VkCommandBuffer cmd = ctx_->beginOneTime();
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tracePipeLayout_, 0, 1, &t.traceSet, 0, nullptr);
+  const uint32_t row0 = 0;
+  vkCmdPushConstants(cmd, tracePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(row0), &row0);
+  vkCmdDispatch(cmd, uint32_t((pixels.size() + 63) / 64), 1, 1);
+  VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+  mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  mb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+  mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+  mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+  VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  di.memoryBarrierCount = 1;
+  di.pMemoryBarriers = &mb;
+  vkCmdPipelineBarrier2(cmd, &di);
+  ctx_->endOneTime(cmd);
+
+  out.resize(pixels.size());
+  for (size_t i = 0; i < pixels.size(); ++i) {
+    const float* r = d + i * 12;
+    ProbeHit& h = out[i];
+    h.type = int(r[0] + 0.5f);
+    h.depth = r[1];
+    h.material = int(std::lround(r[2]));
+    h.texture = int(std::lround(r[3]));
+    h.pos = glm::vec3(r[4], r[5], r[6]);
+    std::memcpy(&h.triangle, &r[7], sizeof(uint32_t));
+    h.uv = glm::vec2(r[8], r[9]);
+  }
+  return true;
 }
 
 void PathTracer::recordTimestamp(VkCommandBuffer cmd, uint32_t index) {

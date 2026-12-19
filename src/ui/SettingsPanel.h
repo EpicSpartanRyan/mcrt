@@ -36,6 +36,7 @@ struct UiStats {
   std::string hdriLoaded;               // ruta del HDRI cargado ("" = ninguno)
   bool        sharcAvailable = false;
   std::string sharcStatus;
+  std::string focusStatus;   // enfoque fijo en un punto: bloque y distancia, o por qué no sigue
   std::string curveStatus;   // pipelines del mundo esférico ("sin usar", "activo" o el fallo)
   struct Pack { std::string name, path; };
   std::vector<Pack> packs;   // texture packs encontrados (texture-packs/, resourcepacks de Minecraft)

@@ -2,6 +2,7 @@
 // (arriba a la izquierda) con el prompt y la configuración para copiar en el cliente del agente.
 #include "app/App.h"
 #include "app/AppPaths.h"
+#include "app/CaptureGuides.h"
 #include "convert/Process.h"
 #include "mcp/McpServer.h"
 #include "renderer/ImageExport.h"
@@ -121,10 +122,25 @@ json settingsSchema() {
                                            {"description", "Modelo de RR: 6 = DLSS 4.5 (preset F), 5 = preset E, 4 = preset D, 0 = el del driver"}}},
                            {"optix", boolean("Denoiser OptiX (visor y exportación PNG)")},
                            {"optixEveryNFrames", integer("Ejecutar OptiX cada N muestras", 1, 1024)}})},
-        {"camera", group("Lente (la posición se cambia con set_camera)",
-                         {{"fov", num("Campo de visión vertical en grados", 5, 150)},
-                          {"aperture", num("Radio de lente en bloques para profundidad de campo (0 = todo enfocado)", 0, 10)},
-                          {"focusDistance", num("Distancia de enfoque en bloques", 0.05, 5000)},
+        {"camera", group("Lente como la de Blender, 1 bloque = 1 m (la posición se cambia con set_camera; el punto de "
+                         "enfoque, mejor con set_focus por celda de la retícula de capture_view guides)",
+                         {{"fov", num("Campo de visión vertical en grados (distancia focal en mm = 12 / tan(fov / 2), "
+                                      "sensor full frame de 24 mm de alto)", 5, 150)},
+                          {"dof", boolean("Profundidad de campo (false = todo enfocado, cámara estenopeica)")},
+                          {"fStop", num("Número f: radio de la lente = focal / (2 f). A escala de bloques: f/0.02 maqueta muy "
+                                        "marcada, f/0.05 desenfoque suave de una casa entera, f/0.2-4 solo en primeros planos "
+                                        "(UI: 0.01-4)", 0.005, 64)},
+                          {"blades", integer("Aspas del diafragma: 0 = redondo, 3-16 = polígono (forma del bokeh)", 0, 16)},
+                          {"bladeRotation", num("Rotación de las aspas en grados", -360, 360)},
+                          {"ratio", num("Anamórfico: 1 = bokeh redondo; otro valor lo estira (Ratio de Blender)", 0.1, 10)},
+                          {"clipStart", num("Lo más cerca que ve la cámara (bloques, en su eje)", 0, 1000)},
+                          {"clipEnd", num("Lo más lejos que ve la cámara (bloques; 100000 = sin límite)", 0.01, 100000)},
+                          {"focusMode", {{"type", "string"}, {"enum", {"point", "distance"}},
+                                         {"description", "point = la distancia sigue a focusPoint al mover la cámara; distance = fija"}}},
+                          {"focusPoint", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3},
+                                          {"description", "Punto de enfoque [x, y, z] en el mundo (con focusMode point)"}}},
+                          {"focusDistance", num("Distancia de enfoque en bloques, en el eje de la cámara", 0.05, 5000)},
+                          {"aperture", num("Obsoleto (presets antiguos): radio de la lente en bloques; se convierte a dof + fStop", 0, 10)},
                           {"moveSpeed", num("Velocidad de WASD", 0.01, 100)}})},
         {"clouds", group("Nubes estilizadas (celdas como las de Minecraft con aristas redondeadas, estilo Rethinking Voxels)",
                          {{"enabled", boolean("Nubes en el cielo y en los reflejos, con sombra sobre el terreno")},
@@ -188,9 +204,12 @@ std::string base64(const std::vector<uint8_t>& data) {
   return out;
 }
 
-// Reducción por promedio de bloques (factor entero) + PNG en memoria
-std::vector<uint8_t> encodePreview(const std::vector<uint8_t>& rgba, int w, int h, int maxSize, int& ow, int& oh) {
-  int f = std::max(1, int(std::ceil(float(std::max(w, h)) / float(std::max(64, maxSize)))));
+// Reducción por promedio de bloques (factor entero) a RGB
+int previewFactor(int w, int h, int maxSize) {
+  return std::max(1, int(std::ceil(float(std::max(w, h)) / float(std::max(64, maxSize)))));
+}
+std::vector<uint8_t> reducePreview(const std::vector<uint8_t>& rgba, int w, int h, int maxSize, int& ow, int& oh) {
+  const int f = previewFactor(w, h, maxSize);
   ow = std::max(1, w / f);
   oh = std::max(1, h / f);
   std::vector<uint8_t> small(size_t(ow) * oh * 3);
@@ -202,14 +221,55 @@ std::vector<uint8_t> encodePreview(const std::vector<uint8_t>& rgba, int w, int 
           for (int dx = 0; dx < f; ++dx) sum += rgba[(size_t(y * f + dy) * w + size_t(x * f + dx)) * 4 + c];
         small[(size_t(y) * ow + x) * 3 + c] = uint8_t(sum / uint32_t(f * f));
       }
+  return small;
+}
+std::vector<uint8_t> encodePngRgb(const std::vector<uint8_t>& rgb, int w, int h) {
   std::vector<uint8_t> png;
   stbi_write_png_to_func(
       [](void* ctx, void* data, int size) {
         auto* v = static_cast<std::vector<uint8_t>*>(ctx);
         v->insert(v->end(), static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + size);
       },
-      &png, ow, oh, 3, small.data(), ow * 3);
+      &png, w, h, 3, rgb.data(), w * 3);
   return png;
+}
+// Reducción + PNG en memoria
+std::vector<uint8_t> encodePreview(const std::vector<uint8_t>& rgba, int w, int h, int maxSize, int& ow, int& oh) {
+  const std::vector<uint8_t> small = reducePreview(rgba, w, h, maxSize, ow, oh);  // antes: fija ow y oh
+  return encodePngRgb(small, ow, oh);
+}
+GuideLens guideLens(const RenderSettings& s) {
+  GuideLens l;
+  l.dof = s.dof;
+  l.focus = s.focusDistance;
+  l.radius = s.lensRadius();
+  l.tanHalfFovY = std::tan(glm::radians(s.fov) * 0.5f);
+  return l;
+}
+// Enfoque y lente tal como los usa el render (get_state.camera.lens, set_focus, capture_view guides)
+json focusInfoJson(const RenderSettings& s, const std::string& block, const glm::vec3& blockPoint, VkExtent2D out) {
+  json j = {{"mode", s.focusMode == 1 ? "point" : "distance"}, {"distance", s.focusDistance}, {"dof", s.dof},
+            {"fStop", s.fStop}, {"focalLengthMm", s.focalLengthMm()}, {"lensRadius", s.lensRadius()},
+            {"blades", s.blades}, {"clipStart", s.clipStart}, {"clipEnd", s.clipEnd}};
+  if (s.focusMode == 1) {
+    j["point"] = vec3j(s.focusPoint);
+    if (!block.empty() && blockPoint == s.focusPoint) j["block"] = block;
+  }
+  if (!s.dof) {
+    j["sharpRange"] = "DOF apagado: todo nítido";
+  } else {
+    float n = 0, f = -1;
+    sharpRange(guideLens(s), int(std::max(1u, out.height)), n, f);
+    j["sharpRange"] = {{"near", n}, {"far", f < 0 ? json("infinito") : json(f)},
+                       {"criterion", "círculo de confusión < 1 px del visor (" + std::to_string(out.width) + "x" +
+                                         std::to_string(out.height) + ")"}};
+  }
+  return j;
+}
+std::string fmt(const char* f, double v) {
+  char b[48];
+  std::snprintf(b, sizeof(b), f, v);
+  return b;
 }
 
 // Ruta de entrada: absoluta, relativa al directorio actual o a la carpeta de mcrt.exe
@@ -239,6 +299,77 @@ std::vector<std::string> listFiles(const std::string& dir, const char* ext) {
     if (e.is_regular_file() && lowerExt(pathToUtf8(e.path())) == ext) out.push_back(pathToUtf8(e.path().filename()));
   std::sort(out.begin(), out.end());
   return out;
+}
+
+
+// Lo que capture_view con guides se lleva del hilo principal: la sonda y los ajustes de ese frame
+struct GuideCapture {
+  std::vector<PathTracer::ProbeHit> hits;   // 16 x 9 centros de celda (por filas) y después la rejilla dw x dh
+  std::vector<std::string>          names;  // bloque en cada centro de celda
+  RenderSettings                    s;
+  std::string                       focusBlock;
+  glm::vec3                         focusBlockPoint{0.0f};
+  VkExtent2D                        out{0, 0};
+  int                               dw = 0, dh = 0;
+  std::string                       probeError;
+  double                            probeMs = 0.0;
+};
+
+// Relleno por caracteres (no bytes: "—" y los acentos ocupan uno)
+std::string padTo(const std::string& t, size_t w) {
+  size_t n = 0;
+  for (unsigned char c : t) n += (c & 0xC0) != 0x80;
+  return n >= w ? t : std::string(w - n, ' ') + t;
+}
+
+std::string guideTable(const GuideCapture& g) {
+  const RenderSettings& s = g.s;
+  std::string t;
+  if (s.focusMode == 1) {
+    t += "Enfoque: punto fijo (" + fmt("%.2f", s.focusPoint.x) + ", " + fmt("%.2f", s.focusPoint.y) + ", " +
+         fmt("%.2f", s.focusPoint.z) + ")";
+    if (!g.focusBlock.empty() && g.focusBlockPoint == s.focusPoint) t += " = " + g.focusBlock;
+    t += " a " + fmt("%.2f", s.focusDistance) + " bloques (la distancia sigue al punto al mover la cámara)\n";
+  } else {
+    t += "Enfoque: distancia fija de " + fmt("%.2f", s.focusDistance) + " bloques\n";
+  }
+  t += "Lente: DOF " + std::string(s.dof ? "encendido" : "APAGADO") + ", f/" + fmt("%.3g", s.fStop) + ", focal " +
+       fmt("%.0f", s.focalLengthMm()) + " mm (FOV " + fmt("%.0f", s.fov) + "°), radio de la lente " +
+       fmt("%.3g", s.lensRadius()) + " bloques, " + (s.blades >= 3 ? std::to_string(s.blades) + " aspas" : "diafragma redondo") +
+       ", clip " + fmt("%.2f", s.clipStart) + " a " + (s.clipEnd >= 99999.0f ? std::string("sin límite") : fmt("%.0f", s.clipEnd)) + "\n";
+  if (!s.dof) {
+    t += "Nitidez: DOF apagado, todo nítido (la imagen 3 sale entera en verde)\n";
+  } else {
+    float n = 0, f = -1;
+    sharpRange(guideLens(s), int(std::max(1u, g.out.height)), n, f);
+    t += "Nítido de " + fmt("%.2f", n) + " a " + (f < 0 ? std::string("infinito") : fmt("%.2f", f)) +
+         " bloques (círculo de confusión < 1 px del visor " + std::to_string(g.out.width) + "x" +
+         std::to_string(g.out.height) + ")\n";
+  }
+  t += "Para enfocar otra cosa: set_focus {\"cell\": \"F4\"}, con x, y opcionales en [-1, 1] dentro de la celda.\n\n";
+  if (!g.probeError.empty() || g.hits.size() < size_t(kGuideCols * kGuideRows)) {
+    t += "Sin tabla de distancias: " + (g.probeError.empty() ? std::string("la sonda no devolvió nada") : g.probeError) + "\n";
+    return t;
+  }
+  t += "Distancia (bloques, en el eje de la cámara) al centro de cada celda; — = cielo o más allá del clip end:\n   ";
+  for (int i = 0; i < kGuideCols; ++i) t += padTo(std::string(1, char('A' + i)), 7);
+  t += "\n";
+  for (int j = 0; j < kGuideRows; ++j) {
+    t += std::to_string(j + 1) + "  ";
+    for (int i = 0; i < kGuideCols; ++i) {
+      const PathTracer::ProbeHit& h = g.hits[size_t(j * kGuideCols + i)];
+      t += padTo(h.type == 0 || h.type == 4 ? std::string("—") : fmt(h.depth < 100.0f ? "%.1f" : "%.0f", h.depth), 7);
+    }
+    t += "\n";
+  }
+  t += "\nBloque en el centro de cada celda (* = nombre del material: casilla de textura sin identificar):\n";
+  for (int j = 0; j < kGuideRows; ++j) {
+    t += std::to_string(j + 1) + ":";
+    for (int i = 0; i < kGuideCols; ++i)
+      t += std::string(i ? " |" : "") + " " + char('A' + i) + " " + g.names[size_t(j * kGuideCols + i)];
+    t += "\n";
+  }
+  return t;
 }
 
 }  // namespace
@@ -331,7 +462,8 @@ void App::registerMcpTools() {
                                    {"yaw", camera_.yaw},
                                    {"pitch", camera_.pitch},
                                    {"distance", camera_.distance},
-                                   {"position", vec3j(camera_.position())}};
+                                   {"position", vec3j(camera_.position())},
+                                   {"lens", focusInfoJson(settings_, focusBlock_, focusBlockPoint_, view_.outputSize)}};
                    st["hdri"] = {{"bundled", hdriNames_}, {"loaded", loadedHdri_}};
                    {
                      json avail = json::array();
@@ -398,12 +530,91 @@ void App::registerMcpTools() {
                    if (args.contains("target") && args["target"].is_array() && args["target"].size() == 3)
                      camera_.target = {args["target"][0].get<float>(), args["target"][1].get<float>(), args["target"][2].get<float>()};
                    if (args.contains("fov")) settings_.fov = std::clamp(args["fov"].get<float>(), 5.0f, 150.0f);
-                   if (args.value("focus_on_target", false)) settings_.focusDistance = camera_.distance;
+                   if (args.value("focus_on_target", false)) {
+                     settings_.focusMode = 0;
+                     settings_.focusDistance = camera_.distance;
+                   }
                    return mcpJson({{"target", vec3j(camera_.target)}, {"yaw", camera_.yaw}, {"pitch", camera_.pitch},
                                    {"distance", camera_.distance}, {"fov", settings_.fov},
                                    {"position", vec3j(camera_.position())}});
                  });
                }});
+
+  // La vista está al día: lo que se ve (y los uniforms que usa la sonda) es la cámara y los ajustes actuales
+  auto viewCurrent = [this]() {
+    return !needReset_ && camera_ == lastCamera_ && settings_.renderHash() == lastHash_ && viewFramesShown_ > 0;
+  };
+
+  // ---- set_focus
+  srv.addTool(
+      {"set_focus", "Enfocar",
+       "Fija el enfoque de la profundidad de campo. cell: celda de la retícula 16 x 9 de capture_view con guides "
+       "(columnas A-P de izquierda a derecha, filas 1-9 de arriba abajo, p. ej. \"F4\"); x, y opcionales en [-1, 1] "
+       "dentro de la celda (0, 0 = centro, +x derecha, +y abajo). Se lanza un rayo desde la cámara por ese punto y lo "
+       "primero que toca queda como punto de enfoque: al mover la cámara la distancia lo sigue, y la toma activa lo "
+       "guarda. point: un punto [x, y, z] del mundo. distance: distancia fija en bloques. dof: encender/apagar la "
+       "profundidad de campo a la vez. Devuelve el bloque enfocado, la distancia y el rango nítido.",
+       {{"type", "object"},
+        {"properties",
+         {{"cell", str("Celda de la retícula: letra A-P + número 1-9 (\"F4\")")},
+          {"x", num("Desplazamiento horizontal dentro de la celda (-1 borde izquierdo, 1 derecho)", -1, 1)},
+          {"y", num("Desplazamiento vertical dentro de la celda (-1 borde de arriba, 1 de abajo)", -1, 1)},
+          {"point", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3},
+                     {"description", "Punto del mundo [x, y, z] a enfocar"}}},
+          {"distance", num("Distancia de enfoque fija en bloques", 0.05, 5000)},
+          {"dof", boolean("Encender o apagar la profundidad de campo")},
+          {"timeout_s", num("Espera máxima a que la vista esté al día (por defecto 30)", 1, 600)}}}},
+       false,
+       [this, onMain, waitFor, viewCurrent](const json& args) {
+         const int modes = int(args.contains("cell")) + int(args.contains("point")) + int(args.contains("distance"));
+         if (modes > 1) return mcpError("Pasa solo uno de cell, point o distance");
+         std::string cell;
+         float u = 0.5f, v = 0.5f;
+         if (args.contains("cell")) {
+           if (!args["cell"].is_string()) return mcpError("cell es un texto como \"F4\"");
+           std::string err;
+           const float x = args.value("x", 0.0f), y = args.value("y", 0.0f);
+           if (!cellToUv(args["cell"].get<std::string>(), x, y, u, v, err)) return mcpError(err);
+           cell = uvToCell(u, v);
+         }
+         if (args.contains("point") && !(args["point"].is_array() && args["point"].size() == 3))
+           return mcpError("point es [x, y, z]");
+         json r = onMain([this, args]() -> json {
+           if (args.contains("dof")) settings_.dof = args["dof"].get<bool>();
+           if (args.contains("distance")) {
+             settings_.focusMode = 0;
+             settings_.focusDistance = std::clamp(args["distance"].get<float>(), 0.05f, 5000.0f);
+           } else if (args.contains("point")) {
+             settings_.focusMode = 1;
+             settings_.focusPoint = {args["point"][0].get<float>(), args["point"][1].get<float>(), args["point"][2].get<float>()};
+             updateFocusPoint();
+           }
+           return json::object();
+         });
+         if (!cell.empty()) {
+           const double timeout = args.value("timeout_s", 30.0);
+           r = waitFor([this, u, v, viewCurrent]() -> json {
+             if (!tracer_.hasScene()) return {{"error", "No hay escena cargada"}};
+             if (!viewCurrent()) return nullptr;
+             PathTracer::ProbeHit hit;
+             std::string err;
+             if (!focusAtImagePoint(u, v, hit, err)) return {{"error", err}};
+             return {{"hitDistance", hit.depth}};
+           }, timeout);
+           if (r.is_null()) return mcpError("La vista no se puso al día a tiempo");
+           if (r.contains("error")) return mcpError("Enfoque sin cambios: " + r["error"].get<std::string>() + " (celda " + cell + ")");
+         }
+         json info = onMain([this]() -> json {
+           json j = focusInfoJson(settings_, focusBlock_, focusBlockPoint_, view_.outputSize);
+           const bool curve = settings_.curvedWorld && tracer_.curvePipelinesReady();
+           if (settings_.focusMode == 1 && focusPointDepth(settings_, camera_, curve, walk_.active) <= 0.01f)
+             j["warning"] = "El punto queda detrás de la cámara: se mantiene la distancia anterior";
+           return j;
+         });
+         if (!cell.empty()) info["cell"] = cell;
+         if (!info.value("dof", false)) info["note"] = "La profundidad de campo está apagada: el enfoque se guarda pero no se ve (dof: true)";
+         return mcpJson(info);
+       }});
 
   // ---- open_file
   srv.addTool(
@@ -501,20 +712,29 @@ void App::registerMcpTools() {
   srv.addTool({"capture_view", "Ver el render",
                "Devuelve una imagen PNG de lo que se ve ahora en el visor (con post-proceso y denoiser), reducida a "
                "max_size píxeles por lado. min_samples espera hasta tener esas muestras acumuladas (útil tras un cambio, "
-               "p. ej. 32-64) para que no salga con ruido.",
+               "p. ej. 32-64) para que no salga con ruido. Con guides=true devuelve 4 imágenes del mismo frame: "
+               "1 retícula 16 x 9 (columnas A-P abajo, filas 1-9 a la izquierda; el punto es el centro de la celda, el "
+               "que enfoca set_focus {cell}); 2 espiral áurea (ojo abajo a la derecha) y tercios; 3 zona de nitidez "
+               "real (verde nítido, azul más cerca, naranja más lejos que el rango nítido) y focus peaking en rojo; "
+               "4 rejilla phi, triángulos áureos, recorte 1:1 y zonas seguras (acción 93 %, título 80 %). Además, una "
+               "tabla de texto con el enfoque, la lente, el rango nítido y la distancia y el bloque de cada celda. Las "
+               "guías nunca salen en export_png.",
                {{"type", "object"},
                 {"properties",
                  {{"max_size", integer("Lado mayor de la imagen devuelta (por defecto 1024)", 64, 2048)},
                   {"min_samples", integer("Esperar a acumular al menos estas muestras (por defecto 16; con DLSS-RR "
                                           "activo cuentan los frames, que no acumulan)", 0, 100000)},
-                  {"timeout_s", num("Espera máxima (por defecto 120)", 1, 1800)}}}},
+                  {"timeout_s", num("Espera máxima (por defecto 120)", 1, 1800)},
+                  {"guides", boolean("Devolver las 4 imágenes con guías y la tabla de distancias por celda (por defecto false)")}}}},
                true,
                [this, waitFor](const json& args) {
                  const int maxSize = std::clamp(args.value("max_size", 1024), 64, 2048);
                  const uint32_t minSamples = uint32_t(std::max(0, args.value("min_samples", 16)));
                  const double timeout = args.value("timeout_s", 120.0);
+                 const bool guides = args.value("guides", false);
                  auto px = std::make_shared<std::vector<uint8_t>>();
-                 json info = waitFor([this, px, minSamples]() -> json {
+                 auto gc = std::make_shared<GuideCapture>();
+                 json info = waitFor([this, px, minSamples, guides, gc, maxSize]() -> json {
                    if (!view_.valid()) return {{"error", "El visor aún no está listo"}};
                    // La vista tiene que estar al día (un set_camera o set_parameters recién llegado
                    // aún no ha reiniciado nada) y tener al menos un frame presentado tras el reinicio
@@ -526,6 +746,30 @@ void App::registerMcpTools() {
                    if (have < minSamples && !cap && tracer_.hasScene()) return nullptr;
                    vkDeviceWaitIdle(ctx_.device);
                    readImageRgba(ctx_, view_.ldr, *px);
+                   if (guides && tracer_.hasScene()) {
+                     // Sonda del mismo frame: centros de las 16 x 9 celdas y una rejilla a la mitad de la imagen devuelta
+                     const int W = int(view_.ldr.extent.width), H = int(view_.ldr.extent.height);
+                     const int f = previewFactor(W, H, maxSize);
+                     gc->dw = std::max(1, W / f / 2);
+                     gc->dh = std::max(1, H / f / 2);
+                     const float rw = float(view_.renderSize.width), rh = float(view_.renderSize.height);
+                     std::vector<glm::vec2> pts;
+                     pts.reserve(size_t(kGuideCols * kGuideRows + gc->dw * gc->dh));
+                     for (int j = 0; j < kGuideRows; ++j)
+                       for (int i = 0; i < kGuideCols; ++i)
+                         pts.push_back({(i + 0.5f) / kGuideCols * rw, (j + 0.5f) / kGuideRows * rh});
+                     for (int y = 0; y < gc->dh; ++y)
+                       for (int x = 0; x < gc->dw; ++x) pts.push_back({(x + 0.5f) / gc->dw * rw, (y + 0.5f) / gc->dh * rh});
+                     const auto t0 = std::chrono::steady_clock::now();
+                     if (!tracer_.probe(view_, pts, gc->hits, gc->probeError)) gc->hits.clear();
+                     gc->probeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                     for (size_t k = 0; k < gc->hits.size() && k < size_t(kGuideCols * kGuideRows); ++k)
+                       gc->names.push_back(blockNameAt(gc->hits[k]));
+                     gc->s = settings_;
+                     gc->focusBlock = focusBlock_;
+                     gc->focusBlockPoint = focusBlockPoint_;
+                     gc->out = view_.outputSize;
+                   }
                    return {{"width", view_.ldr.extent.width}, {"height", view_.ldr.extent.height},
                            {"samples", view_.accumulated}, {"frames", viewFramesShown_},
                            {"dlss", stats_.dlssActive}, {"scene", tracer_.hasScene()}};
@@ -533,6 +777,46 @@ void App::registerMcpTools() {
                  if (info.is_null()) return mcpError("No se pudo capturar a tiempo");
                  if (info.contains("error")) return mcpError(info["error"].get<std::string>());
                  int ow = 0, oh = 0;
+                 if (guides && info["scene"].get<bool>()) {
+                   const auto t0 = std::chrono::steady_clock::now();
+                   std::vector<uint8_t> small = reducePreview(*px, info["width"], info["height"], maxSize, ow, oh);
+                   GuideInput gi;
+                   gi.w = ow;
+                   gi.h = oh;
+                   gi.rgb = &small;
+                   gi.lens = guideLens(gc->s);
+                   gi.cocHeightPx = int(gc->out.height);
+                   const size_t cells = size_t(kGuideCols * kGuideRows);
+                   if (gc->hits.size() == cells + size_t(gc->dw * gc->dh)) {
+                     gi.dw = gc->dw;
+                     gi.dh = gc->dh;
+                     gi.depth.resize(size_t(gc->dw * gc->dh));
+                     for (size_t k = 0; k < gi.depth.size(); ++k) {
+                       const PathTracer::ProbeHit& h = gc->hits[cells + k];
+                       gi.depth[k] = h.type == 0 || h.type == 4 ? -1.0f : h.depth;
+                     }
+                   }
+                   const GuideImages g = drawGuides(gi);
+                   const char* labels[4] = {
+                       "1/4 Retícula 16 x 9: columnas A-P abajo, filas 1-9 a la izquierda; el punto es el centro de cada celda",
+                       "2/4 Espiral áurea (ojo abajo a la derecha) y regla de tercios (discontinua)",
+                       "3/4 Zona de nitidez: verde nítido, azul más cerca, naranja más lejos; rojo = bordes en foco (peaking)",
+                       "4/4 Rejilla phi (naranja), triángulos áureos (violeta), recorte 1:1 y zonas seguras"};
+                   const std::vector<uint8_t>* imgs[4] = {&g.grid, &g.golden, &g.focus, &g.composition};
+                   json content = json::array();
+                   for (int k = 0; k < 4; ++k) {
+                     content.push_back({{"type", "text"}, {"text", labels[k]}});
+                     content.push_back({{"type", "image"}, {"data", base64(encodePngRgb(*imgs[k], ow, oh))}, {"mimeType", "image/png"}});
+                   }
+                   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                   std::string head = "Visor " + std::to_string(info["width"].get<int>()) + "x" + std::to_string(info["height"].get<int>()) +
+                                      " -> " + std::to_string(ow) + "x" + std::to_string(oh) + ", " +
+                                      (info["dlss"].get<bool>() ? std::to_string(info["frames"].get<int>()) + " frames de DLSS-RR"
+                                                                : std::to_string(info["samples"].get<int>()) + " muestras") +
+                                      ". Sonda " + fmt("%.0f", gc->probeMs) + " ms, guías " + fmt("%.0f", ms) + " ms.\n";
+                   content.push_back({{"type", "text"}, {"text", head + guideTable(*gc)}});
+                   return json{{"content", content}, {"isError", false}};
+                 }
                  auto png = encodePreview(*px, info["width"], info["height"], maxSize, ow, oh);
                  std::string text = "Visor " + std::to_string(info["width"].get<int>()) + "x" +
                                     std::to_string(info["height"].get<int>()) + " -> " + std::to_string(ow) + "x" +
@@ -699,6 +983,16 @@ void drawCamera(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // cámara de 
   dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.21f, IM_COL32(40, 40, 48, 255), 24);  // objetivo
   dl->AddCircleFilled(P(0.50f, 0.57f), sz * 0.12f, col, 24);
 }
+void drawPhiGrid(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // marco con la rejilla áurea
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  const float t = std::max(1.0f, sz * 0.06f);
+  dl->AddRect(P(0.14f, 0.22f), P(0.86f, 0.78f), col, 0.0f, 0, t);
+  for (float f : {0.382f, 0.618f}) {
+    const float x = 0.14f + 0.72f * f, y = 0.22f + 0.56f * f;
+    dl->AddLine(P(x, 0.22f), P(x, 0.78f), col, t);
+    dl->AddLine(P(0.14f, y), P(0.86f, y), col, t);
+  }
+}
 // Botón cuadrado con un icono; devuelve si se pulsó
 bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
   const float s = ImGui::GetFrameHeight() + 6.0f;
@@ -793,8 +1087,16 @@ void App::drawAiButtonAndPanel() {
                         "propio override de los ajustes sobre la configuración global.%s%s",
                         kMaxShots, name.empty() ? "" : "\nActiva: ", name.c_str());
     }
+    ImGui::SameLine();
+    if (iconButton("##guideBtn", showComposition_, ImVec4(0.85f, 0.45f, 0.10f, 1.0f), drawPhiGrid))
+      showComposition_ = !showComposition_;
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Guías de composición %s: rejilla áurea (phi, 38,2 %% y 61,8 %%) y recorte 1:1\n"
+                        "sobre el visor. Solo se ven aquí: no salen en las capturas ni en los PNG.",
+                        showComposition_ ? "(visibles)" : "(ocultas)");
   }
   ImGui::End();
+  if (showComposition_) drawCompositionOverlay();
   if (!showAiPanel_) return;
 
   ImGui::SetNextWindowPos(ImVec2(8, 44), ImGuiCond_FirstUseEver);

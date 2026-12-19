@@ -37,7 +37,8 @@ set(SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(GLOB SHADER_INCLUDES ${SHADER_SRC_DIR}/*.glsl)
 set(SHADER_SOURCES ${SHADER_SRC_DIR}/pathtrace.comp ${SHADER_SRC_DIR}/post.comp ${SHADER_SRC_DIR}/bloom.comp ${SHADER_SRC_DIR}/optix_pack.comp
-  ${SHADER_SRC_DIR}/restir_initial.comp ${SHADER_SRC_DIR}/restir_temporal.comp ${SHADER_SRC_DIR}/restir_spatial.comp)
+  ${SHADER_SRC_DIR}/restir_initial.comp ${SHADER_SRC_DIR}/restir_temporal.comp ${SHADER_SRC_DIR}/restir_spatial.comp
+  ${SHADER_SRC_DIR}/probe.comp)
 set(SHADER_INCLUDE_FLAGS -I${SHADER_SRC_DIR})
 if(MCRT_WITH_SHARC)
   # Variantes con la caché SHaRC (la app las usa solo si la GPU tiene atomics de 64 bits y float16)
@@ -85,6 +86,8 @@ set(MCRT_SOURCES
   src/mcp/McpServer.cpp
   src/app/AppMcp.cpp
   src/app/AppShots.cpp
+  src/app/AppFocus.cpp
+  src/app/CaptureGuides.cpp
   src/scene/BlockMaterials.cpp
   src/scene/Camera.cpp
   src/ui/Settings.cpp

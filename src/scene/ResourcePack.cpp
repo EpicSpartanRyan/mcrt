@@ -439,7 +439,51 @@ std::string packBasePath(const std::string& vanillaPath) {
   return "assets/minecraft/textures/" + base;  // entity/...
 }
 
+// "blocks/stone_bricks.png" -> "stone_bricks", "entity/chest/normal.png" -> "chest/normal"
+std::string tileLabel(const std::string& path) {
+  std::string n = path;
+  for (const char* p : {"blocks/", "block/", "entity/", "items/", "item/"})
+    if (startsWith(n, p)) { n = n.substr(std::strlen(p)); break; }
+  if (endsWith(n, ".png")) n.resize(n.size() - 4);
+  return n;
+}
+
 }  // namespace
+
+void nameAtlasTiles(SceneData& s) {
+  s.tileNames.clear();
+  std::string err;
+  const VanillaSet* van = vanillaSet(err);
+  if (!van) {
+    std::printf("[escena] sin nombres de bloque para la sonda: %s\n", err.c_str());
+    return;
+  }
+  std::set<uint32_t> textures;
+  for (const gpu::Material& m : s.materials)
+    if (m.type != MAT_WATER && m.texture < s.textures.size()) textures.insert(m.texture);
+  for (uint32_t ti : textures) {
+    const AtlasIndex ix = indexAtlas(s.textures[ti], *van);
+    for (const Placement& p : ix.placements) {
+      if (p.candidates.empty()) continue;
+      s.tileNames.push_back({ti,
+                             glm::vec4(float(p.x) / float(ix.width), float(p.y) / float(ix.height),
+                                       float(p.x + p.w) / float(ix.width), float(p.y + p.h) / float(ix.height)),
+                             tileLabel(van->tex[p.candidates[0]].path)});
+    }
+  }
+}
+
+std::string tileNameAt(const SceneData& s, int texture, glm::vec2 uv) {
+  // Como el índice del atlas: si se solapan, gana la casilla más grande (las de entidades)
+  const TileName* best = nullptr;
+  float bestArea = -1.0f;
+  for (const TileName& t : s.tileNames) {
+    if (int(t.texture) != texture || uv.x < t.rect.x || uv.y < t.rect.y || uv.x >= t.rect.z || uv.y >= t.rect.w) continue;
+    const float a = (t.rect.z - t.rect.x) * (t.rect.w - t.rect.y);
+    if (a > bestArea) { bestArea = a; best = &t; }
+  }
+  return best ? best->name : std::string();
+}
 
 // ---------------------------------------------------------------------------- packs disponibles
 std::string texturePackName(const std::string& path) {
@@ -647,6 +691,18 @@ bool applyTexturePack(SceneData& s, const std::string& packPath, int maxRes, Pac
     s.textures.push_back(std::move(normal));
     s.textures.push_back(std::move(spec));
     hd[aidx] = h;
+  }
+
+  // Nombres de las casillas del atlas HD (las que no vienen del pack siguen en el vanilla)
+  for (const TileJob& j : jobs) {
+    if (!j.fromPack) continue;
+    const Placement& pl = atlases[j.atlas].placements[size_t(j.placement)];
+    if (pl.candidates.empty()) continue;
+    const HdAtlas& h = hd[j.atlas];
+    s.tileNames.push_back({h.colorIdx,
+                           glm::vec4(float(j.rx) / float(h.w), float(j.ry) / float(h.h), float(j.rx + j.outW) / float(h.w),
+                                     float(j.ry + j.outH) / float(h.h)),
+                           tileLabel(van->tex[pl.candidates[0]].path)});
   }
 
   // --- Materiales y UV ---------------------------------------------------------------------------

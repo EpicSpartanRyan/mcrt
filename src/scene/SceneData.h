@@ -17,6 +17,13 @@ struct TextureData {
   bool                 srgb = true;   // false: datos lineales (normal/especular LabPBR)
 };
 
+// Casilla del atlas identificada (textura vanilla que la ocupa): para decir qué bloque hay en un punto
+struct TileName {
+  uint32_t    texture = 0;
+  glm::vec4   rect{0.0f};  // u0, v0, u1, v1
+  std::string name;        // "stone_bricks", "chest/normal"
+};
+
 struct SceneData {
   std::vector<gpu::Vertex>   vertices;
   std::vector<uint32_t>      indices;
@@ -24,6 +31,7 @@ struct SceneData {
   uint32_t                   opaqueTriCount = 0;  // los triángulos opacos van primero
   std::vector<gpu::Material> materials;
   std::vector<std::string>   materialNames;   // para la UI / depuración
+  std::vector<TileName>      tileNames;       // casillas identificadas de cada atlas (vacío sin caché de mcschemora)
   std::vector<TextureData>   textures;
   std::vector<glm::vec4>     tileRects;       // rectángulos del atlas de las caras fusionadas (greedy meshing)
   std::vector<gpu::LightTri> lights;

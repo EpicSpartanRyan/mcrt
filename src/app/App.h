@@ -96,6 +96,17 @@ private:
   } fast_;
   void setFastMode(bool on);
 
+  // Enfoque en un punto del mundo y guías de composición (AppFocus.cpp)
+  bool        showComposition_ = false;
+  std::string focusBlock_;              // bloque del último punto fijado (se muestra mientras siga ese punto)
+  glm::vec3   focusBlockPoint_{0.0f};
+  void drawCompositionOverlay();        // rejilla phi + recorte 1:1 sobre el visor (detrás de los paneles)
+  void updateFocusPoint();              // cada frame, antes del hash: la distancia sigue al punto fijado
+  std::string blockNameAt(const PathTracer::ProbeHit& h) const;
+  // Fija el enfoque en lo primero que ve la cámara (rayo estenopeico) en (u, v) de la imagen, [0, 1]^2.
+  // Usa la cámara del último frame: llamar con la vista al día. false si es cielo o no hay frame.
+  bool focusAtImagePoint(float u, float v, PathTracer::ProbeHit& hit, std::string& error);
+
   // Tomas de cámara (botón de la cámara): hasta kMaxShots por escena, con override de los ajustes
   std::vector<Shot> shots_;
   int            activeShot_ = -1;     // -1 = vista libre (los ajustes son la configuración global)
@@ -186,8 +197,8 @@ private:
   // Input
   double    lastX_ = 0, lastY_ = 0, pressX_ = 0, pressY_ = 0;
   bool      dragging_ = false, leftDown_ = false;
-  bool      pickRequested_ = false, pickPending_ = false;
-  uint32_t  pickX_ = 0, pickY_ = 0;
+  bool      pickRequested_ = false;   // clic sin arrastrar: enfocar ese punto (al empezar el frame)
+  float     pickU_ = 0.0f, pickV_ = 0.0f;  // en [0, 1] de la imagen
   float     scrollAccum_ = 0.0f;
   // Navegación como Blender (Turntable, Dolly con zoom al cursor, Smooth View, Walk)
   bool      mmbDown_ = false, graveDown_ = false;
@@ -272,7 +283,7 @@ private:
   VkCommandBuffer cmdTraceSlot_[2] = {};
   int        traceSlot_ = 0;          // buffer de la franja encolada (el otro ya terminó)
   bool       chunkQueued_ = false;
-  bool       presentReadsTrace_ = true;  // la última presentación leyó lo trazado (post, DLSS, pick)
+  bool       presentReadsTrace_ = true;  // la última presentación leyó lo trazado (post, DLSS)
   float      rowMsView_ = 0.0f, rowMsExport_ = 0.0f;  // ms de GPU por fila (medido)
   float      preMsView_ = 0.0f;                       // ms de GPU de los pases previos de un frame de la vista
   uint64_t   viewGen_ = 0;                            // ++ cada vez que se recrea la imagen de render

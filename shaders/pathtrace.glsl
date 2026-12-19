@@ -1583,6 +1583,33 @@ vec3 waterSparkles(vec3 p, bool ocean) {
 // ---------------------------------------------------------------------------
 // Rayo de cámara de la muestra 'sampleIdx' del píxel. Usa su propio RNG para que el pase inicial
 // de ReSTIR y el path tracer generen exactamente el mismo rayo (y el mismo primer impacto).
+// Diafragma: disco, o polígono regular de fu.lensParams.x aspas (uniforme por área, inscrito en el
+// disco), girado fu.lensParams.y y con el ratio anamórfico de Blender (x / ratio: > 1 = más alto)
+vec2 sampleAperture(vec2 u) {
+  float n = fu.lensParams.x;
+  vec2 p;
+  if (n < 3.0) {
+    p = sampleDisk(u);
+  } else {
+    float k = min(floor(u.x * n), n - 1.0);
+    float ux = u.x * n - k;  // el resto vuelve a ser uniforme en [0, 1)
+    float a0 = 2.0 * PI * k / n, a1 = 2.0 * PI * (k + 1.0) / n;
+    p = sqrt(ux) * mix(vec2(cos(a0), sin(a0)), vec2(cos(a1), sin(a1)), u.y);  // triángulo (centro, v0, v1)
+  }
+  float c = cos(fu.lensParams.y), s = sin(fu.lensParams.y);
+  p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+  p.x /= max(fu.lensParams.z, 0.1);
+  return p;
+}
+
+// Profundidad de un punto (mundo plano) en el eje de la cámara, como la mide la lente fina
+float viewDepth(vec3 pFlat) {
+  vec3 pv = curveOn() ? curveToBent(pFlat) : pFlat;
+  return dot(pv - fu.viewInverse[3].xyz, -vec3(fu.viewInverse[2]));
+}
+// Clip end: lo que la cámara vería más allá no existe para ella (sale el cielo)
+bool beyondClipEnd(vec3 pFlat) { return fu.params.w < 99999.0 && viewDepth(pFlat) > fu.params.w; }
+
 void cameraRay(uvec2 pix, uint sampleIdx, out vec3 ro, out vec3 rd) {
   uint cs = initRNG(pix, fu.frameIndex * 64u + sampleIdx + 977u);
   vec2 sub = (fu.flags & FLAG_JITTER) != 0u ? (vec2(0.5) + fu.jitter) : rnd2(cs);
@@ -1595,10 +1622,13 @@ void cameraRay(uvec2 pix, uint sampleIdx, out vec3 ro, out vec3 rd) {
   if (lensR > 0.0) {
     float ft = fu.params.x / max(-dirView.z, 1e-4);
     vec3 focusP = ro + rd * ft;
-    vec2 lens = sampleDisk(rnd2(cs)) * lensR;
+    vec2 lens = sampleAperture(rnd2(cs)) * lensR;
     ro += vec3(fu.viewInverse[0]) * lens.x + vec3(fu.viewInverse[1]) * lens.y;
     rd = normalize(focusP - ro);
   }
+  // Clip start: el rayo empieza en el plano a esa distancia (lo que hay delante no tapa)
+  float clipS = fu.lensParams.w;
+  if (clipS > 0.0) ro += rd * (clipS / max(dot(rd, -vec3(fu.viewInverse[2])), 1e-4));
 }
 
 // ---------------------------------------------------------------------------
@@ -1922,6 +1952,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       sPre = 0.0;
       vis = traceClosest(ro, rd, 1e30, tri, bary, t, front) ? 1 : 0;
     }
+    if (vis != 0 && bounce == 0u && passes == 0u && primary && beyondClipEnd(ro + rd * t)) vis = 0;
     const bool hit = vis == 1;
     const int curveHit = curved ? vis : -1;  // -1 = rayo recto, 0 = cielo, 1 = impacto, 2 = nube
     footW += footA * sPre;
@@ -2405,8 +2436,10 @@ void restirInitialMain() {
     vec3 o2, d2; float sp; ivec2 c2; uint m2;
     hitR = traceView(true, ro, rd, cloudsOn(), curveCloudHole(), o2, d2, tri, bary, t, front, sp, c2, m2) == 1;
     rd = d2;
+    if (hitR && beyondClipEnd(o2 + d2 * t)) hitR = false;
   } else {
     hitR = traceClosest(ro, rd, 1e30, tri, bary, t, front);
+    if (hitR && beyondClipEnd(ro + rd * t)) hitR = false;
   }
   if (hitR && tri != OCEAN_TRI) {
     vec3 p, ng; vec2 uv; float area2;
