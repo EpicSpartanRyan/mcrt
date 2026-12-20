@@ -154,10 +154,13 @@ int App::run(const AppOptions& opts) {
       settings_.focusDistance = camera_.distance;
       settings_.focusMode = 0;  // un punto fijo de la escena anterior no vale aquí (las tomas traen el suyo)
       shotsEnterScene(scene.sourcePath);
-      if (!pendingPresetShots_.empty()) {  // el preset de arranque traía tomas: mandan sobre las de la escena
-        shots_ = pendingPresetShots_;
+      if (pendingPresetHasShots_ || pendingPresetHasPose_) {  // preset de arranque: manda sobre la escena
+        applyPresetShots(std::move(pendingPresetShots_), pendingPresetActiveShot_, pendingPresetHasPose_,
+                         pendingPresetPose_);
         pendingPresetShots_.clear();
-        shotsDirty_ = true;
+        pendingPresetActiveShot_ = -1;
+        pendingPresetHasShots_ = false;
+        pendingPresetHasPose_ = false;
       }
       lastAutosave_ = glfwGetTime();  // el primer autoguardado, a los 5 minutos de cargar
       if (!pendingPngMeta_.empty()) {  // se abrió arrastrando un PNG de mcrt: su cámara y sus ajustes
@@ -460,9 +463,12 @@ void App::openFile(const std::string& path, bool pickZone) {
     std::printf("%s\n", stats_.message.c_str());
     return;
   }
-  if (ext == ".json") {
+  if (ext == ".json") {  // preset completo (ajustes + tomas + cámara), igual que el diálogo de cargar
     std::string err;
-    stats_.message = loadSettingsJson(settings_, path, err) ? "Preset cargado: " + path : "ERROR: " + err;
+    const bool ok = loadPresetFrom(path, err);
+    stats_.message = ok ? "Preset cargado (con " + std::to_string(shots_.size()) + " tomas): " + path
+                        : "ERROR: " + err;
+    if (ok) presetPath_ = path;
     return;
   }
   if (converter_.busy()) {
@@ -1070,6 +1076,11 @@ bool App::savePresetTo(const std::string& path, std::string& error, bool autosav
   if (j.is_discarded()) { error = "No se pudo serializar el preset"; return false; }
   j["shots"] = nlohmann::json::parse(shotsToJsonText(shots_));
   j["activeShot"] = activeShot_;
+  // Pose de la cámara libre/actual: sin esto al cargar el preset la cámara se quedaba donde estaba
+  j["cameraPose"] = {{"target", {camera_.target.x, camera_.target.y, camera_.target.z}},
+                     {"yaw", camera_.yaw},
+                     {"pitch", camera_.pitch},
+                     {"distance", camera_.distance}};
   std::ofstream f(u8path(path));
   if (!f) { error = "No se puede escribir " + path; return false; }
   f << j.dump(2);
@@ -1101,18 +1112,67 @@ bool App::loadPresetFrom(const std::string& path, std::string& error) {
   settings_ = s;
   globalSettings_ = s;
   activeShot_ = -1;
-  if (j.contains("shots") && j["shots"].is_array()) {
-    std::vector<Shot> loaded;
-    if (!shotsFromJsonText(loaded, j["shots"].dump(), error)) return false;
-    if (tracer_.hasScene()) {
-      shots_ = std::move(loaded);
-      shotsDirty_ = true;  // quedan también como tomas de esta escena
-    } else {
-      pendingPresetShots_ = std::move(loaded);  // se aplican al cargar la escena
+  // Tomas: si el preset trae "shots", reemplazan a las actuales (también si trae menos);
+  // un preset viejo sin "shots" no toca las de la escena
+  std::vector<Shot> loaded;
+  const bool hasShots = j.contains("shots") && j["shots"].is_array();
+  if (hasShots && !shotsFromJsonText(loaded, j["shots"].dump(), error)) return false;
+  const int active = j.value("activeShot", -1);
+  // Pose: cameraPose si viene; si no (presets de antes), la de la toma activa guardada
+  Camera pose = camera_;
+  bool hasPose = false;
+  if (j.contains("cameraPose") && j["cameraPose"].is_object()) {
+    const auto& cp = j["cameraPose"];
+    if (cp.contains("target") && cp["target"].is_array() && cp["target"].size() == 3) {
+      pose.target = {cp["target"][0].get<float>(), cp["target"][1].get<float>(), cp["target"][2].get<float>()};
+      pose.yaw = cp.value("yaw", pose.yaw);
+      pose.pitch = cp.value("pitch", pose.pitch);
+      pose.distance = cp.value("distance", pose.distance);
+      hasPose = true;
     }
+  } else if (active >= 0 && active < int(loaded.size())) {
+    const Shot& sh = loaded[size_t(active)];
+    pose.target = sh.target;
+    pose.yaw = sh.yaw;
+    pose.pitch = sh.pitch;
+    pose.distance = sh.distance;
+    hasPose = true;
+  }
+  if (tracer_.hasScene()) {
+    if (hasShots) applyPresetShots(std::move(loaded), active, hasPose, pose);
+    else if (hasPose) { camAnim_.active = false; camera_ = pose; }
+  } else if (hasShots || hasPose) {  // se aplican al cargar la escena
+    pendingPresetShots_ = std::move(loaded);
+    pendingPresetHasShots_ = hasShots;
+    pendingPresetActiveShot_ = active;
+    pendingPresetHasPose_ = hasPose;
+    pendingPresetPose_ = pose;
   }
   needReset_ = true;
   return true;
+}
+
+void App::applyPresetShots(std::vector<Shot> loaded, int active, bool hasPose, const Camera& pose) {
+  shots_ = std::move(loaded);  // reemplazo total: cargar 22 tras 33 deja 22, no 33
+  shotsDirty_ = true;          // quedan también como tomas de esta escena
+  activeShot_ = -1;
+  if (active >= 0 && active < int(shots_.size())) {
+    // Toma activa con su override sobre la global recién cargada, sin animar la cámara:
+    // la pose guardada manda (puede diferir de la toma si se movió tras guardarla)
+    RenderSettings eff = globalSettings_;
+    std::string err;
+    if (!applySettingsJsonText(eff, shots_[size_t(active)].overrideJson, err))
+      stats_.message = "Toma \"" + shots_[size_t(active)].name + "\": " + err;
+    applyUserSettings(eff);
+    activeShot_ = active;
+  }
+  if (hasPose) {
+    camAnim_.active = false;
+    camera_.target = pose.target;
+    camera_.yaw = pose.yaw;
+    camera_.pitch = pose.pitch;
+    camera_.distance = pose.distance;
+  }
 }
 
 // Atajos: %APPDATA%/mcrt/hotkeys.json (como el último texture pack). Sin archivo, los de fábrica.

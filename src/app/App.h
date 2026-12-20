@@ -148,6 +148,13 @@ private:
   bool        lastSaveAuto_ = false;  // el último guardado fue el autoguardado
   std::string presetPath_;            // último preset guardado/cargado a mano (base del autoguardado)
   std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
+  int               pendingPresetActiveShot_ = -1;
+  bool              pendingPresetHasShots_ = false;
+  bool              pendingPresetHasPose_ = false;  // el preset traía cameraPose (o activeShot válido)
+  Camera            pendingPresetPose_;
+  // Deja las tomas del preset como las de la escena (reemplaza, no suma), restaura la toma
+  // activa con su override y pone la cámara en la pose guardada
+  void applyPresetShots(std::vector<Shot> loaded, int active, bool hasPose, const Camera& pose);
   bool savePresetTo(const std::string& path, std::string& error, bool autosave = false);
   // Atajos de teclado configurables (botón de control arriba a la izquierda): guardar preset,
   // guardar toma, modo rápido y modo de navegación Minecraft (el del muñeco). Por defecto
