@@ -902,6 +902,22 @@ void App::handleInput(float dt) {
   const bool ctrl = glfwGetKey(window_, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
   const bool alt = glfwGetKey(window_, GLFW_KEY_LEFT_ALT) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
 
+  // Ctrl+S (guardar) no debe mover al personaje con la S: al pulsar Ctrl, WASD queda
+  // bloqueado 2 s, y una tecla WASD pulsada con Ctrl ya apretado no mueve hasta soltarla
+  // (aunque Ctrl+S se mantenga más de 2 s). wasd[] = W, A, S, D ya filtradas.
+  const double nowInput = glfwGetTime();
+  if (ctrl && !ctrlDown_) wasdBlockUntil_ = nowInput + 2.0;
+  ctrlDown_ = ctrl;
+  const int wasdKeys[4] = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D};
+  bool wasd[4];
+  for (int i = 0; i < 4; ++i) {
+    const bool down = glfwGetKey(window_, wasdKeys[i]) == GLFW_PRESS;
+    if (down && !wasdDown_[i] && ctrl) wasdSuppressed_[i] = true;
+    if (!down) wasdSuppressed_[i] = false;
+    wasdDown_[i] = down;
+    wasd[i] = down && !wasdSuppressed_[i] && nowInput >= wasdBlockUntil_;
+  }
+
   // ---- Walk (Shift+`, como Blender) ----
   // La tecla física a la izquierda del 1 (` en inglés, º en español)
   const bool grave = glfwGetKey(window_, GLFW_KEY_GRAVE_ACCENT) == GLFW_PRESS;
@@ -940,10 +956,10 @@ void App::handleInput(float dt) {
     }
     spaceDown_ = space;
     PlayerInput in;
-    if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) in.move.y += 1;
-    if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) in.move.y -= 1;
-    if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) in.move.x += 1;
-    if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) in.move.x -= 1;
+    if (wasd[0]) in.move.y += 1;
+    if (wasd[2]) in.move.y -= 1;
+    if (wasd[3]) in.move.x += 1;
+    if (wasd[1]) in.move.x -= 1;
     if (glm::length(in.move) > 0.0f) in.move = glm::normalize(in.move);  // en diagonal no va más rápido
     in.jump = space;
     in.sneak = shift;
@@ -978,10 +994,10 @@ void App::handleInput(float dt) {
       if (shift) speed *= 4.0f;
       if (alt) speed *= 0.25f;
       glm::vec3 m(0.0f);
-      if (glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
-      if (glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
-      if (glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
-      if (glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
+      if (wasd[0]) m.z += 1;
+      if (wasd[2]) m.z -= 1;
+      if (wasd[3]) m.x += 1;
+      if (wasd[1]) m.x -= 1;
       if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
       if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
       if (m != glm::vec3(0.0f)) camera_.move(m * speed);
@@ -1038,10 +1054,10 @@ void App::handleInput(float dt) {
     float speed = settings_.moveSpeed * std::max(2.0f, radius * 0.6f) * dt;
     if (shift) speed *= 4.0f;
     glm::vec3 m(0.0f);
-    if (!ctrl && glfwGetKey(window_, GLFW_KEY_W) == GLFW_PRESS) m.z += 1;
-    if (!ctrl && glfwGetKey(window_, GLFW_KEY_S) == GLFW_PRESS) m.z -= 1;
-    if (!ctrl && glfwGetKey(window_, GLFW_KEY_D) == GLFW_PRESS) m.x += 1;
-    if (!ctrl && glfwGetKey(window_, GLFW_KEY_A) == GLFW_PRESS) m.x -= 1;
+    if (wasd[0]) m.z += 1;
+    if (wasd[2]) m.z -= 1;
+    if (wasd[3]) m.x += 1;
+    if (wasd[1]) m.x -= 1;
     if (glfwGetKey(window_, GLFW_KEY_E) == GLFW_PRESS) m.y += 1;
     if (glfwGetKey(window_, GLFW_KEY_Q) == GLFW_PRESS) m.y -= 1;
     if (m != glm::vec3(0.0f)) {

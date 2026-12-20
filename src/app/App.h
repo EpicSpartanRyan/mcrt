@@ -249,6 +249,10 @@ private:
   float     scrollAccum_ = 0.0f;
   // Navegación como Blender (Turntable, Dolly con zoom al cursor, Smooth View, Walk)
   bool      mmbDown_ = false, graveDown_ = false;
+  bool      ctrlDown_ = false;
+  double    wasdBlockUntil_ = -1.0;  // tras pulsar Ctrl, WASD no mueve durante 2 s (Ctrl+S no retrocede)
+  bool      wasdDown_[4] = {};       // W, A, S, D en el frame anterior
+  bool      wasdSuppressed_[4] = {}; // tecla pulsada con Ctrl: no mueve hasta soltarla
   int       mmbMode_ = 0;            // 0 orbitar, 1 desplazar (Shift), 2 dolly (Ctrl)
   glm::vec3 dollyPoint_{0.0f};       // punto hacia el que acerca el dolly de Ctrl+central
   struct CameraAnim {                // Smooth View: transición animada a una vista
