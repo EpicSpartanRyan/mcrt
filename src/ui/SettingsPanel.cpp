@@ -57,7 +57,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   }
   if (ImGui::Button("Abrir... (Ctrl+O)")) req.openFile = true;
   ImGui::SameLine();
-  if (ImGui::Button("Encuadrar (F)")) req.frameScene = true;
+  if (ImGui::Button("Encuadrar")) req.frameScene = true;
   ImGui::SameLine();
   if (ImGui::Button("Reiniciar")) req.resetAccumulation = true;
   if (st.converting) {
@@ -497,11 +497,11 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     if (st.shotCount > 1 && ImGui::IsItemHovered())
       ImGui::SetTooltip("Un PNG por toma, cada una con su cámara y sus ajustes:\n<nombre>_01_<toma>.png, <nombre>_02_<toma>.png...");
     ImGui::SameLine();
-    if (ImGui::Button("Captura rápida (P)")) req.quickScreenshot = true;
+    if (ImGui::Button("Captura rápida")) req.quickScreenshot = true;
     ImGui::EndDisabled();
     if (st.exporting)
       ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Exportando..." : st.exportLabel.c_str());
-    if (ImGui::Button("Guardar preset...")) req.savePreset = true;
+    if (ImGui::Button("Guardar preset...")) req.savePresetAs = true;
     ImGui::SameLine();
     if (ImGui::Button("Cargar preset...")) req.loadPreset = true;
   }

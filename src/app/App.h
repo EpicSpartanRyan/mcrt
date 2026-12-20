@@ -13,6 +13,7 @@
 #include "ui/Shots.h"
 #include "ui/ZoneSelector.h"
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -140,13 +141,37 @@ private:
   // Preset completo: ajustes globales + todas las tomas con sus overrides. Autoguardado cada
   // 5 minutos (<nombre>_autosave_HH_MM.json); botón de guardado arriba a la izquierda
   bool        autosave_ = true;
+  bool        incrementalSave_ = true;  // Ctrl+S sobre un preset ya guardado escribe <nombre>_n.json
   bool        showSavePanel_ = false;
   double      lastAutosave_ = 0.0;
   double      lastSaveAt_ = -1.0;     // glfwGetTime() del último guardado (manual o autoguardado); -1 = nunca
   bool        lastSaveAuto_ = false;  // el último guardado fue el autoguardado
   std::string presetPath_;            // último preset guardado/cargado a mano (base del autoguardado)
   std::vector<Shot> pendingPresetShots_;  // tomas de un preset cargado antes que la escena
+  int               pendingPresetActiveShot_ = -1;
+  bool              pendingPresetHasShots_ = false;
+  bool              pendingPresetHasPose_ = false;  // el preset traía cameraPose (o activeShot válido)
+  Camera            pendingPresetPose_;
+  // Deja las tomas del preset como las de la escena (reemplaza, no suma), restaura la toma
+  // activa con su override y pone la cámara en la pose guardada
+  void applyPresetShots(std::vector<Shot> loaded, int active, bool hasPose, const Camera& pose);
   bool savePresetTo(const std::string& path, std::string& error, bool autosave = false);
+  // Atajos de teclado configurables (botón de control arriba a la izquierda): guardar preset,
+  // guardar toma, modo rápido y modo de navegación Minecraft (el del muñeco). Por defecto
+  // Ctrl+S, R, F y Z (F ya no encuadra: quedan Inicio y el . del teclado numérico, y el botón
+  // Encuadrar). Funcionan también dentro del modo inmersivo. Se guardan en
+  // %APPDATA%/mcrt/hotkeys.json
+  struct Hotkey { int key = 0; bool ctrl = false, shift = false, alt = false; };  // key = ImGuiKey
+  std::array<Hotkey, 4> hotkeys_{};
+  bool showHotkeys_ = false;
+  int  rebinding_ = -1;  // acción esperando tecla nueva (-1 = ninguna)
+  void loadHotkeys();
+  void saveHotkeys() const;
+  bool hotkeyPressed(int action) const;
+  std::string hotkeyText(int action) const;
+  void drawHotkeysPanel();
+  bool processHotkeys();  // true si Z cambió el modo de navegación (no seguir con el ratón)
+  std::string nextIncrementalPresetPath() const;  // <nombre>_n.json libre, siguiendo la secuencia
   std::string savedAgoText() const;  // "(auto)guardado hace n horas y m minutos" para el título
   bool loadPresetFrom(const std::string& path, std::string& error);
   void updateAutosave();
@@ -224,6 +249,10 @@ private:
   float     scrollAccum_ = 0.0f;
   // Navegación como Blender (Turntable, Dolly con zoom al cursor, Smooth View, Walk)
   bool      mmbDown_ = false, graveDown_ = false;
+  bool      ctrlDown_ = false;
+  double    wasdBlockUntil_ = -1.0;  // tras pulsar Ctrl, WASD no mueve durante 2 s (Ctrl+S no retrocede)
+  bool      wasdDown_[4] = {};       // W, A, S, D en el frame anterior
+  bool      wasdSuppressed_[4] = {}; // tecla pulsada con Ctrl: no mueve hasta soltarla
   int       mmbMode_ = 0;            // 0 orbitar, 1 desplazar (Shift), 2 dolly (Ctrl)
   glm::vec3 dollyPoint_{0.0f};       // punto hacia el que acerca el dolly de Ctrl+central
   struct CameraAnim {                // Smooth View: transición animada a una vista
