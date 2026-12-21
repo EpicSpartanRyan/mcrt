@@ -234,6 +234,32 @@ void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, ou
 // anisotropicos a lo largo del eje mayor, y cada tap recortado al centro del texel
 // extremo del mip dentro de la casilla: el bilineal de ese tap ya no alcanza fuera.
 // De cerca (huella < 1 texel) texelFetch: pixel art intacto, como el mag NEAREST.
+// PARA CLAUDE (cuarta vuelta, 2026-12-21, capturas de Bryan tras coneSample): con el
+// pack vanilla el artefacto seguia (linea en la arista del tronco/esquina, costuras en
+// la lava) y con packs PBR no. La diferencia de camino: el atlas HD de los packs lleva
+// borde replicado (kPad en ResourcePack.cpp), el atlas vanilla es el original de
+// Minecraft, casillas de 16 px pegadas sin gutter. Y el clamp de UV a medio texel del
+// mip no era clamp-to-edge: en casilla de 16 px con lod 2 el inset son 2 texels por
+// lado, asi que el texel del borde se estiraba en una banda de 2 px (la costura
+// brillante) y el bilineal seguia mezclando la casilla vecina fuera de esa banda.
+// Arreglo: bilineal/trilineal MANUAL con texelFetch, coordenadas de texel recortadas
+// a la casilla en cada mip. Ningun tap lee fuera y ningun texel se estira: el borde
+// se replica como en clamp-to-edge de verdad. texelFetch sobre BC7 ya se usaba en el
+// camino cercano y en coneTexelNearest, verificado en la 3060 de Bryan.
+vec4 coneBilinear(sampler2D tex, vec4 rect, vec2 uv, int lod) {
+  vec2 size = vec2(textureSize(tex, lod));
+  vec2 p = uv * size - 0.5;
+  ivec2 base = ivec2(floor(p));
+  vec2 f = p - vec2(base);
+  ivec2 lo = ivec2(floor(rect.xy * size));
+  ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+  ivec2 mn = min(lo, hi), mx = max(lo, hi);
+  vec4 c00 = texelFetch(tex, clamp(base, mn, mx), lod);
+  vec4 c10 = texelFetch(tex, clamp(base + ivec2(1, 0), mn, mx), lod);
+  vec4 c01 = texelFetch(tex, clamp(base + ivec2(0, 1), mn, mx), lod);
+  vec4 c11 = texelFetch(tex, clamp(base + ivec2(1, 1), mn, mx), lod);
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
 vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
   vec2 ddx, ddy;
   coneGradients(tri, ng, rd, footprint, ddx, ddy);
@@ -249,14 +275,17 @@ vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2
   }
   float maxLod = float(textureQueryLevels(tex) - 1);
   float lod = clamp(log2(max(rhoMinor, 1.0)), 0.0, maxLod);
-  vec2 halfTexel = exp2(lod) * 0.5 / size;  // medio texel del mip muestreado
-  vec2 lo = rect.xy + halfTexel, hi = rect.xy + rect.zw - halfTexel;
+  int lod0 = int(floor(lod));
+  int lod1 = min(lod0 + 1, int(maxLod));
+  float lf = lod - float(lod0);
   int taps = int(clamp(ceil(rhoMajor / max(rhoMinor, 1.0)), 1.0, 8.0));
   vec4 acc = vec4(0.0);
   for (int i = 0; i < taps; ++i) {
     float f = (float(i) + 0.5) / float(taps) - 0.5;
-    vec2 suv = clamp(uv + ddx * f, min(lo, hi), max(lo, hi));
-    acc += textureLod(tex, suv, lod);
+    vec2 suv = uv + ddx * f;  // sin clamp de UV: recorta coneBilinear por texel
+    vec4 c = coneBilinear(tex, rect, suv, lod0);
+    if (lf > 0.0 && lod1 != lod0) c = mix(c, coneBilinear(tex, rect, suv, lod1), lf);
+    acc += c;
   }
   return acc / float(taps);
 }
