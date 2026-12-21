@@ -846,19 +846,24 @@ vec2 cozyWarp(vec2 q) {
 
 // Cáusticas estilizadas: red de líneas blancas (aristas de Voronoi), como en el agua de los
 // juegos cozy. Media cercana a 1.
-// PARA CLAUDE (2026-12-20, Bryan): antes las líneas se ensanchaban y apagaban con la profundidad
-// (width += depth*0.012, fade = exp(-depth*0.06)); Bryan quiere el patrón voronoi visible de
-// forma constante en todo el océano, sin apagarse por profundidad/distancia/altura, así que el
-// ancho y la intensidad ya no dependen de depth. Es menos físico a propósito: es el aspecto que
-// pidió. La espuma de crestas/orilla va aparte y no se tocó.
+// PARA CLAUDE (2026-12-20, Bryan, segunda pasada): quitar del todo la dependencia de depth
+// (primera pasada) hizo que la red se leyera como calcomanía blanca pegada encima: Bryan quiere
+// el patrón constante en todo el océano PERO sutil y con profundidad, como en su captura
+// original. Compromiso: la línea se ensancha y pierde contraste con la profundidad (eso es lo
+// que da la sensación de estar bajo el agua, junto con la absorción del medio que ya tiñe la
+// luz transmitida), pero con suelo (depthFade >= 0.4) para que nunca desaparezca ni reaparezca
+// el corte. Contraste total bajado de 0.8+2.2 a 0.88+1.4. Si Bryan lo quiere aún más sutil,
+// bajar el 1.4; si lo quiere más presente en lo profundo, subir el suelo 0.4. La espuma de
+// crestas/orilla va aparte y no se tocó.
 float cozyCaustic(vec2 x, float depth) {
   float cell = max(fu.waterWaves.y * 0.45, 0.4);
   vec2 q = cozyWarp(x / cell);
   float e = voronoiEdge(q);
-  float width = 0.07;
+  float width = 0.07 + min(depth, 24.0) * 0.008;
   float line = 1.0 - smoothstep(width * 0.5, width, e);
+  float depthFade = 0.4 + 0.6 * exp(-depth * 0.05);
   float fade = clamp(fu.waterWaves.x * 3.0, 0.0, 1.0);
-  return 0.8 + 2.2 * line * fade;
+  return 0.88 + 1.4 * line * fade * depthFade;
 }
 
 bool gShadowCaustics = true;  // las sombras proyectan cáusticas (se apaga en dispersiones múltiples)
@@ -2202,16 +2207,22 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
           }
         }
         if (ocean) {
-          // PARA CLAUDE (2026-12-20, Bryan): patrón voronoi constante sobre toda la superficie
-          // del océano, además de la espuma existente (la espuma no se toca: sigue ganando en
-          // el sorteo u < foam de abajo). Sin fade por distancia/profundidad/altura: la misma
-          // presencia en primer plano y al fondo. Misma escala de celda que cozyCaustic para que
-          // la red de la superficie y la del fondo se lean como un solo patrón. Si a lo lejos
-          // aliasa en modo no-pixel, ensanchar la línea con el footprint, no atenuarla.
+          // PARA CLAUDE (2026-12-20, Bryan, segunda pasada): patrón voronoi constante sobre toda
+          // la superficie del océano, además de la espuma existente (la espuma no se toca: sigue
+          // ganando en el sorteo u < foam de abajo), sin fade por distancia/altura. Primera
+          // pasada: línea dura pintada opaca con waterTone(0.45) al 35% de probabilidad; Bryan
+          // lo vio como calcomanía blanca encima del agua. Ahora es un detalle implícito: línea
+          // ancha y suave (caída cuadrática), probabilidad máxima 0.12 (al acumular muestras se
+          // mezcla con el sombreado real del agua en vez de taparlo) y tinte waterTone(0.20),
+          // que conserva el tono del agua en vez de ir hacia blanco. La profundidad la aporta
+          // cozyCaustic en el fondo, teñida por la absorción del medio. Misma escala de celda
+          // que cozyCaustic para que ambas redes se lean como un solo patrón. Si aún se nota
+          // pegado, bajar el 0.12 antes que el tinte; si desaparece, subir el 0.12 a 0.18.
           float vcell = max(fu.waterWaves.y * 0.45, 0.4);
           float ve = voronoiEdge(cozyWarp(pw.xz / vcell));
-          float vline = (1.0 - smoothstep(0.035, 0.07, ve)) * 0.35;
-          if (vline > light) { light = vline; paint = waterTone(0.45); }
+          float vsoft = 1.0 - smoothstep(0.0, 0.11, ve);
+          float vline = vsoft * vsoft * 0.12;
+          if (vline > light) { light = vline; paint = waterTone(0.20); }
         }
         if (foam < 1.0) {
           float sb = shallowBand(pw);
