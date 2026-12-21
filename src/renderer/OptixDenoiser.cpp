@@ -191,6 +191,7 @@ void OptixDenoiser::releaseBuffers() {
 }
 
 bool OptixDenoiser::ensureSize(VkExtent2D size) {
+  AllocTag tag(AllocCategory::Denoiser);
   if (!available_) return false;
   if (size.width == size_.width && size.height == size_.height) return true;
   vkDeviceWaitIdle(ctx_->device);

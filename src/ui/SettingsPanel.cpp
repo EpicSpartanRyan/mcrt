@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <string>
 
 #ifndef MCRT_VERSION
 #define MCRT_VERSION "dev"
@@ -25,6 +26,83 @@ void help(const char* text) {
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
+}
+
+// Nerd statistics: un solo formateador para la sección y para el portapapeles (pedido de Bryan:
+// pasarle el informe a un equipo técnico, p. ej. para render en la nube). Exacto vs estimado
+// va etiquetado línea a línea; los FLOPs son un modelo, la GPU no expone contadores por núcleo.
+// PARA CLAUDE: nombres de categoría duplicados de allocCategoryName (Resources.cpp) para no
+// arrastrar Vulkan al panel; mantener en sincronía. Modelo FLOP: rayos/muestra = 1 + rebotes*0.7
+// (terminación media del camino) y ~2000 FLOP/rayo de sombreado+travesía equivalente; es una
+// estimación de orden de magnitud, no una medición.
+std::string nerdStatsText(const UiStats& st) {
+  static const char* kCats[8] = {"Geometría", "BVH (BLAS/TLAS)", "Texturas", "Acumulación",
+                                 "Pases/G-buffers", "Denoiser (DLSS/OptiX)", "HDRI", "Otros"};
+  auto mb = [](uint64_t b) { return double(b) / double(1 << 20); };
+  char buf[512];
+  std::string out = "mcrt nerd statistics\nGPU: " + st.gpu + "\n";
+  out += "VRAM en vivo (exacto, contabilizado al asignar):\n";
+  for (int i = 0; i < 8; ++i) {
+    if (!st.nerd.vramBytes[i]) continue;
+    std::snprintf(buf, sizeof(buf), "  %s: %.1f MiB\n", kCats[i], mb(st.nerd.vramBytes[i]));
+    out += buf;
+  }
+  std::snprintf(buf, sizeof(buf), "  Total contabilizado: %.1f MiB\n", mb(st.nerd.vramTotal));
+  out += buf;
+  if (st.nerd.processVram) {
+    std::snprintf(buf, sizeof(buf),
+                  "  Uso del proceso según el driver: %.1f MiB (incluye memoria interna de DLSS/OptiX, "
+                  "no contabilizada arriba)\n", mb(st.nerd.processVram));
+    out += buf;
+  }
+  const UiStats::Nerd& n = st.nerd;
+  if (!n.hasExport) {
+    out += "Último render exportado: ninguno todavía\n";
+    return out;
+  }
+  const uint64_t pixels = uint64_t(n.expW) * n.expH;
+  const uint64_t primaryRays = pixels * n.expSpp;
+  const double raysPerSample = 1.0 + n.expBounces * 0.7;
+  const double estRays = double(primaryRays) * raysPerSample;
+  const double estFlops = estRays * 2000.0;
+  std::snprintf(buf, sizeof(buf), "Último render exportado: %ux%u, %u spp, %d rebotes máx\n", n.expW, n.expH,
+                n.expSpp, n.expBounces);
+  out += buf;
+  std::snprintf(buf, sizeof(buf), "  Píxeles: %llu (exacto)\n  Rayos primarios: %llu (exacto)\n",
+                (unsigned long long)pixels, (unsigned long long)primaryRays);
+  out += buf;
+  std::snprintf(buf, sizeof(buf), "  Rayos totales: ~%.3g (estimado, modelo 1 + rebotes*0.7 por muestra)\n", estRays);
+  out += buf;
+  std::snprintf(buf, sizeof(buf),
+                "  Trazado GPU: %.1f ms (exacto, timestamps Vulkan)\n  Pases previos GPU (SHaRC/ReSTIR): %.1f ms (exacto)\n",
+                n.traceGpuMs, n.preGpuMs);
+  out += buf;
+  if (n.optixWallMs > 0) {
+    std::snprintf(buf, sizeof(buf), "  OptiX: %.1f ms (reloj de pared; tensor/DLSS es caja cerrada, solo tiempo)\n",
+                  n.optixWallMs);
+    out += buf;
+  }
+  std::snprintf(buf, sizeof(buf), "  Post + guardado: %.1f ms (reloj de pared)\n  Total exportación: %.1f s (reloj de pared)\n",
+                n.postWallMs, n.totalWallMs / 1000.0);
+  out += buf;
+  std::snprintf(buf, sizeof(buf),
+                "  FLOPs CUDA estimados: ~%.3g (estimado, ~2000 FLOP/rayo; la GPU no expone contadores exactos "
+                "por tipo de núcleo)\n", estFlops);
+  out += buf;
+  if (n.traceGpuMs > 0) {
+    std::snprintf(buf, sizeof(buf), "  Ritmo: ~%.3g rayos/s primarios (exacto) / ~%.2f TFLOPS estimados\n",
+                  double(primaryRays) / (n.traceGpuMs / 1000.0), estFlops / (n.traceGpuMs / 1000.0) / 1e12);
+    out += buf;
+  }
+  out += "  VRAM en el pico de la exportación (exacto):\n";
+  for (int i = 0; i < 8; ++i) {
+    if (!n.expVramBytes[i]) continue;
+    std::snprintf(buf, sizeof(buf), "    %s: %.1f MiB\n", kCats[i], mb(n.expVramBytes[i]));
+    out += buf;
+  }
+  std::snprintf(buf, sizeof(buf), "    Total: %.1f MiB\n", mb(n.expVramTotal));
+  out += buf;
+  return out;
 }
 
 void statusLine(const char* name, bool compiled, bool available, bool active, const std::string& status) {
@@ -551,6 +629,14 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::Checkbox("mcschemora --offline", &s.offlineConversion);
   }
   // --- Acerca de (atribuciones exigidas por las licencias) ---------------------------------
+  if (ImGui::CollapsingHeader("Nerd statistics")) {
+    if (ImGui::Button("Copiar estadísticas")) ImGui::SetClipboardText(nerdStatsText(st).c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("(para un equipo técnico / nube)");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(nerdStatsText(st).c_str());
+    ImGui::PopTextWrapPos();
+  }
   if (ImGui::CollapsingHeader("Acerca de")) {
     ImGui::Text("mcrt %s", MCRT_VERSION);
     ImGui::TextDisabled("https://github.com/EpicSpartanRyan/mcrt");

@@ -1,11 +1,47 @@
 #include "renderer/Resources.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
 
 namespace mcrt {
+
+namespace {
+std::atomic<uint64_t> g_vramByCategory[int(AllocCategory::Count)];
+thread_local AllocCategory t_allocCategory = AllocCategory::Other;
+void accountAlloc(AllocCategory c, uint64_t bytes, bool add) {
+  if (!bytes) return;
+  if (add) g_vramByCategory[int(c)].fetch_add(bytes, std::memory_order_relaxed);
+  else g_vramByCategory[int(c)].fetch_sub(bytes, std::memory_order_relaxed);
+}
+}  // namespace
+
+AllocTag::AllocTag(AllocCategory c) : prev_(t_allocCategory) { t_allocCategory = c; }
+AllocTag::~AllocTag() { t_allocCategory = prev_; }
+
+VramBreakdown vramBreakdown() {
+  VramBreakdown v;
+  for (int i = 0; i < int(AllocCategory::Count); ++i) {
+    v.bytes[i] = g_vramByCategory[i].load(std::memory_order_relaxed);
+    v.total += v.bytes[i];
+  }
+  return v;
+}
+
+const char* allocCategoryName(AllocCategory c) {
+  switch (c) {
+    case AllocCategory::Geometry: return "Geometría";
+    case AllocCategory::Accel: return "BVH (BLAS/TLAS)";
+    case AllocCategory::Textures: return "Texturas";
+    case AllocCategory::Accumulation: return "Acumulación";
+    case AllocCategory::Passes: return "Pases/G-buffers";
+    case AllocCategory::Denoiser: return "Denoiser (DLSS/OptiX)";
+    case AllocCategory::Environment: return "HDRI";
+    default: return "Otros";
+  }
+}
 
 Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFlags usage, MemoryUsage mem,
                     bool exportable) {
@@ -58,6 +94,11 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
     vkFail(r, "vkAllocateMemory", __FILE__, __LINE__);
   }
   VK_CHECK(vkBindBufferMemory(ctx.device, b.buffer, b.memory, 0));
+  if (ctx.memProps.memoryTypes[typeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+    b.allocBytes = req.size;
+    b.allocCategory = t_allocCategory;
+    accountAlloc(b.allocCategory, b.allocBytes, true);
+  }
   if (mem != MemoryUsage::GpuOnly) VK_CHECK(vkMapMemory(ctx.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped));
   VkBufferDeviceAddressInfo dai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
   dai.buffer = b.buffer;
@@ -66,6 +107,7 @@ Buffer createBuffer(const VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFl
 }
 
 void destroyBuffer(const VulkanContext& ctx, Buffer& b) {
+  accountAlloc(b.allocCategory, b.allocBytes, false);
   if (b.buffer) vkDestroyBuffer(ctx.device, b.buffer, nullptr);
   if (b.memory) vkFreeMemory(ctx.device, b.memory, nullptr);
   b = Buffer{};
@@ -132,6 +174,9 @@ Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat f
     vkFail(r, "vkAllocateMemory", __FILE__, __LINE__);
   }
   VK_CHECK(vkBindImageMemory(ctx.device, img.image, img.memory, 0));
+  img.allocBytes = req.size;  // createImage2D siempre es device-local
+  img.allocCategory = t_allocCategory;
+  accountAlloc(img.allocCategory, img.allocBytes, true);
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vci.image = img.image;
   vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -142,6 +187,7 @@ Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat f
 }
 
 void destroyImage(const VulkanContext& ctx, Image& img) {
+  accountAlloc(img.allocCategory, img.allocBytes, false);
   if (img.view) vkDestroyImageView(ctx.device, img.view, nullptr);
   if (img.image) vkDestroyImage(ctx.device, img.image, nullptr);
   if (img.memory) vkFreeMemory(ctx.device, img.memory, nullptr);

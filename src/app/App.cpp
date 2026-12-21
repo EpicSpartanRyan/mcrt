@@ -250,6 +250,13 @@ int App::run(const AppOptions& opts) {
     stats_.sharcStatus = tracer_.sharcStatus();
     stats_.curveStatus = tracer_.curveStatus();
     stats_.vramNote = viewBudget_.note;
+    {  // Nerd statistics en vivo + último export
+      stats_.nerd = lastExportNerd_;
+      const VramBreakdown vb = vramBreakdown();
+      for (int i = 0; i < 8; ++i) stats_.nerd.vramBytes[i] = vb.bytes[i];
+      stats_.nerd.vramTotal = vb.total;
+      stats_.nerd.processVram = ctx_.deviceMemoryUsage();
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !ImGui::GetIO().WantTextInput) showUi_ = !showUi_;
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
     drawAiButtonAndPanel();
@@ -1532,6 +1539,9 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   }
   export_.active = true;
   export_.cancelled = false;
+  export_.traceGpuMs = 0;
+  export_.preGpuMs = 0;
+  export_.startWall = glfwGetTime();
   export_.samplesDone = 0;
   export_.total = std::max(1u, samples);
   export_.path = path;
@@ -1548,6 +1558,8 @@ void App::finishExport() {
   PostSource src = PostSource::Accumulated;
   std::string optixNote;
   uint64_t vramPeak = ctx_.deviceMemoryUsage();
+  const double finishStart = glfwGetTime();
+  double optixWallMs = 0;
   try {
     VkThrowScope throwOnFailure;
     if (settings_.optixDenoiser && optix_.available()) {
@@ -1559,7 +1571,10 @@ void App::finishExport() {
         tracer_.recordOptixPack(cmd, t, cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(), optix_.normalBuffer());
         ctx_.endOneTime(cmd);
         vramPeak = std::max(vramPeak, ctx_.deviceMemoryUsage());
-        if (optix_.denoise()) {
+        const double optixStart = glfwGetTime();
+        const bool optixOk = optix_.denoise();
+        optixWallMs = (glfwGetTime() - optixStart) * 1000.0;
+        if (optixOk) {
           cmd = ctx_.beginOneTime();
           tracer_.recordCopyOptixOutput(cmd, t, optix_.outputBuffer());
           ctx_.endOneTime(cmd);
@@ -1610,6 +1625,23 @@ void App::finishExport() {
                      "); no se guardó el PNG. Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.";
   }
   std::printf("%s\n", stats_.message.c_str());
+  {  // Nerd statistics del render exportado (antes de liberar el target: desglose en el pico)
+    UiStats::Nerd& n = lastExportNerd_;
+    n = UiStats::Nerd{};
+    n.hasExport = true;
+    n.expW = t.outputSize.width;
+    n.expH = t.outputSize.height;
+    n.expSpp = t.accumulated;
+    n.expBounces = settings_.maxBounces;
+    n.traceGpuMs = export_.traceGpuMs;
+    n.preGpuMs = export_.preGpuMs;
+    n.optixWallMs = optixWallMs;
+    n.postWallMs = (glfwGetTime() - finishStart) * 1000.0 - optixWallMs;
+    n.totalWallMs = export_.startWall ? (glfwGetTime() - export_.startWall) * 1000.0 : 0;
+    const VramBreakdown vb = vramBreakdown();
+    for (int i = 0; i < 8; ++i) n.expVramBytes[i] = vb.bytes[i];
+    n.expVramTotal = vb.total;
+  }
   tracer_.destroyTarget(t);
   export_.active = false;
   std::printf("[export] VRAM del proceso: antes %llu MiB, pico %llu MiB, después %llu MiB (estimado +%llu MiB)\n",
@@ -1640,6 +1672,10 @@ void App::readChunkTimes(int slot) {
     rowMs = rowMs > 0.0f ? rowMs * 0.7f + per * 0.3f : per;
   }
   if (c.begin && pre >= 0.0f && !c.exportJob) preMsView_ = preMsView_ > 0.0f ? preMsView_ * 0.7f + pre * 0.3f : pre;
+  if (c.exportJob) {  // nerd statistics: ms GPU exactos por timestamps
+    if (ms >= 0.0f) export_.traceGpuMs += ms;
+    if (c.begin && pre >= 0.0f) export_.preGpuMs += pre;
+  }
   if (!c.exportJob) {
     if (c.begin) viewGpuAcc_ = 0.0f;
     viewGpuAcc_ += std::max(ms, 0.0f) + std::max(pre, 0.0f);

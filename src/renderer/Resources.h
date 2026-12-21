@@ -8,6 +8,35 @@
 
 namespace mcrt {
 
+// Nerd statistics: cada asignación device-local se etiqueta con una categoría y se contabiliza
+// con su tamaño real de VkMemoryRequirements (exacto, con alineación del driver). El coste es
+// un atómico por crear/destruir recurso; nada por frame.
+// PARA CLAUDE: la memoria interna de DLSS (NGX) y OptiX (CUDA) no pasa por aquí y no se
+// contabiliza; la UI lo dice y muestra el uso del proceso del driver para contrastar.
+enum class AllocCategory : int {
+  Geometry = 0,    // vértices, índices, materiales, luces
+  Accel,           // BLAS/TLAS y scratch de construcción
+  Textures,        // atlas/texturas de la escena
+  Accumulation,    // buffer de acumulación RGBA32F
+  Passes,          // G-buffers, bloom, ReSTIR, SHaRC, pases PSD/EXR, LDR
+  Denoiser,        // salidas DLSS/OptiX y buffers compartidos con OptiX
+  Environment,     // HDRI y sus CDF
+  Other,
+  Count
+};
+struct VramBreakdown {
+  uint64_t bytes[int(AllocCategory::Count)] = {};
+  uint64_t total = 0;
+};
+VramBreakdown vramBreakdown();
+const char* allocCategoryName(AllocCategory c);
+// Etiqueta RAII: las asignaciones creadas dentro del ámbito heredan la categoría.
+struct AllocTag {
+  explicit AllocTag(AllocCategory c);
+  ~AllocTag();
+  AllocCategory prev_;
+};
+
 struct Buffer {
   VkBuffer        buffer = VK_NULL_HANDLE;
   VkDeviceMemory  memory = VK_NULL_HANDLE;
@@ -15,6 +44,8 @@ struct Buffer {
   VkDeviceAddress address = 0;
   void*           mapped = nullptr;
   bool            exportable = false;
+  uint64_t        allocBytes = 0;  // bytes device-local contabilizados (0 = host)
+  AllocCategory   allocCategory = AllocCategory::Other;
 };
 
 struct Image {
@@ -24,6 +55,8 @@ struct Image {
   VkFormat       format = VK_FORMAT_UNDEFINED;
   VkExtent2D     extent{};
   VkImageLayout  layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  uint64_t       allocBytes = 0;
+  AllocCategory  allocCategory = AllocCategory::Other;
 };
 
 enum class MemoryUsage { GpuOnly, CpuToGpu, GpuToCpu };

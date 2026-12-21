@@ -316,7 +316,10 @@ private:
     bool         cancelled = false;  // cancelado por el usuario: no arrancar más frames
     std::string  passNote;          // por qué no hay PSD (vacío = se pidió y hay pases)
     std::string  psdPath;           // PSD escrito en la última exportación (vacío = ninguno)
+    double       traceGpuMs = 0, preGpuMs = 0;  // nerd statistics: timestamps acumulados
+    double       startWall = 0;                 // glfwGetTime al arrancar
   } export_;
+  UiStats::Nerd lastExportNerd_;  // último render exportado (nerd statistics)
   std::vector<Buffer> vramBallast_;  // pruebas: MCRT_VRAM_BALLAST_MB
   std::string pendingQuickShot_;
   std::vector<std::string> hdriNames_;
