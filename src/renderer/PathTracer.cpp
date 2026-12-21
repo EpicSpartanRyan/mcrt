@@ -426,7 +426,10 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     { AllocTag texTag(AllocCategory::Textures);
-      for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, true));  // BC7 + mips }
+      // BC7 + mips (la llave de cierre va fuera del comentario: dentro, el bloque
+      // quedaba abierto y el catch de abajo no emparejaba con su try)
+      for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, true));
+    }
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {
     vkDeviceWaitIdle(ctx_->device);
