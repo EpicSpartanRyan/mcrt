@@ -1708,7 +1708,7 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
   const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
   const bool startExport = !slices_.active && exporting && !export_.cancelled && export_.samplesDone < export_.total;
   const bool startView = !slices_.active && !exporting && tracer_.hasScene() &&
-                         (dlssActive || maxS == 0 || view_.accumulated < maxS || needReset_);
+                         (maxS == 0 || view_.accumulated < maxS || needReset_);
   if (!slices_.active && !startExport && !startView) {
     if (!exporting) {  // nada que trazar: los cambios de ajustes ya están vistos
       lastHash_ = h;
@@ -1824,8 +1824,9 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
         finished_.cam = slices_.cam;
         finished_.aspect = slices_.aspect;
         finished_.jitter = slices_.jitter;
-        finished_.optixDue = optixActive &&
-                             (view_.accumulated - optixLastSamples_ >= uint32_t(std::max(1, settings_.optixEveryNFrames)) ||
+        finished_.optixDue = optixActive && view_.accumulated >= 64u &&
+                             (view_.accumulated - optixLastSamples_ >=
+                                  uint32_t(std::max(32, settings_.optixEveryNFrames)) ||
                               (maxS && view_.accumulated >= maxS) || !optixValid_);
         if (finished_.optixDue)
           tracer_.recordOptixPack(cmd, view_, finished_.cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(),
@@ -1900,7 +1901,7 @@ void App::renderFrame() {
   // DLSS-RR y OptiX reservan su memoria al activarse: se apunta lo que ocupan (calibra denoiserBytes)
   const uint64_t usageBefore = ctx_.deviceMemoryUsage();
   bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os, settings_.dlssPreset);
-  bool optixActive = !dlssActive && settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
+  bool optixActive = settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
                      optix_.ensureSize(rs);
   if (const uint64_t usageAfter = ctx_.deviceMemoryUsage(); usageAfter > usageBefore + (16ull << 20))
     std::printf("[vram] %s %ux%u: +%.0f MB\n", dlssActive ? "DLSS-RR" : "OptiX", rs.width, rs.height,
@@ -1924,7 +1925,7 @@ void App::renderFrame() {
   fi.settings = &settings_;
   fi.camera = camera_;
   fi.aspect = float(os.width) / float(os.height);
-  fi.accumulate = !dlssActive;
+  fi.accumulate = true;  // PARA CLAUDE (2026-12-21, Bryan): la preview se veia mas apagada/oscura que el PNG desde el inicio. Causa trazada: post.comp, tonemap, gamma, bloom y el blit a swapchain UNORM son IDENTICOS en preview y exportacion (mismo makePostParams, mismo ldr RGBA16F); lo unico que diferia era la fuente HDR: preview = DLSS-RR (10 spp/frame, sin acumular, denoiser temporal que pierde energia de GI/highlights) y exportacion = acumulado 512 spp + OptiX, nunca DLSS. Arreglo: acumular siempre (colorImg por frame para DLSS no cambia) y, cuando la camara esta quieta y la acumulacion converge (>=64 spp; al mover, needReset la deja en un frame), la preview pasa a la misma fuente que la exportacion (OptiX si esta, si no acumulado). En movimiento sigue DLSS-RR.
   fi.useJitter = dlssActive;
   fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
   fi.samplesPerFrame = settings_.samplesPerFrame;
@@ -1985,13 +1986,15 @@ void App::renderFrame() {
   if (presentReadsTrace_) memoryBarrier(cmdPresent_);
   if (viewFrameDone) {
     PostSource src = PostSource::Accumulated;
-    if (fin.dlss && dlssActive) {
+    if (fin.dlss && dlssActive && view_.accumulated < 64u) {  // convergida: no gastar GPU en DLSS, manda OptiX/acumulado
       const float dlssMs = lastViewFrameTime_ > 0.0 ? float((now - lastViewFrameTime_) * 1000.0) : frameMs_;
       if (dlss_.evaluate(cmdPresent_, view_, fin.cam.view(), fin.cam.projection(fin.aspect), fin.jitter, fin.dlssReset, dlssMs))
         src = PostSource::Dlss;
     }
     if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
-    if (optixActive && optixValid_) src = PostSource::Optix;
+    if (optixActive && optixValid_ && view_.accumulated >= 64u) src = PostSource::Optix;
+    else if (src == PostSource::Dlss && view_.accumulated >= 64u && !optixActive)
+      src = PostSource::Accumulated;  // convergida sin OptiX: acumulado, como la exportacion
     lastSrc_ = src;
   }
   if (runPost) {
