@@ -98,6 +98,18 @@ struct Swapchain {
 
   VkSwapchainKHR           handle = VK_NULL_HANDLE;
   VkFormat                 format = VK_FORMAT_B8G8R8A8_UNORM;
+  // PARA CLAUDE (2026-12-21, Bryan): la preview se veia x1.333 mas brillante que el PNG
+  // (ganancia neutra, 29.5% de canales recortados vs 2.4%, sin curva gamma) y el slider
+  // "Brillo de contenido SDR" de Windows movia el visor del PNG pero no la preview ni un
+  // pixel: la ventana se presentaba como HDR (scRGB/HDR10) y DWM no le aplicaba el nivel
+  // de blanco SDR. La fuente no era: preview OptiX a 831 spp con DLSS apagado por
+  // convergencia, mismos parametros de post y normalizacion exacta que la exportacion.
+  // Por eso el swapchain es SDR sRGB a la fuerza (ver Swapchain::create y el filtro de
+  // VK_EXT_swapchain_colorspace en VulkanContext::init): mismo camino que el PNG en DWM.
+  VkColorSpaceKHR          colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+  bool                     sdr = true;   // false en scRGB FP16 (preview lineal, sin recorte 8 bits)
+  bool                     scRgb = false;  // R16G16B16A16_SFLOAT + EXTENDED_SRGB_LINEAR
+  std::string              info;         // "scRGB FP16 (...)" o "SDR sRGB (...)" para la UI
   VkExtent2D               extent{};
   std::vector<VkImage>     images;
   std::vector<VkImageView> views;

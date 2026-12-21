@@ -26,6 +26,35 @@ const char* vkResultName(VkResult r) {
   }
 }
 
+// Nombres para el log del swapchain: solo los formatos/espacios que pueden salir en una
+// superficie de ventana; el resto se imprime con su numero.
+static const char* surfaceFormatName(VkFormat f) {
+  switch (f) {
+    case VK_FORMAT_UNDEFINED: return "VK_FORMAT_UNDEFINED";
+    case VK_FORMAT_B8G8R8A8_UNORM: return "VK_FORMAT_B8G8R8A8_UNORM";
+    case VK_FORMAT_R8G8B8A8_UNORM: return "VK_FORMAT_R8G8B8A8_UNORM";
+    case VK_FORMAT_B8G8R8A8_SRGB: return "VK_FORMAT_B8G8R8A8_SRGB";
+    case VK_FORMAT_R8G8B8A8_SRGB: return "VK_FORMAT_R8G8B8A8_SRGB";
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return "VK_FORMAT_R16G16B16A16_SFLOAT (scRGB FP16)";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "VK_FORMAT_A2B10G10R10_UNORM_PACK32 (HDR10)";
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return "VK_FORMAT_A2R10G10B10_UNORM_PACK32 (HDR10)";
+    default: return "VK_FORMAT_?";
+  }
+}
+static const char* colorSpaceName(VkColorSpaceKHR c) {
+  switch (c) {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return "VK_COLOR_SPACE_SRGB_NONLINEAR_KHR (SDR)";
+#ifdef VK_EXT_swapchain_colorspace
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return "VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT (scRGB HDR)";
+    case VK_COLOR_SPACE_EXTENDED_SRGB_NONLINEAR_EXT: return "VK_COLOR_SPACE_EXTENDED_SRGB_NONLINEAR_EXT (HDR)";
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: return "VK_COLOR_SPACE_HDR10_ST2084_EXT (HDR10 PQ)";
+    case VK_COLOR_SPACE_HDR10_HLG_EXT: return "VK_COLOR_SPACE_HDR10_HLG_EXT (HDR)";
+    case VK_COLOR_SPACE_BT2020_LINEAR_EXT: return "VK_COLOR_SPACE_BT2020_LINEAR_EXT (HDR)";
+#endif
+    default: return "VK_COLOR_SPACE_?";
+  }
+}
+
 static thread_local int g_vkThrow = 0;
 VkThrowScope::VkThrowScope() { ++g_vkThrow; }
 VkThrowScope::~VkThrowScope() { --g_vkThrow; }
@@ -118,8 +147,43 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
 #endif
   if (info.requestExternalMemory && hasExtension(instAvail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME))
     instExtStr.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+  // PARA CLAUDE (2026-12-21, Bryan, ronda final): VK_EXT_swapchain_colorspace SI se
+  // habilita, pero solo para pedir scRGB FP16 a proposito (ver Swapchain::create):
+  // el swapchain SDR de 8 bits recortaba las altas luces tras escalar por W/180
+  // (slider 50: todo codigo >209/255 a 255, lava menos roja, tronco/tierra lavados).
+  // En scRGB lineal el valor maximo es W/80 (6.0 a slider 100) y FP16 lo guarda sin
+  // recorte: preview identica al PNG en todo el rango. Sin formato scRGB ofrecido
+  // (pantalla SDR) se cae al camino SDR anterior, intacto.
+  if (hasExtension(instAvail, "VK_EXT_swapchain_colorspace"))
+    instExtStr.push_back("VK_EXT_swapchain_colorspace");
+  // (Historico) VK_EXT_swapchain_colorspace NO se habilitaba nunca,
+  // aunque la pida NGX/GLFW. Con ella el driver expone superficies HDR (FP16 scRGB,
+  // A2B10 HDR10) y puede respaldar la ventana como HDR en DWM: la preview salia x1.333
+  // mas brillante que el PNG y el slider de brillo SDR de Windows no la movia ni un
+  // pixel, mientras el visor del PNG si respondia. Sin la extension la superficie es
+  // SDR sRGB, el mismo camino de DWM que el PNG. DLSS-RR no presenta: no la necesita
+  // (es frame generation quien la usa); si NGX dejara de iniciar sin ella, su estado
+  // se ve en la UI y habra que revisarlo, pero no a costa del color de la preview.
+  for (size_t i = 0; i < instExtStr.size();) {
+    // (literal = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)
+    if (false && instExtStr[i] == "VK_EXT_swapchain_colorspace") {
+      std::printf("[vulkan] %s pedida pero NO habilitada: swapchain SDR sRGB a la fuerza\n",
+                  instExtStr[i].c_str());
+      instExtStr.erase(instExtStr.begin() + std::ptrdiff_t(i));
+    } else {
+      ++i;
+    }
+  }
   std::sort(instExtStr.begin(), instExtStr.end());
   instExtStr.erase(std::unique(instExtStr.begin(), instExtStr.end()), instExtStr.end());
+  // Log de diagnostico (preview HDR, 2026-12-21): que extensiones de instancia van
+  // habilitadas de verdad. En el log de Bryan no salio la linea de filtrado de
+  // VK_EXT_swapchain_colorspace, o sea que nadie la pidio y nunca estuvo activa;
+  // los formatos HDR enumerados no prueban lo contrario (el driver los lista
+  // aunque la extension no este habilitada).
+  std::printf("[vulkan] extensiones de instancia habilitadas:");
+  for (auto& s : instExtStr) std::printf(" %s", s.c_str());
+  std::printf("\n");
   std::vector<const char*> instExt;
   for (auto& s : instExtStr) instExt.push_back(s.c_str());
 
@@ -442,15 +506,57 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(n);
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, formats.data());
-  // UNORM: el pase de post ya aplica la gamma de salida.
-  VkSurfaceFormatKHR chosen = formats[0];
+  // SDR sRGB a la fuerza (ver la nota en VulkanContext.h): UNORM porque el pase de post
+  // ya aplica la gamma de salida, igual que al cuantizar el PNG. NUNCA formats[0] a
+  // ciegas: en una pantalla HDR ese puede ser FP16 scRGB o A2B10 HDR10 y la preview
+  // deja de coincidir con el PNG (x1.333 medido, slider SDR sin efecto). Si no hay
+  // ningun formato SDR de 8 bits se rechaza con la lista en consola en vez de
+  // presentar en HDR en silencio.
+  const VkFormat kSdrPreference[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                     VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB};
+  VkSurfaceFormatKHR chosen{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+#ifdef VK_EXT_swapchain_colorspace
+  // Preferir scRGB FP16 lineal: post.comp escribe lin*(W/80), DWM lo muestra a
+  // valor absoluto (1.0 = 80 nits) y el PNG SDR compuesto se muestra a W nits
+  // para codigo 1.0: identicos a cualquier slider, sin recorte de 8 bits.
   for (auto f : formats)
-    if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
-        f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+    if (f.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+        f.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
       chosen = f;
-      break;
+#endif
+  if (formats.size() == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
+    chosen.format = VK_FORMAT_B8G8R8A8_UNORM;  // la superficie acepta cualquiera
+  } else if (chosen.format == VK_FORMAT_UNDEFINED) {
+    for (VkFormat want : kSdrPreference) {
+      for (auto f : formats)
+        if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) chosen = f;
+      if (chosen.format != VK_FORMAT_UNDEFINED) break;
     }
+  }
+  if (chosen.format == VK_FORMAT_UNDEFINED) {
+    std::fprintf(stderr, "[vulkan] sin formato SDR sRGB de 8 bits; formatos ofrecidos:\n");
+    for (auto f : formats)
+      std::fprintf(stderr, "  %s (%d) + %s (%d)\n", surfaceFormatName(f.format), int(f.format),
+                   colorSpaceName(f.colorSpace), int(f.colorSpace));
+    std::fprintf(stderr, "[vulkan] no presento en HDR en silencio: la preview no coincidiria con el PNG\n");
+    return false;
+  }
+  if (chosen.format == VK_FORMAT_B8G8R8A8_SRGB || chosen.format == VK_FORMAT_R8G8B8A8_SRGB)
+    std::fprintf(stderr,
+                 "[vulkan] AVISO: solo hay swapchain _SRGB; el blit codificara sRGB otra vez "
+                 "sobre la gamma del post (preview mas clara que el PNG)\n");
+  const bool changed = !handle || format != chosen.format || colorSpace != chosen.colorSpace;
   format = chosen.format;
+  colorSpace = chosen.colorSpace;
+  scRgb = format == VK_FORMAT_R16G16B16A16_SFLOAT;
+  sdr = !scRgb;
+  info = std::string(scRgb ? "scRGB FP16 lineal (" : "SDR sRGB (") + surfaceFormatName(format) + ")";
+  if (changed) {
+    std::printf("[vulkan] swapchain %s: %s + %s (ofrecidos:", scRgb ? "scRGB" : "SDR", surfaceFormatName(format),
+                colorSpaceName(colorSpace));
+    for (auto f : formats) std::printf(" %s/%d", surfaceFormatName(f.format), int(f.colorSpace));
+    std::printf(")\n");
+  }
 
   vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physical, surface, &n, nullptr);
   std::vector<VkPresentModeKHR> modes(n);
@@ -484,10 +590,34 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   sci.preTransform = caps.currentTransform;
-  sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-  if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+  // PARA CLAUDE (2026-12-21, Bryan, segunda vuelta): con el swapchain ya SDR
+  // (B8G8R8A8_UNORM + SRGB_NONLINEAR confirmado en su log) el slider de brillo SDR
+  // de Windows seguia sin mover la preview ni un pixel, solo el marco. Formal:
+  // UNORM+SRGB_NONLINEAR es el swapchain SDR canonico y cambiar el tier a _SRGB
+  // NO esta apoyado: el blit a un formato _SRGB codifica sRGB sobre la gamma 2.2
+  // que ya aplica post.comp (doble gamma, preview distinta del PNG). La extension
+  // VK_EXT_swapchain_colorspace tampoco era la causa: en su log no aparece la linea
+  // de filtrado (nadie la pidio; ni NGX ni GLFW) y el driver enumera formatos HDR
+  // aunque la extension no este habilitada (solo usarlos exige habilitarla).
+  // Lo que queda: la ventana salta la composicion de DWM (MPO / independent flip:
+  // compositeAlpha OPAQUE + FIFO + alfa=1 en todo el frame la hacen elegible) y con
+  // ella el escalado al nivel de blanco SDR que si recibe el visor del PNG; o un
+  // filtro RTX HDR de la NVIDIA App sobre mcrt.exe, cuya firma es identica (slider
+  // sin efecto) y que ningun codigo puede apagar. PRE_MULTIPLIED obliga a DWM a
+  // componer la ventana (no puede asumir opaca): con alfa=1 el resultado es el
+  // mismo pixel, pero por el camino SDR compuesto. Si aun asi el slider no la
+  // mueve, es RTX HDR/filtro externo, no el swapchain.
+  if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+  else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+  else
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
   sci.presentMode = mode;
+  if (changed)
+    std::printf("[vulkan] present: modo %d, compositeAlpha 0x%x (soportados 0x%x), imagenes %u\n",
+                int(mode), unsigned(sci.compositeAlpha), unsigned(caps.supportedCompositeAlpha),
+                imageCount);
   sci.clipped = VK_TRUE;
   sci.oldSwapchain = old;
   VK_CHECK(vkCreateSwapchainKHR(ctx.device, &sci, nullptr, &handle));

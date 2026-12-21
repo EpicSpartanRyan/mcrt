@@ -205,6 +205,13 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
                 (st.maxSamples && st.samples >= st.maxSamples) ? " (convergido)" : "", st.frameMs, st.traceMs);
     ImGui::TextDisabled("Interfaz: %.0f fps (va aparte del render)", st.uiMs > 0.0f ? 1000.0f / st.uiMs : 0.0f);
     ImGui::Text("Render %ux%u -> salida %ux%u", st.renderW, st.renderH, st.outputW, st.outputH);
+    // Preview vs PNG: fuente actual y swapchain SDR (si no fuera SDR, la preview no
+    // coincidiria con el PNG ni responderia al brillo SDR de Windows: se marca en rojo).
+    if (!st.previewSource.empty() || !st.swapchainInfo.empty()) {
+      const bool hdr = st.swapchainInfo.find("HDR") != std::string::npos;
+      ImGui::TextColored(hdr ? ImVec4(1.0f, 0.55f, 0.45f, 1.0f) : ImVec4(0.62f, 0.62f, 0.62f, 1.0f),
+                         "Preview: %s - %s", st.previewSource.c_str(), st.swapchainInfo.c_str());
+    }
   } else {
     ImGui::TextWrapped("Arrastra un .schem (o .litematic/.nbt/.glb/.zip de mundo) a la ventana, o usa Abrir.");
   }

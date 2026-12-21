@@ -150,6 +150,7 @@ gpu::PostParams makePostParams(const RenderSettings& s, PostSource src) {
   pp.inputScale = src == PostSource::Accumulated ? 0.0f : 1.0f;  // 0 => dividir por el nº de muestras (alfa)
   pp.bloomIntensity = s.bloom ? s.bloomIntensity : 0.0f;
   pp.warmth = s.warmth;
+  pp.sdrWhiteScale = 1.0f;  // neutro: la preview lo sustituye por W/180, la exportacion no
   return pp;
 }
 

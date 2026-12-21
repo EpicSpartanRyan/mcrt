@@ -21,6 +21,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,13 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -56,6 +64,62 @@ std::string timestampName(const char* prefix) {
   std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", std::localtime(&t));
   return std::string(prefix) + buf + ".png";
 }
+
+
+namespace {
+// PARA CLAUDE: nivel de blanco SDR de Windows (slider "SDR content brightness").
+// DWM escala el contenido SDR por W/80 en luz lineal al componer sobre una pantalla
+// HDR; la preview Vulkan (independent flip/MPO) se salta esa composicion, asi que el
+// slider movia el visor del PNG y no la preview. A slider 25%, W=180 nits (80+4*25), preview y PNG se
+// veian identicos: la ganancia fija de la preview equivale a ese punto, asi que el
+// factor neutro es W/180, no W/80. Devolvemos W/180 para aplicarlo
+// en post.comp solo en la preview (la exportacion va con escala 1, como el PNG).
+// DISPLAYCONFIG_SDR_WHITE_LEVEL: SDRWhiteLevel viene en milesimas de 80 nits
+// (1000 = 80 nits, 2000 = 160). Se consulta como mucho 2 veces por segundo y se
+// loguea al cambiar, para verificar contra el slider.
+float sdrWhiteNits() {
+#ifndef _WIN32
+  return 180.0f;
+#else
+  static float cached = 180.0f;  // nits; neutro historico a slider 25%
+  static std::chrono::steady_clock::time_point last{};
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last < std::chrono::milliseconds(500)) return cached;
+  last = now;
+  UINT32 pathCount = 0, modeCount = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS)
+    return cached;
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(),
+                         nullptr) != ERROR_SUCCESS)
+    return cached;
+  for (UINT32 i = 0; i < pathCount; ++i) {
+    DISPLAYCONFIG_SDR_WHITE_LEVEL wl{};
+    wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+    wl.header.size = sizeof(wl);
+    wl.header.adapterId = paths[i].targetInfo.adapterId;
+    wl.header.id = paths[i].targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
+      const float nits = float(wl.SDRWhiteLevel) * 80.0f / 1000.0f;
+      if (nits != cached)
+        std::printf("[preview] nivel de blanco SDR: %.0f nits (escala SDR x%.3f, scRGB x%.3f)\n",
+                    nits, nits / 180.0f, nits / 80.0f);
+      cached = nits;
+      return cached;
+    }
+  }
+  return cached;
+#endif
+}
+// PARA CLAUDE: escala de preview segun swapchain. scRGB: negativa = salida lineal
+// lin*(W/80) en post.comp (1.0 scRGB = 80 nits, PNG compuesto = W nits a codigo 1).
+// SDR 8 bits (fallback): W/180 gamma, como antes.
+float previewWhiteScale(bool scRgb) {
+  const float w = sdrWhiteNits();
+  return scRgb ? -(w / 80.0f) : (w / 180.0f);
+}
+}  // namespace
 
 namespace {
 void checkVk(VkResult r) {
@@ -202,6 +266,12 @@ int App::run(const AppOptions& opts) {
     stats_.sceneMinY = si.boundsMin.y;
     stats_.sceneMaxY = si.boundsMax.y;
     stats_.samples = view_.accumulated;
+    // Fuente real de la ultima preview presentada + swapchain: para verificar de un
+    // vistazo que convergida manda OptiX/acumulado (como el PNG) y que es SDR sRGB.
+    stats_.previewSource = lastSrc_ == PostSource::Dlss    ? "DLSS-RR"
+                           : lastSrc_ == PostSource::Optix ? "OptiX"
+                                                           : "Acumulado";
+    stats_.swapchainInfo = swap_.info;
     stats_.maxSamples = uint32_t(std::max(0, settings_.maxSamples));
     stats_.frameMs = renderMs_ > 0.0f ? renderMs_ : frameMs_;  // frame de render completo
     stats_.uiMs = frameMs_;                                     // vuelta del bucle (la UI)
@@ -1708,7 +1778,7 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
   const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
   const bool startExport = !slices_.active && exporting && !export_.cancelled && export_.samplesDone < export_.total;
   const bool startView = !slices_.active && !exporting && tracer_.hasScene() &&
-                         (dlssActive || maxS == 0 || view_.accumulated < maxS || needReset_);
+                         (maxS == 0 || view_.accumulated < maxS || needReset_);
   if (!slices_.active && !startExport && !startView) {
     if (!exporting) {  // nada que trazar: los cambios de ajustes ya están vistos
       lastHash_ = h;
@@ -1824,8 +1894,9 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
         finished_.cam = slices_.cam;
         finished_.aspect = slices_.aspect;
         finished_.jitter = slices_.jitter;
-        finished_.optixDue = optixActive &&
-                             (view_.accumulated - optixLastSamples_ >= uint32_t(std::max(1, settings_.optixEveryNFrames)) ||
+        finished_.optixDue = optixActive && view_.accumulated >= 64u &&
+                             (view_.accumulated - optixLastSamples_ >=
+                                  uint32_t(std::max(32, settings_.optixEveryNFrames)) ||
                               (maxS && view_.accumulated >= maxS) || !optixValid_);
         if (finished_.optixDue)
           tracer_.recordOptixPack(cmd, view_, finished_.cam.view(), optix_.colorBuffer(), optix_.albedoBuffer(),
@@ -1900,7 +1971,7 @@ void App::renderFrame() {
   // DLSS-RR y OptiX reservan su memoria al activarse: se apunta lo que ocupan (calibra denoiserBytes)
   const uint64_t usageBefore = ctx_.deviceMemoryUsage();
   bool dlssActive = settings_.dlssRR && dlss_.available() && tracer_.hasScene() && dlss_.ensureFeature(rs, os, settings_.dlssPreset);
-  bool optixActive = !dlssActive && settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
+  bool optixActive = settings_.optixDenoiser && optix_.available() && tracer_.hasScene() &&
                      optix_.ensureSize(rs);
   if (const uint64_t usageAfter = ctx_.deviceMemoryUsage(); usageAfter > usageBefore + (16ull << 20))
     std::printf("[vram] %s %ux%u: +%.0f MB\n", dlssActive ? "DLSS-RR" : "OptiX", rs.width, rs.height,
@@ -1924,7 +1995,7 @@ void App::renderFrame() {
   fi.settings = &settings_;
   fi.camera = camera_;
   fi.aspect = float(os.width) / float(os.height);
-  fi.accumulate = !dlssActive;
+  fi.accumulate = true;  // PARA CLAUDE (2026-12-21, Bryan): acumular siempre y, convergida (>=64 spp), preview con la misma fuente que la exportacion (OptiX/acumulado); DLSS-RR solo en movimiento. Ojo: la diferencia de color medida (preview = PNG x1.333, slider SDR de Windows sin efecto en la ventana) no era la fuente (OptiX a 831 spp, DLSS apagado, mismo post): era la presentacion HDR del swapchain; ver la nota SDR en VulkanContext.h/.cpp.
   fi.useJitter = dlssActive;
   fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
   fi.samplesPerFrame = settings_.samplesPerFrame;
@@ -1967,7 +2038,8 @@ void App::renderFrame() {
   // del frame nuevo con las del anterior.
   bool runPost = viewFrameDone || imageCurrent;
   if (!runPost) {  // a mitad de frame lastSrc_ no cambia en esta vuelta
-    const gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
+    gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
+    pp0.sdrWhiteScale = previewWhiteScale(swap_.scRgb);  // preview = PNG a cualquier posicion del slider SDR
     const gpu::BloomParams bp0 = makeBloomParams(settings_);
     const bool postChanged = std::memcmp(&pp0, &lastPost_, sizeof(pp0)) != 0 || std::memcmp(&bp0, &lastBloom_, sizeof(bp0)) != 0;
     const bool midResetFrame = slices_.active && !slices_.exportJob && lastSrc_ == PostSource::Accumulated && view_.accumulated == 0;
@@ -1985,17 +2057,20 @@ void App::renderFrame() {
   if (presentReadsTrace_) memoryBarrier(cmdPresent_);
   if (viewFrameDone) {
     PostSource src = PostSource::Accumulated;
-    if (fin.dlss && dlssActive) {
+    if (fin.dlss && dlssActive && view_.accumulated < 64u) {  // convergida: no gastar GPU en DLSS, manda OptiX/acumulado
       const float dlssMs = lastViewFrameTime_ > 0.0 ? float((now - lastViewFrameTime_) * 1000.0) : frameMs_;
       if (dlss_.evaluate(cmdPresent_, view_, fin.cam.view(), fin.cam.projection(fin.aspect), fin.jitter, fin.dlssReset, dlssMs))
         src = PostSource::Dlss;
     }
     if (copyOptix) tracer_.recordCopyOptixOutput(cmdPresent_, view_, optix_.outputBuffer());
-    if (optixActive && optixValid_) src = PostSource::Optix;
+    if (optixActive && optixValid_ && view_.accumulated >= 64u) src = PostSource::Optix;
+    else if (src == PostSource::Dlss && view_.accumulated >= 64u && !optixActive)
+      src = PostSource::Accumulated;  // convergida sin OptiX: acumulado, como la exportacion
     lastSrc_ = src;
   }
   if (runPost) {
-    const gpu::PostParams pp = makePostParams(settings_, lastSrc_);
+    gpu::PostParams pp = makePostParams(settings_, lastSrc_);
+    pp.sdrWhiteScale = previewWhiteScale(swap_.scRgb);
     const gpu::BloomParams bp = makeBloomParams(settings_);
     tracer_.recordPost(cmdPresent_, view_, pp, lastSrc_, bp);
     lastPost_ = pp;
@@ -2046,7 +2121,7 @@ void App::renderFrame() {
   bool capturing = !opts_.autoScreenshot.empty() && (viewFrameDone || imageCurrent) && frameCounter_ == opts_.autoFrames &&
                    !converter_.busy();
   if (capturing) {
-    capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * (swap_.scRgb ? 8 : 4), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            MemoryUsage::GpuToCpu);
     transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy region{};
@@ -2085,11 +2160,30 @@ void App::renderFrame() {
   if (capturing) {
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
     std::vector<uint8_t> px(size_t(swap_.extent.width) * swap_.extent.height * 4);
-    std::memcpy(px.data(), capture.mapped, px.size());
-    bool bgra = swap_.format == VK_FORMAT_B8G8R8A8_UNORM || swap_.format == VK_FORMAT_B8G8R8A8_SRGB;
-    for (size_t i = 0; i < px.size(); i += 4) {
-      if (bgra) std::swap(px[i], px[i + 2]);
-      px[i + 3] = 255;
+    if (swap_.scRgb) {
+      // FP16 lineal scRGB -> PNG de captura: deshacer W/80 y gamma, como el PNG.
+      const auto* half = static_cast<const uint16_t*>(capture.mapped);
+      const float inv = 80.0f / sdrWhiteNits();
+      auto decode = [](uint16_t h) {
+        const int sign = (h >> 15) & 1, exp = (h >> 10) & 31, frac = h & 1023;
+        float v = exp == 0 ? frac / 1024.0f * 0.00006097555f
+                  : exp == 31 ? 65504.0f
+                              : (1.0f + frac / 1024.0f) * std::exp2(float(exp - 15));
+        return sign ? -v : v;
+      };
+      for (size_t i = 0; i < px.size(); i += 4)
+        for (int c = 0; c < 3; ++c) {
+          const float lin = std::clamp(decode(half[i / 4 * 4 + c]) * inv, 0.0f, 1.0f);
+          px[i + c] = uint8_t(std::pow(lin, 1.0f / 2.2f) * 255.0f + 0.5f);
+        }
+      for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    } else {
+      std::memcpy(px.data(), capture.mapped, px.size());
+      bool bgra = swap_.format == VK_FORMAT_B8G8R8A8_UNORM || swap_.format == VK_FORMAT_B8G8R8A8_SRGB;
+      for (size_t i = 0; i < px.size(); i += 4) {
+        if (bgra) std::swap(px[i], px[i + 2]);
+        px[i + 3] = 255;
+      }
     }
     stbi_write_png(opts_.autoScreenshot.c_str(), int(swap_.extent.width), int(swap_.extent.height), 4, px.data(),
                    int(swap_.extent.width * 4));
