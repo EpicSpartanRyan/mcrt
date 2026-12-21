@@ -10,6 +10,11 @@ namespace mcrt {
 enum class Tonemapper : int { Linear = 0, ACES = 1, HDRCurve = 2, Reinhard = 3, AgXPunchy = 4, ACES2 = 5 };
 constexpr int kTonemapperCount = 6;
 
+// Dithering al cuantizar a 8 bits el PNG/JPG final (rompe el banding de cielos y niebla).
+// Solo PNG/JPG: PSD (32 bits) y EXR (half) guardan flotante, ahí no hay cuantización que ditherear.
+enum class ExportDither : int { None = 0, BlueNoise512 = 1, FloydSteinberg = 2, BlueNoiseFloyd = 3 };
+constexpr int kExportDitherCount = 4;
+
 struct RenderSettings {
   // --- Sol y cielo (reinician la acumulación) ---
   float     timeOfDay = 10.5f;     // horas 0-24
@@ -152,6 +157,7 @@ struct RenderSettings {
   bool exportMetadata = true;  // ajustes dentro del PNG (arrastrarlo a mcrt restaura el render)
   bool exportPasses = true;    // PSD de 32 bits con los pases de luz junto al PNG
   bool exportShotName = false; // nombre de la toma quemado en una esquina del PNG/JPG (preselección)
+  ExportDither exportDither = ExportDither::BlueNoise512;  // dithering 8 bits del PNG/JPG final
 
   // --- Conversión ---
   bool        offlineConversion = false;

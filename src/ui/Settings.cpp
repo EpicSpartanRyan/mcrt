@@ -116,7 +116,8 @@ static json settingsToJson(const RenderSettings& s) {
                {"warmth", s.warmth}, {"bloom", s.bloom}, {"bloomIntensity", s.bloomIntensity}, {"bloomThreshold", s.bloomThreshold},
                {"bloomRadius", s.bloomRadius}, {"bloomLocalContrast", s.bloomLocalContrast}};
   j["export"] = {{"width", s.exportWidth}, {"height", s.exportHeight}, {"samples", s.exportSamples},
-                 {"metadata", s.exportMetadata}, {"passes", s.exportPasses}, {"shotName", s.exportShotName}};
+                 {"metadata", s.exportMetadata}, {"passes", s.exportPasses}, {"shotName", s.exportShotName},
+                 {"dither", int(s.exportDither)}};
   return j;
 }
 
@@ -218,6 +219,8 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
       auto& o = j["export"];
       get(o, "width", s.exportWidth); get(o, "height", s.exportHeight); get(o, "samples", s.exportSamples);
       get(o, "metadata", s.exportMetadata); get(o, "passes", s.exportPasses); get(o, "shotName", s.exportShotName);
+      int dither = int(s.exportDither); get(o, "dither", dither);
+      s.exportDither = ExportDither(std::clamp(dither, 0, kExportDitherCount - 1));
     }
   } catch (const std::exception& e) {
     error = std::string("Tipos inválidos: ") + e.what();

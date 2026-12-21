@@ -7,7 +7,11 @@
 
 namespace mcrt {
 
-// Copia una imagen RGBA8 (layout GENERAL) a CPU y la guarda como PNG.
+// Dithering al cuantizar a 8 bits el PNG/JPG final. Mismos valores que ExportDither
+// (ui/Settings.h); se duplica aquí para no acoplar el renderer a la UI.
+enum class DitherMode : int { None = 0, BlueNoise512 = 1, FloydSteinberg = 2, BlueNoiseFloyd = 3 };
+
+// Copia una imagen (RGBA16F tonemapeada o RGBA8, layout GENERAL) a CPU y la guarda como PNG.
 // metaJson no vacío: se guarda en el PNG (chunk iTXt "mcrt") para restaurar el render al abrirlo
 bool saveImagePng(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                   const std::string& metaJson = {});
@@ -17,11 +21,13 @@ std::string jpgSiblingPath(const std::string& pngPath);
 // tonemapeada junto al PNG, para web. Si el PNG sale pero el JPG no, devuelve true y deja el
 // motivo en jpgError (el PNG es el archivo principal: lleva los ajustes dentro).
 // overlayText no vacío: se quema en la esquina inferior izquierda del PNG y del JPG (nombre de
-// la toma, para preselección). No toca los pases PSD/EXR, que se exportan por otro camino.
+// la toma, para preselección), después del dithering para que la placa quede limpia. No toca
+// los pases PSD/EXR, que se exportan por otro camino en flotante y no llevan dithering.
 bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                         const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
-                        bool withJpg = true, const std::string& overlayText = {});
-// Copia una imagen RGBA8 (layout GENERAL) a CPU (alfa = 255).
+                        bool withJpg = true, const std::string& overlayText = {},
+                        DitherMode dither = DitherMode::BlueNoise512);
+// Copia una imagen (RGBA16F o RGBA8, layout GENERAL) a CPU como RGBA8 sin dithering (alfa = 255).
 void readImageRgba(const VulkanContext& ctx, const Image& img, std::vector<uint8_t>& pixels);
 // Imagen de coma flotante (RGBA32F, RGBA16F o R32F) a 4 floats por píxel (R32F: el valor en .r)
 void readImageFloat4(const VulkanContext& ctx, const Image& img, std::vector<float>& rgba);

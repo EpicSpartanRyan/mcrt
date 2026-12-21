@@ -1,6 +1,7 @@
 #include "renderer/ImageExport.h"
 
 #include "app/PngMeta.h"
+#include "renderer/BlueNoise512.h"
 #include "convert/Process.h"
 
 #include <glm/gtc/packing.hpp>
@@ -19,6 +20,15 @@ namespace mcrt {
 
 void readImageRgba(const VulkanContext& ctx, const Image& img, std::vector<uint8_t>& pixels) {
   const uint32_t w = img.extent.width, h = img.extent.height;
+  if (img.format == VK_FORMAT_R16G16B16A16_SFLOAT) {  // ldr tonemapeado en half: redondeo simple
+    std::vector<float> rgba;
+    readImageFloat4(ctx, img, rgba);
+    pixels.resize(rgba.size());
+    for (size_t i = 0; i < rgba.size(); ++i)
+      pixels[i] = uint8_t(std::clamp(std::lround(rgba[i] * 255.0f), 0L, 255L));
+    for (size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+    return;
+  }
   Buffer staging = createBuffer(ctx, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUsage::GpuToCpu);
   VkCommandBuffer cmd = ctx.beginOneTime();
   memoryBarrier(cmd);
@@ -271,20 +281,86 @@ void burnShotName(std::vector<uint8_t>& pixels, uint32_t w, uint32_t h, const st
   draw(0, 0, 255, 255, 255);
 }
 
+// PARA CLAUDE (2026-12-20, Bryan): dithering al cuantizar a 8 bits el PNG/JPG final, con
+// combobox en Exportar (sin dithering / blue noise 512 por defecto / Floyd-Steinberg /
+// blue noise + Floyd). Para que el dither sirva, el tonemapeado ya no se cuantiza en la GPU:
+// ldr pasó de RGBA8 a RGBA16F (post.comp escribe rgba16f) y la cuantización ocurre aquí, en
+// CPU, sobre el flotante. La vista previa blitea 16F -> swapchain UNORM (cuantiza el blit, sin
+// dither: es solo preview). PSD (32 bits) y EXR (half) guardan flotante: no llevan dithering
+// ni lo necesitan, no hay paso a 8 bits que ditherear. El nombre de la toma se quema DESPUÉS
+// del dither para que la placa quede limpia. Tile blue noise 512x512 void-and-cluster embebido
+// en BlueNoise512.h (generado una vez; el conector solo pushea texto, como UiSoundsData.h).
+// BN+FS: difusión de error serpentín con el umbral perturbado por el tile (la perturbación
+// rompe los patrones gusano de Floyd-Steinberg en degradados casi planos). Si el ms de
+// exportación a 4K preocupa, esto es CPU de un hilo sobre 8.3 Mpx: medir antes de optimizar.
+std::vector<uint8_t> quantize8(const std::vector<float>& rgba, uint32_t w, uint32_t h, DitherMode mode) {
+  std::vector<uint8_t> out(size_t(w) * h * 4, 255);
+  auto blueThreshold = [&](uint32_t x, uint32_t y) {
+    return (float(kBlueNoise512[size_t(y % kBlueNoiseSize) * kBlueNoiseSize + (x % kBlueNoiseSize)]) + 0.5f) / 256.0f;
+  };
+  if (mode == DitherMode::None || mode == DitherMode::BlueNoise512) {
+    for (uint32_t y = 0; y < h; ++y)
+      for (uint32_t x = 0; x < w; ++x) {
+        const size_t i = (size_t(y) * w + x) * 4;
+        const float t = mode == DitherMode::BlueNoise512 ? blueThreshold(x, y) : 0.5f;
+        for (int c = 0; c < 3; ++c) {
+          const float v = std::clamp(rgba[i + c], 0.0f, 1.0f) * 255.0f;
+          out[i + c] = uint8_t(std::clamp(std::floor(v + t), 0.0f, 255.0f));
+        }
+      }
+    return out;
+  }
+  // Floyd-Steinberg serpentín (y su variante con umbral blue noise): error por canal en
+  // dos filas flotantes, en niveles 0..255.
+  std::vector<float> errCur(size_t(w) * 3, 0.0f), errNext(size_t(w) * 3, 0.0f);
+  for (uint32_t y = 0; y < h; ++y) {
+    const bool ltr = (y % 2) == 0;
+    const int dir = ltr ? 1 : -1;
+    for (uint32_t xi = 0; xi < w; ++xi) {
+      const uint32_t x = ltr ? xi : (w - 1 - xi);
+      const size_t i = (size_t(y) * w + x) * 4;
+      const float t = mode == DitherMode::BlueNoiseFloyd ? blueThreshold(x, y) : 0.5f;
+      for (int c = 0; c < 3; ++c) {
+        const float v = std::clamp(rgba[i + c], 0.0f, 1.0f) * 255.0f + errCur[size_t(x) * 3 + c];
+        const float q = std::clamp(std::floor(v + t), 0.0f, 255.0f);
+        out[i + c] = uint8_t(q);
+        const float e = v - q;
+        auto add = [&](int xx, std::vector<float>& row, float k) {
+          if (xx >= 0 && xx < int(w)) row[size_t(xx) * 3 + c] += e * k;
+        };
+        add(int(x) + dir, errCur, 7.0f / 16.0f);
+        add(int(x) - dir, errNext, 3.0f / 16.0f);
+        add(int(x), errNext, 5.0f / 16.0f);
+        add(int(x) + dir, errNext, 1.0f / 16.0f);
+      }
+    }
+    errCur.swap(errNext);
+    std::fill(errNext.begin(), errNext.end(), 0.0f);
+  }
+  return out;
+}
+
 }  // namespace
 
 bool saveImagePng(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                   const std::string& metaJson) {
   std::string jpgPath, jpgError;
-  return saveImagePngAndJpg(ctx, img, path, error, metaJson, jpgPath, jpgError, false);
+  // Captura rápida: sin dithering (es preview, no el PNG final de exportación).
+  return saveImagePngAndJpg(ctx, img, path, error, metaJson, jpgPath, jpgError, false, {}, DitherMode::None);
 }
 
 bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                         const std::string& metaJson, std::string& jpgPath, std::string& jpgError, bool withJpg,
-                        const std::string& overlayText) {
+                        const std::string& overlayText, DitherMode dither) {
   const uint32_t w = img.extent.width, h = img.extent.height;
   std::vector<uint8_t> pixels;
-  readImageRgba(ctx, img, pixels);
+  if (img.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+    std::vector<float> rgba;
+    readImageFloat4(ctx, img, rgba);
+    pixels = quantize8(rgba, w, h, dither);
+  } else {
+    readImageRgba(ctx, img, pixels);  // ya venía en 8 bits: nada que ditherear
+  }
   if (!overlayText.empty()) burnShotName(pixels, w, h, overlayText);  // PNG y JPG; pases limpios
   std::vector<uint8_t> png;
   stbi_write_png_to_func(appendBytes, &png, int(w), int(h), 4, pixels.data(), int(w * 4));

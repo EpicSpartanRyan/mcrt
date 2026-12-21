@@ -29,7 +29,7 @@ struct RenderTarget {
   Image accum, color, albedo, normal, depth, motion, specAlbedo;  // tamaño de render
   Image dlssOut;     // tamaño de salida (DLSS-RR)
   Image optixOut;    // tamaño de render (OptiX denoiser)
-  Image ldr;         // RGBA8 final, tamaño de salida
+  Image ldr;         // RGBA16F final tonemapeado, tamaño de salida (8 bits + dither al exportar)
   // Bloom dual-Kawase: niveles de bajada (1/2 ... 1/128 de la salida) y de subida (el 0 lo lee el post)
   Image bloomDown[BLOOM_LEVELS], bloomUp[BLOOM_LEVELS - 1];
   Buffer uniforms;   // FrameUniforms (host visible)
