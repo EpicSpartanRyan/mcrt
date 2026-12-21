@@ -1807,6 +1807,11 @@ void App::finishExport() {
   }
   tracer_.destroyTarget(t);
   export_.active = false;
+  // PARA CLAUDE (2026-12-21, pedido de Bryan): pluck al terminar cada render guardado.
+  // Si es la ultima toma del lote se omite: ahi suena el nivel-up de fin de lote en
+  // continueShotExportBatch. Sin PNG guardado no suena nada.
+  if (pngSaved && uiSounds_ && !(shotBatch_.active && shotBatch_.next >= shotBatch_.queue.size()))
+    playUiSound(UiSound::RenderDone);
   std::printf("[export] VRAM del proceso: antes %llu MiB, pico %llu MiB, después %llu MiB (estimado +%llu MiB)\n",
               (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(vramPeak),
               (unsigned long long)toMiB(ctx_.deviceMemoryUsage()), (unsigned long long)toMiB(export_.vramEstimate));

@@ -23,8 +23,12 @@ namespace mcrt {
 
 void playUiSound(UiSound sound) {
 #ifdef _WIN32
-  const void* data = sound == UiSound::Shutter ? static_cast<const void*>(kShutterWav)
-                                                : static_cast<const void*>(kWritingWav);
+  // PARA CLAUDE (2026-12-21): RenderDone/AllRendersDone elegidos por Bryan entre
+  // candidatos sintetizados (pluck y nivel-up); ver UiSoundsData.h.
+  const void* data = sound == UiSound::Shutter         ? static_cast<const void*>(kShutterWav)
+                     : sound == UiSound::Writing       ? static_cast<const void*>(kWritingWav)
+                     : sound == UiSound::RenderDone    ? static_cast<const void*>(kRenderDoneWav)
+                                                       : static_cast<const void*>(kAllRendersDoneWav);
   // SND_NODEFAULT: si algo falla, silencio en vez del ding del sistema.
   PlaySoundW(static_cast<LPCWSTR>(data), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 #else
