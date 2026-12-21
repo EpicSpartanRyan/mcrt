@@ -223,7 +223,10 @@ void App::continueShotExportBatch() {
       b.current = int(i);
       return;
     }
-    b.failed.push_back(shots_[i].name);  // no cupo, etc.: el mensaje de startExport dice por qué
+    // Motivo explícito por toma (Bryan, 2026-12-21): startExport deja la causa en
+    // stats_.message; sin capturarla aquí el resumen final solo listaba nombres.
+    b.failed.push_back(shots_[i].name + " (" + file + "): " +
+                       (stats_.message.empty() ? std::string("startExport falló sin mensaje") : stats_.message));
     ++b.done;
   }
   // Fin (o cancelado): la toma y la cámara de antes. Lo ya exportado se queda en disco.
@@ -232,11 +235,12 @@ void App::continueShotExportBatch() {
   activateShot(b.prevShot);
   camAnim_.active = false;
   camera_ = b.prevCamera;
-  std::string msg = std::string(cancelled ? "Render cancelado: " : "") + std::to_string(ok) + " de " +
+  std::string msg = std::string(!b.failed.empty() ? "ERROR: " : "") +
+                    std::string(cancelled ? "Render cancelado: " : "") + std::to_string(ok) + " de " +
                     std::to_string(total) + " tomas exportadas: " + b.base + "_NN_<toma>.png";
   if (!b.failed.empty()) {
     msg += ". Fallaron:";
-    for (const std::string& n : b.failed) msg += " " + n;
+    for (const std::string& n : b.failed) msg += "\n- " + n;
   }
   stats_.message = msg;
   std::printf("[tomas] %s\n", msg.c_str());
