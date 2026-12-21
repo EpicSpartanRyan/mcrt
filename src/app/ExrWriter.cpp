@@ -61,7 +61,7 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
                     std::string& error) {
   // Canales en orden alfabético (lo exige el formato)
   std::vector<Chan> ch;
-  for (const ExrLayer& L : layers)
+  for (const ExrLayer& L : layers) {
     for (int c = 0; c < 3; ++c) {
       const std::string n = (L.name.empty() ? std::string() : asciiName(L.name) + ".") + "RGB"[c];
       if (n.size() > 31) {
@@ -71,6 +71,7 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
       ch.push_back({n, L.rgb + c, 3});
     }
     if (L.alpha) ch.push_back({(L.name.empty() ? std::string() : asciiName(L.name) + ".") + "A", L.alpha, 1});
+  }
   std::sort(ch.begin(), ch.end(), [](const Chan& a, const Chan& b) { return a.name < b.name; });
 
   std::vector<uint8_t> o = {0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0};
