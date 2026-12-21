@@ -260,6 +260,19 @@ vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2
   }
   return acc / float(taps);
 }
+// Texel exacto (mip 0, sin filtrar) dentro de la casilla: para datos con centinelas
+// (alfa de _s = 255 significa "sin emisión", verde >= 230 es un metal concreto).
+// Filtrarlos en mips/taps mezcla el centinela con vecinos/fondo del atlas y lo convierte
+// en emisión casi máxima o en metal falso: ese era el brillo amarillo exagerado de los
+// packs PBR (Bare Bones, Vanilla Mashup) a valores por defecto.
+vec4 coneTexelNearest(sampler2D tex, uint tri, vec2 uv) {
+  vec4 rect = coneTileRect(tri);
+  vec2 size = vec2(textureSize(tex, 0));
+  ivec2 lo = ivec2(floor(rect.xy * size));
+  ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+  ivec2 tc = clamp(ivec2(floor(uv * size)), min(lo, hi), max(lo, hi));
+  return texelFetch(tex, tc, 0);
+}
 vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
   return coneSample(textures[nonuniformEXT(m.texture)], tri, ng, rd, footprint, uv) * m.baseColor;
 }
@@ -429,14 +442,22 @@ Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool fron
       s.n = n;
     }
   }
-  if (sp.a < 254.5 / 255.0) emit = sp.a * (255.0 / 254.0);
+  // PARA CLAUDE (brillo PBR exagerado, 2026-12-21, capturas de Bryan con Bare Bones PBR
+  // y Vanilla Mashup): la decodificación de canales ya era la de LabPBR (R suavidad
+  // perceptual, G F0/metales, B porosidad/SSS, A emisión con 255 = ignorar). El fallo
+  // era filtrar _s: el alfa centinela 255 mezclado en mips/BC7 con el fondo a 0 del
+  // atlas bajaba a ~0.5 y se leía como emisión al 50% x4 en todo bloque. Emisión y
+  // clase de metal salen del texel exacto; la suavidad sí se filtra (es continua).
+  // Sin suelo de F0: LabPBR 0 es 0, forzar 0.02 añadía brillo a dieléctricos rugosos.
+  vec4 spExact = coneTexelNearest(textures[nonuniformEXT(m.specTex)], tri, uv);
+  if (spExact.a < 254.5 / 255.0) emit = spExact.a * (255.0 / 254.0);
   if (fu.pbrParams.w > 0.5) {
     float perceptual = 1.0 - sp.r;
     s.rough = perceptual;
     s.alpha = max(perceptual * perceptual, 0.01);  // más liso que esto: el sol (NEE) daría puntos sueltos
-    uint g = uint(sp.g * 255.0 + 0.5);
+    uint g = uint(spExact.g * 255.0 + 0.5);
     if (g < 230u) {
-      s.f0 = vec3(max(float(g) / 255.0, 0.02));
+      s.f0 = vec3(float(g) / 255.0);
     } else {
       s.f0 = g <= 237u ? kLabMetalF0[g - 230u] : albedo;  // 238-255: metal con el albedo como F0
       s.albedo = vec3(0.0);

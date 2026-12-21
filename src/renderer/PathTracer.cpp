@@ -429,7 +429,11 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
       // BC7 + mips (la llave de cierre va fuera del comentario: dentro, el bloque
       // quedaba abierto y el catch de abajo no emparejaba con su try)
       for (auto& t : s.textures)
-        textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, true, t.tileTexels));
+        // PARA CLAUDE (brillo PBR, 2026-12-21): BC7 solo para color. Los mapas de datos
+        // LabPBR (_n/_s, srgb=false) llevan centinelas (alfa _s 255 = sin emisión,
+        // verde >= 230 = metal) que un bloque BC7 mezcla con el fondo a 0 del atlas:
+        // emisión fantasma en todo bloque. Crudos con mips, el texel exacto es exacto.
+        textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, t.srgb, t.tileTexels));
     }
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {

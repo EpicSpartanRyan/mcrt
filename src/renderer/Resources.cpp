@@ -307,7 +307,9 @@ void encodeBc7(const uint8_t* rgba, uint32_t w, uint32_t h, uint8_t* out) {
 }
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 float linearToSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; }
-// Nivel siguiente: promedio 2x2 ponderado por alfa (el color de texels transparentes no tiñe)
+// Nivel siguiente: promedio 2x2. En color (sRGB) ponderado por alfa (el color de texels
+// transparentes no tiñe); en mapas de datos LabPBR el alfa ES un dato (emisión/altura),
+// ponderar por él corrompe los demás canales: promedio simple.
 std::vector<uint8_t> downsample(const uint8_t* src, uint32_t w, uint32_t h, bool srgb, uint32_t& ow, uint32_t& oh) {
   ow = std::max(1u, w / 2);
   oh = std::max(1u, h / 2);
@@ -320,12 +322,13 @@ std::vector<uint8_t> downsample(const uint8_t* src, uint32_t w, uint32_t h, bool
           uint32_t sx = std::min(x * 2 + uint32_t(dx), w - 1), sy = std::min(y * 2 + uint32_t(dy), h - 1);
           const uint8_t* p = src + (size_t(sy) * w + sx) * 4;
           float a = p[3] / 255.0f;
+          float wgt = srgb ? a : 1.0f;
           for (int c = 0; c < 3; ++c) {
             float v = p[c] / 255.0f;
-            acc[c] += (srgb ? srgbToLinear(v) : v) * a;
+            acc[c] += (srgb ? srgbToLinear(v) : v) * wgt;
           }
           acc[3] += a;
-          wsum += a;
+          wsum += wgt;
         }
       uint8_t* o = dst.data() + (size_t(y) * ow + x) * 4;
       for (int c = 0; c < 3; ++c) {
