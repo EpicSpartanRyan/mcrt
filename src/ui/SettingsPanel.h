@@ -30,6 +30,8 @@ struct UiStats {
   bool        exporting = false;
   float       exportProgress = 0.0f;
   std::string exportLabel;      // texto de la barra ("Exportando toma 2/5...")
+  std::string previewSource;    // fuente de la preview: "DLSS-RR" / "OptiX" / "Acumulado"
+  std::string swapchainInfo;    // "SDR sRGB (VK_FORMAT_...)" o el aviso si no lo fuera
   std::string renderStatus;     // barra de estado: "Renderizando toma X (2/5)" o "Sin render en curso"
   int         shotCount = 0;    // tomas de cámara: con más de una, se exportan todas
   std::string exportCommandHint;

@@ -26,6 +26,35 @@ const char* vkResultName(VkResult r) {
   }
 }
 
+// Nombres para el log del swapchain: solo los formatos/espacios que pueden salir en una
+// superficie de ventana; el resto se imprime con su numero.
+static const char* surfaceFormatName(VkFormat f) {
+  switch (f) {
+    case VK_FORMAT_UNDEFINED: return "VK_FORMAT_UNDEFINED";
+    case VK_FORMAT_B8G8R8A8_UNORM: return "VK_FORMAT_B8G8R8A8_UNORM";
+    case VK_FORMAT_R8G8B8A8_UNORM: return "VK_FORMAT_R8G8B8A8_UNORM";
+    case VK_FORMAT_B8G8R8A8_SRGB: return "VK_FORMAT_B8G8R8A8_SRGB";
+    case VK_FORMAT_R8G8B8A8_SRGB: return "VK_FORMAT_R8G8B8A8_SRGB";
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return "VK_FORMAT_R16G16B16A16_SFLOAT (scRGB FP16)";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "VK_FORMAT_A2B10G10R10_UNORM_PACK32 (HDR10)";
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return "VK_FORMAT_A2R10G10B10_UNORM_PACK32 (HDR10)";
+    default: return "VK_FORMAT_?";
+  }
+}
+static const char* colorSpaceName(VkColorSpaceKHR c) {
+  switch (c) {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return "VK_COLOR_SPACE_SRGB_NONLINEAR_KHR (SDR)";
+#ifdef VK_EXT_swapchain_colorspace
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return "VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT (scRGB HDR)";
+    case VK_COLOR_SPACE_EXTENDED_SRGB_NONLINEAR_EXT: return "VK_COLOR_SPACE_EXTENDED_SRGB_NONLINEAR_EXT (HDR)";
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: return "VK_COLOR_SPACE_HDR10_ST2084_EXT (HDR10 PQ)";
+    case VK_COLOR_SPACE_HDR10_HLG_EXT: return "VK_COLOR_SPACE_HDR10_HLG_EXT (HDR)";
+    case VK_COLOR_SPACE_BT2020_LINEAR_EXT: return "VK_COLOR_SPACE_BT2020_LINEAR_EXT (HDR)";
+#endif
+    default: return "VK_COLOR_SPACE_?";
+  }
+}
+
 static thread_local int g_vkThrow = 0;
 VkThrowScope::VkThrowScope() { ++g_vkThrow; }
 VkThrowScope::~VkThrowScope() { --g_vkThrow; }
@@ -118,6 +147,24 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
 #endif
   if (info.requestExternalMemory && hasExtension(instAvail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME))
     instExtStr.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+  // PARA CLAUDE (2026-12-21, Bryan): VK_EXT_swapchain_colorspace NO se habilita nunca,
+  // aunque la pida NGX/GLFW. Con ella el driver expone superficies HDR (FP16 scRGB,
+  // A2B10 HDR10) y puede respaldar la ventana como HDR en DWM: la preview salia x1.333
+  // mas brillante que el PNG y el slider de brillo SDR de Windows no la movia ni un
+  // pixel, mientras el visor del PNG si respondia. Sin la extension la superficie es
+  // SDR sRGB, el mismo camino de DWM que el PNG. DLSS-RR no presenta: no la necesita
+  // (es frame generation quien la usa); si NGX dejara de iniciar sin ella, su estado
+  // se ve en la UI y habra que revisarlo, pero no a costa del color de la preview.
+  for (size_t i = 0; i < instExtStr.size();) {
+    // (literal = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)
+    if (instExtStr[i] == "VK_EXT_swapchain_colorspace") {
+      std::printf("[vulkan] %s pedida pero NO habilitada: swapchain SDR sRGB a la fuerza\n",
+                  instExtStr[i].c_str());
+      instExtStr.erase(instExtStr.begin() + std::ptrdiff_t(i));
+    } else {
+      ++i;
+    }
+  }
   std::sort(instExtStr.begin(), instExtStr.end());
   instExtStr.erase(std::unique(instExtStr.begin(), instExtStr.end()), instExtStr.end());
   std::vector<const char*> instExt;
@@ -442,15 +489,47 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(n);
   vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.physical, surface, &n, formats.data());
-  // UNORM: el pase de post ya aplica la gamma de salida.
-  VkSurfaceFormatKHR chosen = formats[0];
-  for (auto f : formats)
-    if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
-        f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-      chosen = f;
-      break;
+  // SDR sRGB a la fuerza (ver la nota en VulkanContext.h): UNORM porque el pase de post
+  // ya aplica la gamma de salida, igual que al cuantizar el PNG. NUNCA formats[0] a
+  // ciegas: en una pantalla HDR ese puede ser FP16 scRGB o A2B10 HDR10 y la preview
+  // deja de coincidir con el PNG (x1.333 medido, slider SDR sin efecto). Si no hay
+  // ningun formato SDR de 8 bits se rechaza con la lista en consola en vez de
+  // presentar en HDR en silencio.
+  const VkFormat kSdrPreference[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                                     VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB};
+  VkSurfaceFormatKHR chosen{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+  if (formats.size() == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
+    chosen.format = VK_FORMAT_B8G8R8A8_UNORM;  // la superficie acepta cualquiera
+  } else {
+    for (VkFormat want : kSdrPreference) {
+      for (auto f : formats)
+        if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) chosen = f;
+      if (chosen.format != VK_FORMAT_UNDEFINED) break;
     }
+  }
+  if (chosen.format == VK_FORMAT_UNDEFINED) {
+    std::fprintf(stderr, "[vulkan] sin formato SDR sRGB de 8 bits; formatos ofrecidos:\n");
+    for (auto f : formats)
+      std::fprintf(stderr, "  %s (%d) + %s (%d)\n", surfaceFormatName(f.format), int(f.format),
+                   colorSpaceName(f.colorSpace), int(f.colorSpace));
+    std::fprintf(stderr, "[vulkan] no presento en HDR en silencio: la preview no coincidiria con el PNG\n");
+    return false;
+  }
+  if (chosen.format == VK_FORMAT_B8G8R8A8_SRGB || chosen.format == VK_FORMAT_R8G8B8A8_SRGB)
+    std::fprintf(stderr,
+                 "[vulkan] AVISO: solo hay swapchain _SRGB; el blit codificara sRGB otra vez "
+                 "sobre la gamma del post (preview mas clara que el PNG)\n");
+  const bool changed = !handle || format != chosen.format || colorSpace != chosen.colorSpace;
   format = chosen.format;
+  colorSpace = chosen.colorSpace;
+  sdr = true;
+  info = std::string("SDR sRGB (") + surfaceFormatName(format) + ")";
+  if (changed) {
+    std::printf("[vulkan] swapchain SDR: %s + %s (ofrecidos:", surfaceFormatName(format),
+                colorSpaceName(colorSpace));
+    for (auto f : formats) std::printf(" %s/%d", surfaceFormatName(f.format), int(f.colorSpace));
+    std::printf(")\n");
+  }
 
   vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.physical, surface, &n, nullptr);
   std::vector<VkPresentModeKHR> modes(n);

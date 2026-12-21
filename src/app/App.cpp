@@ -202,6 +202,12 @@ int App::run(const AppOptions& opts) {
     stats_.sceneMinY = si.boundsMin.y;
     stats_.sceneMaxY = si.boundsMax.y;
     stats_.samples = view_.accumulated;
+    // Fuente real de la ultima preview presentada + swapchain: para verificar de un
+    // vistazo que convergida manda OptiX/acumulado (como el PNG) y que es SDR sRGB.
+    stats_.previewSource = lastSrc_ == PostSource::Dlss    ? "DLSS-RR"
+                           : lastSrc_ == PostSource::Optix ? "OptiX"
+                                                           : "Acumulado";
+    stats_.swapchainInfo = swap_.info;
     stats_.maxSamples = uint32_t(std::max(0, settings_.maxSamples));
     stats_.frameMs = renderMs_ > 0.0f ? renderMs_ : frameMs_;  // frame de render completo
     stats_.uiMs = frameMs_;                                     // vuelta del bucle (la UI)
@@ -1925,7 +1931,7 @@ void App::renderFrame() {
   fi.settings = &settings_;
   fi.camera = camera_;
   fi.aspect = float(os.width) / float(os.height);
-  fi.accumulate = true;  // PARA CLAUDE (2026-12-21, Bryan): la preview se veia mas apagada/oscura que el PNG desde el inicio. Causa trazada: post.comp, tonemap, gamma, bloom y el blit a swapchain UNORM son IDENTICOS en preview y exportacion (mismo makePostParams, mismo ldr RGBA16F); lo unico que diferia era la fuente HDR: preview = DLSS-RR (10 spp/frame, sin acumular, denoiser temporal que pierde energia de GI/highlights) y exportacion = acumulado 512 spp + OptiX, nunca DLSS. Arreglo: acumular siempre (colorImg por frame para DLSS no cambia) y, cuando la camara esta quieta y la acumulacion converge (>=64 spp; al mover, needReset la deja en un frame), la preview pasa a la misma fuente que la exportacion (OptiX si esta, si no acumulado). En movimiento sigue DLSS-RR.
+  fi.accumulate = true;  // PARA CLAUDE (2026-12-21, Bryan): acumular siempre y, convergida (>=64 spp), preview con la misma fuente que la exportacion (OptiX/acumulado); DLSS-RR solo en movimiento. Ojo: la diferencia de color medida (preview = PNG x1.333, slider SDR de Windows sin efecto en la ventana) no era la fuente (OptiX a 831 spp, DLSS apagado, mismo post): era la presentacion HDR del swapchain; ver la nota SDR en VulkanContext.h/.cpp.
   fi.useJitter = dlssActive;
   fi.jitter = dlssActive ? haltonJitter(view_.frameIndex) : glm::vec2(0.0f);
   fi.samplesPerFrame = settings_.samplesPerFrame;
