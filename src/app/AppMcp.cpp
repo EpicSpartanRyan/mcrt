@@ -846,8 +846,9 @@ void App::registerMcpTools() {
                }});
 
   // ---- export_png
-  srv.addTool({"export_png", "Exportar PNG",
-               "Renderiza y guarda un PNG final (hasta 3840x2160) con la cámara y los ajustes actuales, acumulando "
+  srv.addTool({"export_png", "Exportar PNG + JPG",
+               "Renderiza y guarda un PNG final (hasta 3840x2160) y, junto a él, un JPG SDR de la misma imagen "
+               "(calidad 92, 4:4:4, para web), con la cámara y los ajustes actuales, acumulando "
                "'samples' muestras por píxel (OptiX se aplica si está activo). Ruta relativa = carpeta Imágenes/mcrt. "
                "Con wait=true (por defecto) devuelve cuando el archivo está escrito. Con passes=true (por defecto) "
                "escribe también <nombre>_pases.psd (32 bits lineal) y <nombre>_pases.exr (multicapa, half): capas de luz que se suman (difuso, glossy, "
@@ -880,7 +881,7 @@ void App::registerMcpTools() {
                  if (!args.value("wait", true)) return mcpJson({{"started", st}, {"note", "Progreso en get_state.export"}});
                  json done = waitFor([this]() -> json {
                    if (export_.active) return nullptr;
-                   json r = {{"message", stats_.message}};
+                   json r = {{"message", stats_.message}, {"jpg", jpgSiblingPath(export_.path)}};
                    if (!export_.psdPath.empty()) {
                      r["psd"] = export_.psdPath;
                      r["exr"] = passesExrPath(export_.path);
@@ -888,8 +889,10 @@ void App::registerMcpTools() {
                    return r;
                  }, args.value("timeout_s", 1800.0));
                  if (done.is_null()) return mcpJson({{"started", st}, {"note", "Sigue exportando: consulta get_state.export"}});
-                 bool ok = done["message"].get<std::string>().rfind("PNG exportado", 0) == 0;
+                 const std::string msg = done["message"].get<std::string>();
+                 bool ok = msg.rfind("PNG", 0) == 0 && msg.find("exportado") != std::string::npos;
                  st["message"] = done["message"];
+                 if (msg.rfind("PNG y JPG exportados", 0) == 0) st["jpg"] = done["jpg"];
                  if (done.contains("psd")) st["psd"] = done["psd"], st["exr"] = done["exr"];
                  return mcpJson(st, !ok);
                }});
@@ -952,7 +955,7 @@ std::string App::agentPrompt() const {
       "18}, \"fog\": {\"enabled\": true}}}. Grupos: sun, sky, hdri, fog, integrator, denoise, camera, post, export.\n"
       "- set_camera: encuadre (frame_scene), yaw, pitch, distance, target, fov.\n"
       "- capture_view: te devuelve la imagen actual para que la veas (usa min_samples 32-64 tras un cambio).\n"
-      "- export_png: render final a PNG (hasta 3840x2160, con N muestras por píxel).\n"
+      "- export_png: render final a PNG + JPG SDR (hasta 3840x2160, con N muestras por píxel).\n"
       "- save_preset: guarda los ajustes como preset JSON.\n\n"
       "## Cómo trabajar\n"
       "1. Empieza con get_state para conocer la escena y los ajustes actuales.\n"

@@ -11,6 +11,14 @@ namespace mcrt {
 // metaJson no vacío: se guarda en el PNG (chunk iTXt "mcrt") para restaurar el render al abrirlo
 bool saveImagePng(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                   const std::string& metaJson = {});
+// Ruta del JPG hermano de un PNG exportado: mismo nombre, extensión .jpg.
+std::string jpgSiblingPath(const std::string& pngPath);
+// Como saveImagePng y además escribe el JPG SDR (calidad 92, 4:4:4) de la misma imagen
+// tonemapeada junto al PNG, para web. Si el PNG sale pero el JPG no, devuelve true y deja el
+// motivo en jpgError (el PNG es el archivo principal: lleva los ajustes dentro).
+bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
+                        const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
+                        bool withJpg = true);
 // Copia una imagen RGBA8 (layout GENERAL) a CPU (alfa = 255).
 void readImageRgba(const VulkanContext& ctx, const Image& img, std::vector<uint8_t>& pixels);
 // Imagen de coma flotante (RGBA32F, RGBA16F o R32F) a 4 floats por píxel (R32F: el valor en .r)

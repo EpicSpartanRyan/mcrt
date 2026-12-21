@@ -1520,12 +1520,14 @@ void App::finishExport() {
     VkCommandBuffer cmd = ctx_.beginOneTime();
     tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
     ctx_.endOneTime(cmd);
-    std::string err;
-    stats_.message = saveImagePng(ctx_, t.ldr, export_.path, err, exportMetadata())
-                         ? "PNG exportado (" + std::to_string(t.accumulated) + " spp" +
-                               (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path + ". " +
-                               export_.restirNote + optixNote
-                         : "ERROR: " + err;
+    std::string err, jpgPath, jpgErr;
+    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr);
+    stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
+                                 std::to_string(t.accumulated) + " spp" +
+                                 (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
+                                 (jpgPath.empty() ? ". JPG no exportado: " + jpgErr + ". " : ", " + jpgPath + ". ") +
+                                 export_.restirNote + optixNote
+                           : "ERROR: " + err;
     if (stats_.message.rfind("ERROR", 0) != 0) {
       if (t.passes.buffer) {
         PassCheck pc;
