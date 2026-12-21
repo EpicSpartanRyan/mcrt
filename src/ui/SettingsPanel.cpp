@@ -608,6 +608,14 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::EndDisabled();
     ImGui::SliderFloat("Ratio", &s.apertureRatio, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
     help("Anamórfico: 1 = bokeh redondo; otro valor lo estira (como el Ratio de Blender).");
+    // PARA CLAUDE (2026-12-21, Bryan): opt-in al doble trace; apagado por defecto.
+    ImGui::Checkbox("Recomposición post render", &s.dofRecompose);
+    help("AVISO: con pases PSD/EXR y profundidad de campo, el render tardará el DOBLE de tiempo.\n"
+         "Traza dos veces: una física con lente (PNG idéntico a la preview) y una estenopeica\n"
+         "para los pases nítidos, y añade la capa «DOF final» cuyo slider de opacidad ajusta\n"
+         "el DOF en post (100% = preview, 0% = nítido).\n"
+         "Apagado: un solo trace físico como siempre, sin capa slider; los pases llevan el DOF\n"
+         "horneado y la capa dof (máscara de enfoque) se conserva igual, sale de la profundidad.");
     ImGui::EndDisabled();
     if (s.focusMode == 1) {
       ImGui::Text("Enfoque fijo en (%.1f, %.1f, %.1f)", s.focusPoint.x, s.focusPoint.y, s.focusPoint.z);
@@ -658,7 +666,11 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "del tonemapping; arriba va la imagen final de mcrt y debajo, ocultas, albedo, normal y profundidad.\n"
          "Y un EXR multicapa (half) que Krita abre ya reconstruido. Con OptiX, capas OptiX (+)/(-) con su diferencia;\n"
          "con bloom, su capa. El look del PNG va en un .cube + .ocio (Krita: Gestión de LUT, solo en pantalla).\n"
-         "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).");
+         "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).\n"
+         "Con «Recomposición post render» (Cámara) y DOF, las capas salen NÍTIDAS con capa slider y el render tarda el doble;\n"
+         "sin ella, un solo trace físico y los pases llevan el DOF horneado. El PNG siempre es el de la preview.\n"
+         "La capa dof (solo dentro del PSD/EXR): RGB centrado en el foco (0.5, cerca blanco, lejos negro) para Lens Blur,\n"
+         "y su alfa es la cantidad de blur para usar como máscara en Krita. La oclusión ambiental va como capa para multiplicar.");
     ImGui::Checkbox("Nombre de la toma en una esquina", &s.exportShotName);
     help("Quema el nombre de la toma activa en la esquina inferior izquierda del PNG y el JPG, para\n"
          "preseleccionar de un vistazo. Los pases PSD/EXR salen limpios, sin el nombre.");

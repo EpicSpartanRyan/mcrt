@@ -83,7 +83,14 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
       error = "no se pudo comprimir la capa " + layers[0].name;
       return false;
     }
-    for (size_t l = 0; l < layers.size(); ++l) chans[l * 4] = alpha;
+    for (size_t l = 0; l < layers.size(); ++l) {
+      if (layers[l].alpha) {
+        if (!zipPlane(layers[l].alpha, n, 1, chans[l * 4])) {
+          error = "no se pudo comprimir el alfa de " + layers[l].name;
+          return false;
+        }
+      } else chans[l * 4] = alpha;
+    }
     std::atomic<size_t> next{0};
     std::atomic<bool> failed{false};
     const size_t jobs = layers.size() * 3;

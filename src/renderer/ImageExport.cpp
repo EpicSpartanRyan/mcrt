@@ -343,6 +343,12 @@ std::vector<uint8_t> quantize8(const std::vector<float>& rgba, uint32_t w, uint3
 
 }  // namespace
 
+namespace {
+bool savePixelsPngAndJpg(std::vector<uint8_t> pixels, uint32_t w, uint32_t h, const std::string& path,
+                         std::string& error, const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
+                         bool withJpg, const std::string& overlayText, DitherMode dither, SaveTimings* timings);
+}  // namespace
+
 bool saveImagePng(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                   const std::string& metaJson) {
   std::string jpgPath, jpgError;
@@ -373,6 +379,30 @@ bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::s
     if (timings) timings->readbackMs = msSince(tPhase);
     tPhase = Clock::now();
   }
+  return savePixelsPngAndJpg(std::move(pixels), w, h, path, error, metaJson, jpgPath, jpgError, withJpg,
+                             overlayText, dither, timings);
+}
+
+bool saveFloatPngAndJpg(const std::vector<float>& rgba, uint32_t w, uint32_t h, const std::string& path,
+                        std::string& error, const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
+                        const std::string& overlayText, DitherMode dither, SaveTimings* timings) {
+  using Clock = std::chrono::steady_clock;
+  const auto t0 = Clock::now();
+  std::vector<uint8_t> pixels = quantize8(rgba, w, h, dither);
+  if (timings) timings->quantizeMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  return savePixelsPngAndJpg(std::move(pixels), w, h, path, error, metaJson, jpgPath, jpgError, true,
+                             overlayText, dither, timings);
+}
+
+namespace {
+bool savePixelsPngAndJpg(std::vector<uint8_t> pixels, uint32_t w, uint32_t h, const std::string& path,
+                         std::string& error, const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
+                         bool withJpg, const std::string& overlayText, DitherMode dither, SaveTimings* timings) {
+  using Clock = std::chrono::steady_clock;
+  auto msSince = [](Clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  };
+  auto tPhase = Clock::now();
   if (!overlayText.empty()) burnShotName(pixels, w, h, overlayText);  // PNG y JPG; pases limpios
   if (timings) timings->quantizeMs = msSince(tPhase);
   tPhase = Clock::now();
@@ -411,5 +441,7 @@ bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::s
   if (timings) timings->jpgMs = msSince(tPhase);
   return true;
 }
+
+}  // namespace
 
 }  // namespace mcrt

@@ -1609,6 +1609,11 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   }
   export_.active = true;
   export_.cancelled = false;
+  // Recomposición post render (opt-in): sin ella, un solo trace físico y sin capa slider.
+  export_.twoPhase = export_.target.passes.buffer && settings_.lensRadius() > 0.0f && settings_.dofRecompose;
+  export_.phase = 0;
+  export_.finalLinear.clear();
+  export_.pngMessage.clear();
   export_.traceGpuMs = 0;
   export_.preGpuMs = 0;
   export_.startWall = glfwGetTime();
@@ -1665,39 +1670,76 @@ void App::finishExport() {
     ctx_.endOneTime(cmd);
     postGpuWallMs = (glfwGetTime() - postStart) * 1000.0;
     std::string err, jpgPath, jpgErr;
-    // Nombre quemado solo en PNG/JPG (preselección); los pases PSD/EXR de abajo salen limpios.
+    // Nombre quemado solo en PNG/JPG (preselección); los pases PSD/EXR salen limpios.
     const std::string shotLabel =
         settings_.exportShotName && activeShot_ >= 0 && activeShot_ < int(shots_.size())
             ? shots_[size_t(activeShot_)].name
             : std::string();
-    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel,
-                                DitherMode(int(settings_.exportDither)), &saveTimings);
-    stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
-                                 std::to_string(t.accumulated) + " spp" +
-                                 (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
-                                 (jpgPath.empty() ? ". JPG no exportado: " + jpgErr + ". " : ", " + jpgPath + ". ") +
-                                 export_.restirNote + optixNote
-                           : "ERROR: " + err;
-    if (stats_.message.rfind("ERROR", 0) != 0) {
+    auto savePng = [&]() {
+      return saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true,
+                                shotLabel, DitherMode(int(settings_.exportDither)), &saveTimings);
+    };
+    auto pngMessage = [&](bool saved) {
+      return saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
+                         std::to_string(export_.total) + " spp" + (src == PostSource::Optix ? ", OptiX" : "") +
+                         "): " + export_.path +
+                         (jpgPath.empty() ? ". JPG no exportado: " + jpgErr + ". " : ", " + jpgPath + ". ") +
+                         export_.restirNote + optixNote
+                   : "ERROR: " + err;
+    };
+    if (export_.twoPhase && export_.phase == 0) {
+      // Fase 0: trace fisico con lente. PNG/JPG identicos a la preview (mismo camino que sin
+      // pases) y lineal capturado para la capa "DOF final". Luego fase 1 estenopeica.
+      export_.finalLinear = captureCompositeLinear(ctx_, t, makePostParams(settings_, src));
+      const bool saved = savePng();
+      export_.pngMessage = pngMessage(saved);
+      std::printf("%s\n[export] fase 1/2: pases nitidos estenopeicos (%u spp)\n", export_.pngMessage.c_str(),
+                  export_.total);
+      if (!saved) {  // sin PNG no tiene sentido seguir: se cierra como error
+        stats_.message = export_.pngMessage;
+      } else {
+        t.accumulated = 0;
+        export_.samplesDone = 0;
+        export_.phase = 1;
+        stats_.message = "PNG con DOF físico guardado; trazando pases nítidos para PSD/EXR...";
+        return;  // export_ sigue activo; finishExport se vuelve a llamar al completar la fase 1
+      }
+    } else {
+      PassCheck pc;
+      std::string perr;
+      bool psdOk = false, passesTried = false;
       if (t.passes.buffer) {
-        PassCheck pc;
+        passesTried = true;
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
-        std::string perr;
         const double psdStart = glfwGetTime();
-        const bool psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src), psd, exr, pc, perr);
+        psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src),
+                                PassCamera{settings_.focusDistance, settings_.fov, settings_.lensRadius(),
+                                           settings_.apertureRatio, camera_.right(),
+                                           glm::normalize(glm::cross(camera_.right(), camera_.forward())),
+                                           camera_.forward()},
+                                psd, exr, pc, perr,
+                                export_.twoPhase ? &export_.finalLinear : nullptr);
         psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
-        if (psdOk) {
-          export_.psdPath = psd;
-          stats_.message += ". PSD y EXR con pases" + std::string(pc.optix ? " (+ capas de OptiX)" : " (sin denoiser)") + ": " + psd +
-                            ", " + exr + "; look para Krita/OCIO: " + exr.substr(0, exr.size() - 4) + ".ocio";
-          std::printf("[export] pases: suma vs imagen, error relativo %.3g; look .cube vs PNG: máx %.1f, media %.2f "
-                      "niveles%s%s\n",
-                      pc.relErr, pc.lookLutMax, pc.lookLutMean, pc.optix ? ", con OptiX (+/-)" : "", pc.bloom ? ", con bloom" : "");
-        } else {
-          stats_.message += ". PSD/EXR no exportados: " + perr;
+        if (psdOk) export_.psdPath = psd;
+      }
+      stats_.message = export_.twoPhase ? export_.pngMessage : pngMessage(savePng());
+      if (stats_.message.rfind("ERROR", 0) != 0) {
+        if (passesTried) {
+          const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
+          if (psdOk) {
+            stats_.message += ". PSD y EXR con pases" +
+                              std::string(pc.optix ? " (+ capas de OptiX)" : " (sin denoiser)") + ": " + psd +
+                              ", " + exr + "; look para Krita/OCIO: " + exr.substr(0, exr.size() - 4) + ".ocio";
+            std::printf("[export] pases: suma vs imagen, error relativo %.3g; look .cube vs PNG: máx %.1f, media %.2f "
+                        "niveles%s%s\n",
+                        pc.relErr, pc.lookLutMax, pc.lookLutMean, pc.optix ? ", con OptiX (+/-)" : "",
+                        pc.bloom ? ", con bloom" : "");
+          } else {
+            stats_.message += ". PSD/EXR no exportados: " + perr;
+          }
+        } else if (export_.passNote != "desactivado") {
+          stats_.message += ". PSD/EXR no exportados: " + export_.passNote;
         }
-      } else if (export_.passNote != "desactivado") {
-        stats_.message += ". PSD/EXR no exportados: " + export_.passNote;
       }
     }
   } catch (const VkError& e) {
@@ -1815,6 +1857,10 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
     fe.samplesPerFrame = int(batch);
     gpu::FrameUniforms fue = makeFrameUniforms(fe);
     fue.prevViewProj = fue.viewProj;
+    // PARA CLAUDE (2026-12-21, Bryan): solo la fase 1 de la recomposicion traza ESTENOPEICA
+    // (pases nitidos; el jitter de lente emborronaba todas las capas). Sin recomposicion hay
+    // un solo trace fisico: PNG identico a la preview y pases con el DOF horneado.
+    if (export_.twoPhase && export_.phase == 1) fue.camPos.w = 0.0f;  // solo la fase de pases nítidos
     tracer_.recordTimestamp(cmd, q + 2);
     tracer_.recordTraceBegin(cmd, export_.target, fue);
     tracer_.recordTimestamp(cmd, q + 3);
@@ -2197,7 +2243,7 @@ void App::renderFrame() {
     else stats_.message = "Render cancelado";
   } else if (export_.active && !slices_.active && export_.samplesDone >= export_.total) {
     finishExport();
-    if (shotBatch_.active) {
+    if (shotBatch_.active && !export_.active) {  // en dos fases, la fase 0 no cierra la toma
       ++shotBatch_.done;
       continueShotExportBatch();
     }

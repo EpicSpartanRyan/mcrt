@@ -257,6 +257,10 @@ int runHeadless(const HeadlessOptions& o) {
     VkExtent2D size{uint32_t(o.width), uint32_t(o.height)};
     tracer.createTarget(target, size, size);
     if (o.passes && !tracer.enablePasses(target, true, err)) std::fprintf(stderr, "[pases] %s\n", err.c_str());
+    const float passLensRadius = settings.lensRadius();
+    // PARA CLAUDE (2026-12-21, Bryan): con pases + DOF, dos fases como en App: fisico con lente
+    // para el PNG (calidad preview) y estenopeico para los pases nitidos.
+    const bool twoPhase = o.passes && target.passes.buffer && passLensRadius > 0.0f && settings.dofRecompose;
     if (settings.curvedWorld) {
       std::printf("[headless] mundo esférico: preparando sus pipelines...\n");
       tracer.waitCurvePipelines();
@@ -275,7 +279,9 @@ int runHeadless(const HeadlessOptions& o) {
     float gpuMs = 0.0f;
     uint32_t done = 0, batches = 0;
     const uint32_t total = uint32_t(std::max(1, o.samples));
-    while (done < total) {
+    auto traceAll = [&]() {
+      done = 0;
+      while (done < total) {
       uint32_t batch = std::min<uint32_t>(total - done, uint32_t(std::max(1, settings.samplesPerFrame)));
       fi.samplesPerFrame = int(batch);
       gpu::FrameUniforms fu = makeFrameUniforms(fi);
@@ -288,13 +294,14 @@ int runHeadless(const HeadlessOptions& o) {
       gpuMs += tracer.lastTraceMs();
       done += batch;
       ++batches;
-      if (batches % 16 == 0 || done == total)
-        std::printf("[headless] %u/%u muestras (%.1f ms GPU por lote)\n", done, total, gpuMs / batches);
-    }
-    float secs = std::chrono::duration<float>(clock::now() - tr).count();
-
+        if (batches % 16 == 0 || done == total)
+          std::printf("[headless] %u/%u muestras (%.1f ms GPU por lote)\n", done, total, gpuMs / batches);
+      }
+    };
     PostSource src = PostSource::Accumulated;
-    if (o.optix && optix.available() && optix.ensureSize(target.renderSize)) {
+    auto optixPost = [&]() {
+      src = PostSource::Accumulated;
+      if (o.optix && optix.available() && optix.ensureSize(target.renderSize)) {
       VkCommandBuffer cmd = ctx.beginOneTime();
       tracer.recordOptixPack(cmd, target, cam.view(), optix.colorBuffer(), optix.albedoBuffer(), optix.normalBuffer());
       ctx.endOneTime(cmd);
@@ -307,9 +314,13 @@ int runHeadless(const HeadlessOptions& o) {
     }
     if (settings.curvedWorld)
       std::printf("[headless] mundo esférico (radio %.0f): %s\n", settings.planetRadius, tracer.curveStatus().c_str());
-    VkCommandBuffer cmd = ctx.beginOneTime();
-    tracer.recordPost(cmd, target, makePostParams(settings, src), src, makeBloomParams(settings));
-    ctx.endOneTime(cmd);
+      VkCommandBuffer cmd = ctx.beginOneTime();
+      tracer.recordPost(cmd, target, makePostParams(settings, src), src, makeBloomParams(settings));
+      ctx.endOneTime(cmd);
+    };
+    traceAll();
+    optixPost();
+    float secs = std::chrono::duration<float>(clock::now() - tr).count();
     std::string zoneKey;  // como las tomas: "world ..." o "zone ..." (vacío = archivo entero)
     if (ext == ".zip")
       zoneKey = "world " + o.world.dimension + " " + std::to_string(o.world.x0) + " " + std::to_string(o.world.z0) + " " +
@@ -322,8 +333,32 @@ int runHeadless(const HeadlessOptions& o) {
                                  ? exportMetadataText(settings, cam, pathToUtf8(fs::absolute(u8path(o.input))), zoneKey, "")
                                  : std::string();
     std::string jpgPath, jpgErr;
-    if (saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
-                             DitherMode(int(settings.exportDither)))) {
+    PassCheck pc;
+    bool psdOk = false;
+    std::string perr;
+    const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
+    std::vector<float> finalLinear;
+    bool savedPng = false;
+    if (twoPhase) {
+      finalLinear = captureCompositeLinear(ctx, target, makePostParams(settings, src));
+      savedPng = saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
+                                    DitherMode(int(settings.exportDither)));
+      std::printf("[headless] PNG con DOF fisico guardado; fase 2/2: pases nitidos\n");
+      settings.dof = false;
+      target.accumulated = 0;
+      traceAll();
+      optixPost();
+      secs = std::chrono::duration<float>(clock::now() - tr).count();
+    }
+    if (o.passes)
+      psdOk = exportPassesPsd(ctx, tracer, target, makePostParams(settings, src),
+                              PassCamera{settings.focusDistance, settings.fov, passLensRadius, settings.apertureRatio, cam.right(),
+                                         glm::normalize(glm::cross(cam.right(), cam.forward())), cam.forward()},
+                              psd, exr, pc, perr, twoPhase ? &finalLinear : nullptr);
+    if (!twoPhase)
+      savedPng = saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
+                                    DitherMode(int(settings.exportDither)));
+    if (savedPng) {
       std::printf("[headless] %s%s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n",
                   o.output.c_str(), jpgPath.empty() ? "" : (" + " + jpgPath).c_str(), o.width, o.height, done, secs,
                   gpuMs / float(done), src == PostSource::Optix ? ", OptiX" : "");
@@ -333,17 +368,14 @@ int runHeadless(const HeadlessOptions& o) {
       std::fprintf(stderr, "ERROR: %s\n", err.c_str());
     }
     if (o.passes && rc == 0) {
-      PassCheck pc;
-      const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
-      if (exportPassesPsd(ctx, tracer, target, makePostParams(settings, src), psd, exr, pc, err)) {
+      if (psdOk) {
         std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)%s%s\n", psd.c_str(), exr.c_str(),
                     pc.maxErr, pc.relErr, pc.optix ? "; capas OptiX (+/-)" : "", pc.bloom ? "; capa Bloom" : "");
         std::printf("[look] reconstrucción vs PNG (niveles 0..255): post en CPU máx %.2f media %.3f; LUT .cube máx %.2f "
                     "media %.3f\n",
                     pc.lookExactMax, pc.lookExactMean, pc.lookLutMax, pc.lookLutMean);
-      }
-      else
-        std::fprintf(stderr, "[pases] PSD no exportado: %s\n", err.c_str()), rc = 1;
+      } else
+        std::fprintf(stderr, "[pases] PSD no exportado: %s\n", perr.c_str()), rc = 1;
     }
     tracer.destroyTarget(target);
     optix.destroy();

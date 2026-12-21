@@ -30,6 +30,12 @@ struct SaveTimings {
   double pngMs = 0;        // codificar + escribir PNG
   double jpgMs = 0;        // empaquetar RGB + codificar + escribir JPG
 };
+// Igual, pero desde un RGBA flotante tonemapeado en CPU (w*h*4, 0..1): el PNG final con DOF compuesto
+// desde los pases nitidos, sin pasar por la GPU. Mismo dithering, overlay, metadatos y JPG hermano.
+bool saveFloatPngAndJpg(const std::vector<float>& rgba, uint32_t w, uint32_t h, const std::string& path,
+                        std::string& error, const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
+                        const std::string& overlayText = {}, DitherMode dither = DitherMode::BlueNoise512,
+                        SaveTimings* timings = nullptr);
 bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                         const std::string& metaJson, std::string& jpgPath, std::string& jpgError,
                         bool withJpg = true, const std::string& overlayText = {},

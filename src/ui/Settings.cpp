@@ -109,7 +109,7 @@ static json settingsToJson(const RenderSettings& s) {
                  {"bladeRotation", s.bladeRotation}, {"ratio", s.apertureRatio}, {"clipStart", s.clipStart},
                  {"clipEnd", s.clipEnd}, {"focusMode", s.focusMode == 1 ? "point" : "distance"},
                  {"focusPoint", {s.focusPoint.x, s.focusPoint.y, s.focusPoint.z}},
-                 {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}};
+                 {"focusDistance", s.focusDistance}, {"moveSpeed", s.moveSpeed}, {"dofRecompose", s.dofRecompose}};
   j["post"] = {{"exposure", s.exposure}, {"contrast", s.contrast}, {"saturation", s.saturation},
                {"vibrance", s.vibrance}, {"gamma", s.gamma}, {"tonemapper", int(s.tonemapper)},
                {"hdrPeak", s.hdrPeak}, {"hdrShoulder", s.hdrShoulder}, {"hdrContrast", s.hdrContrast},
@@ -193,7 +193,7 @@ static bool settingsFromJson(RenderSettings& s, const json& j, std::string& erro
     if (j.contains("camera")) {
       auto& o = j["camera"];
       get(o, "fov", s.fov); get(o, "focusDistance", s.focusDistance); get(o, "moveSpeed", s.moveSpeed);
-      get(o, "dof", s.dof); get(o, "fStop", s.fStop); get(o, "blades", s.blades);
+      get(o, "dof", s.dof); get(o, "fStop", s.fStop); get(o, "blades", s.blades); get(o, "dofRecompose", s.dofRecompose);
       get(o, "bladeRotation", s.bladeRotation); get(o, "ratio", s.apertureRatio);
       get(o, "clipStart", s.clipStart); get(o, "clipEnd", s.clipEnd); getVec(o, "focusPoint", s.focusPoint);
       if (o.contains("focusMode") && o["focusMode"].is_string()) s.focusMode = o["focusMode"].get<std::string>() == "point" ? 1 : 0;

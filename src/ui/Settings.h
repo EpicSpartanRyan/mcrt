@@ -121,6 +121,11 @@ struct RenderSettings {
   int       blades = 0;               // aspas del diafragma: 0 = redondo, 3-16 = polígono
   float     bladeRotation = 0.0f;     // grados
   float     apertureRatio = 1.0f;     // anamórfico: > 1 = bokeh más alto que ancho
+  bool      dofRecompose = false;   // recomposición post render: con pases + DOF traza dos veces (doble
+                                    // tiempo) para pases nítidos + capa "DOF final" con slider de opacidad.
+                                    // Apagado: un solo trace físico, pases con el DOF horneado y capa dof
+                                    // (máscara, gratis desde la profundidad) sin capa slider. PARA CLAUDE:
+                                    // Bryan lo pidió el 2026-12-21 al ver que el render tardaba el doble.
   float     clipStart = 0.0f;         // bloques: los rayos de cámara empiezan aquí (ver a través de lo cercano)
   float     clipEnd = 100000.0f;      // bloques: más allá, la cámara no ve geometría (>= 1e5 = sin límite)
   int       focusMode = 0;            // 0 = distancia fija, 1 = punto del mundo (la distancia lo sigue)

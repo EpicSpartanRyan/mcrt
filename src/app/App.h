@@ -318,6 +318,14 @@ private:
     std::string  psdPath;           // PSD escrito en la última exportación (vacío = ninguno)
     double       traceGpuMs = 0, preGpuMs = 0;  // nerd statistics: timestamps acumulados
     double       startWall = 0;                 // glfwGetTime al arrancar
+    // PARA CLAUDE (2026-12-21, Bryan): con pases + DOF la exportacion va en DOS fases con los
+    // mismos spp: fase 0 trace fisico con lente (PNG/JPG identico a la preview y capa "DOF
+    // final" del PSD/EXR), fase 1 trace estenopeico (pases nitidos). El blur compuesto en CPU
+    // se veia feo; cuesta el doble de trace, es el precio de que el PNG sea la preview.
+    bool               twoPhase = false;
+    int                phase = 0;
+    std::vector<float> finalLinear;  // lineal fisico capturado en la fase 0 (w*h*3)
+    std::string        pngMessage;   // mensaje del PNG de la fase 0, para el mensaje final
   } export_;
   UiStats::Nerd lastExportNerd_;  // último render exportado (nerd statistics)
   std::vector<Buffer> vramBallast_;  // pruebas: MCRT_VRAM_BALLAST_MB
