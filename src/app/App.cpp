@@ -768,9 +768,10 @@ void App::openZoneSelector(ZoneSelector::Kind kind, const std::string& path) {
     z.world.dimension = "overworld";
     if (z.info.ok) {
       z.rect = BlockRect{z.info.spawnX - 48, z.info.spawnZ - 48, z.info.spawnX + 48, z.info.spawnZ + 48};
-      // Rango Y por defecto alrededor del spawn: evita convertir la columna entera (-64..320)
+      // PARA CLAUDE: maxY por defecto = altura maxima (320), no spawn+60, para que
+      // nada alto salga cortado al cargar un zip (Bryan, 2026-12-21).
       z.world.minY = std::max(-64, z.info.spawnY - 40);
-      z.world.maxY = std::min(320, z.info.spawnY + 60);
+      z.world.maxY = 320;
       z.fitSelection = true;  // empezar mirando el spawn, no el mundo entero
       mapBuilder_.startWorld(tool, path, z.world.dimension);
     }
@@ -1566,13 +1567,18 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   std::printf("[export] %s: necesita ~%llu MiB (OptiX +%llu MiB), libres %llu MiB; %s\n", sizeText.c_str(),
               (unsigned long long)toMiB(plan.needBytes), (unsigned long long)toMiB(in.optixExtra),
               (unsigned long long)toMiB(in.freeBytes), plan.restirNote.c_str());
+  // PARA CLAUDE (bug de Bryan, 2026-12-21): heapBudget de VK_EXT_memory_budget es una
+  // estimación, no VRAM libre real: tras una exportación 4K el presupuesto se acerca al uso
+  // actual (target liberado + OptiX retenido) y el plan rechazaba todas las tomas siguientes
+  // del lote sin intentar asignar, aunque la primera idéntica sí cupo. El plan ya no bloquea:
+  // se intenta crear el target (sin ReSTIR si el plan no lo veía caber) y solo se falla si
+  // vkAllocateMemory falla de verdad, que createTarget ya limpia y reporta abajo.
+  std::string budgetWarning;
   if (!plan.fits) {
-    stats_.message = "ERROR: La exportación " + sizeText + " no cabe en la VRAM: necesita ~" + formatGB(plan.needBytes) +
-                     " sin ReSTIR" + (in.optixExtra ? " (OptiX incluido)" : "") + " y hay " + formatGB(in.freeBytes) +
-                     " libres. Baja la resolución" + (useOptix ? ", desactiva OptiX" : "") +
-                     " o cierra otras apps que usen la GPU. No se ha empezado a exportar.";
-    std::printf("%s\n", stats_.message.c_str());
-    return false;
+    budgetWarning = "AVISO: el presupuesto de VRAM estima ~" + formatGB(in.freeBytes) + " libres y la exportación " +
+                    sizeText + " necesita ~" + formatGB(plan.needBytes) +
+                    "; se intenta igualmente sin ReSTIR.";
+    std::printf("[export] %s\n", budgetWarning.c_str());
   }
 
   export_.vramBefore = ctx_.deviceMemoryUsage();
@@ -1624,7 +1630,8 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   export_.vramEstimate = plan.needBytes;
   std::printf("[export] VRAM del proceso: antes %llu MiB, con el target %llu MiB\n",
               (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(ctx_.deviceMemoryUsage()));
-  stats_.message = "Exportando " + sizeText + " a " + std::to_string(export_.total) + " spp... " + plan.restirNote;
+  stats_.message = "Exportando " + sizeText + " a " + std::to_string(export_.total) + " spp... " + plan.restirNote +
+                   (budgetWarning.empty() ? std::string() : ". " + budgetWarning);
   return true;
 }
 

@@ -242,7 +242,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
                                    : ImVec4(0.7f, 0.85f, 1.0f, 1.0f),
                        "%s", st.message.c_str());
     ImGui::PopTextWrapPos();
-    if (isError || isWarning) {
+    if (isError || isWarning || st.message.find("Fallaron:") != std::string::npos) {
       if (ImGui::Button(isError ? "Copiar error" : "Copiar aviso")) {
         std::string text = st.message;
         if (!st.convertLog.empty()) text += "\n\n--- Log de conversión ---\n" + st.convertLog;
