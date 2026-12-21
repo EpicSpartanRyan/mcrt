@@ -55,7 +55,13 @@ struct UiStats {
     double   traceGpuMs = 0;          // timestamps Vulkan de las franjas de trazado
     double   preGpuMs = 0;            // pases previos (SHaRC/ReSTIR), timestamps Vulkan
     double   optixWallMs = 0;         // reloj de pared (OptiX no expone timestamps)
-    double   postWallMs = 0;          // post + guardado, reloj de pared
+    double   postWallMs = 0;          // post + guardado, reloj de pared (suma de los de abajo)
+    double   postGpuWallMs = 0;       // recordPost + espera (bloom/tonemap en GPU)
+    double   readbackWallMs = 0;      // lectura de la imagen a CPU
+    double   quantizeWallMs = 0;      // cuantización 8 bits + dithering en CPU
+    double   pngJpgWallMs = 0;        // codificar y escribir PNG + JPG
+    double   psdExrWallMs = 0;        // pases PSD/EXR (0 si no se exportaron)
+    bool     optixUsed = false;       // denoiser OptiX aplicado (modelo tensor)
     double   totalWallMs = 0;
     uint64_t expVramBytes[8] = {};    // desglose con el target de exportación vivo (pico)
     uint64_t expVramTotal = 0;

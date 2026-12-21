@@ -32,7 +32,7 @@ VramBreakdown vramBreakdown() {
 
 const char* allocCategoryName(AllocCategory c) {
   switch (c) {
-    case AllocCategory::Geometry: return "Geometría";
+    case AllocCategory::Geometry: return "Escena (geometría/vóxeles)";
     case AllocCategory::Accel: return "BVH (BLAS/TLAS)";
     case AllocCategory::Textures: return "Texturas";
     case AllocCategory::Accumulation: return "Acumulación";

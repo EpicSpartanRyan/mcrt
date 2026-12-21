@@ -14,7 +14,8 @@ namespace mcrt {
 // PARA CLAUDE: la memoria interna de DLSS (NGX) y OptiX (CUDA) no pasa por aquí y no se
 // contabiliza; la UI lo dice y muestra el uso del proceso del driver para contrastar.
 enum class AllocCategory : int {
-  Geometry = 0,    // vértices, índices, materiales, luces
+  Geometry = 0,    // escena: vértices/vóxeles, índices, materiales, luces (en escenas pequeñas
+                   // puede ser <1 MiB: la UI lo muestra en KiB, no como 0.0 MiB)
   Accel,           // BLAS/TLAS y scratch de construcción
   Textures,        // atlas/texturas de la escena
   Accumulation,    // buffer de acumulación RGBA32F

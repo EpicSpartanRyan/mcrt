@@ -30,29 +30,45 @@ void help(const char* text) {
 
 // Nerd statistics: un solo formateador para la sección y para el portapapeles (pedido de Bryan:
 // pasarle el informe a un equipo técnico, p. ej. para render en la nube). Exacto vs estimado
-// va etiquetado línea a línea; los FLOPs son un modelo, la GPU no expone contadores por núcleo.
+// va etiquetado línea a línea; la GPU no expone contadores por tipo de núcleo, así que el
+// cómputo acumulado de CUDA/RT/tensor es un modelo con las constantes a la vista para auditar.
 // PARA CLAUDE: nombres de categoría duplicados de allocCategoryName (Resources.cpp) para no
-// arrastrar Vulkan al panel; mantener en sincronía. Modelo FLOP: rayos/muestra = 1 + rebotes*0.7
-// (terminación media del camino) y ~2000 FLOP/rayo de sombreado+travesía equivalente; es una
-// estimación de orden de magnitud, no una medición.
+// arrastrar Vulkan al panel; mantener en sincronía. Correcciones 2026-12-20 tras la primera
+// salida real de Bryan: escena/BVH en escenas pequeñas son KiB (se mostraban 0.0 MiB y leían
+// como error), el total de exportación no cuadraba con la suma de partes (ahora hay línea de
+// resto explícita) y Post+guardado va desglosado por fases. Modelo de cómputo acumulado:
+//  - CUDA: rayos totales x 2000 FLOP/rayo (sombreado + marcha de vóxeles equivalente).
+//  - RT: rayos totales x 32 visitas de nodo/rayo x 10 ops/visita = 320 ops/rayo
+//    (PFLOP-equivalente de travesía; los núcleos RT no hacen FLOPs, hacen intersecciones).
+//  - Tensor: denoiser OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2 FLOP/MAC. DLSS no corre
+//    en la exportación (solo en la vista previa), así que no entra; si algún día entra, sumar
+//    sus frames aquí. Todo es orden de magnitud, no medición.
 std::string nerdStatsText(const UiStats& st) {
-  static const char* kCats[8] = {"Geometría", "BVH (BLAS/TLAS)", "Texturas", "Acumulación",
+  static const char* kCats[8] = {"Escena (geometría/vóxeles)", "BVH (BLAS/TLAS)", "Texturas", "Acumulación",
                                  "Pases/G-buffers", "Denoiser (DLSS/OptiX)", "HDRI", "Otros"};
   auto mb = [](uint64_t b) { return double(b) / double(1 << 20); };
-  char buf[512];
+  // Valores < 1 MiB en KiB: "0.0 MiB" en escena/BVH de una casa pequeña leía como error.
+  auto sizeText = [&mb](uint64_t b) {
+    char tmp[64];
+    if (b < (1u << 20)) std::snprintf(tmp, sizeof(tmp), "%.0f KiB", double(b) / 1024.0);
+    else std::snprintf(tmp, sizeof(tmp), "%.1f MiB", mb(b));
+    return std::string(tmp);
+  };
+  char buf[768];
   std::string out = "mcrt nerd statistics\nGPU: " + st.gpu + "\n";
   out += "VRAM en vivo (exacto, contabilizado al asignar):\n";
   for (int i = 0; i < 8; ++i) {
     if (!st.nerd.vramBytes[i]) continue;
-    std::snprintf(buf, sizeof(buf), "  %s: %.1f MiB\n", kCats[i], mb(st.nerd.vramBytes[i]));
-    out += buf;
+    out += "  " + std::string(kCats[i]) + ": " + sizeText(st.nerd.vramBytes[i]) + "\n";
   }
   std::snprintf(buf, sizeof(buf), "  Total contabilizado: %.1f MiB\n", mb(st.nerd.vramTotal));
   out += buf;
   if (st.nerd.processVram) {
+    const uint64_t gap = st.nerd.processVram > st.nerd.vramTotal ? st.nerd.processVram - st.nerd.vramTotal : 0;
     std::snprintf(buf, sizeof(buf),
-                  "  Uso del proceso según el driver: %.1f MiB (incluye memoria interna de DLSS/OptiX, "
-                  "no contabilizada arriba)\n", mb(st.nerd.processVram));
+                  "  Uso del proceso según el driver: %.1f MiB (diferencia %.1f MiB: memoria interna de "
+                  "DLSS/OptiX + heap de Vulkan reservado sin usar, no contabilizada arriba)\n",
+                  mb(st.nerd.processVram), mb(gap));
     out += buf;
   }
   const UiStats::Nerd& n = st.nerd;
@@ -64,7 +80,12 @@ std::string nerdStatsText(const UiStats& st) {
   const uint64_t primaryRays = pixels * n.expSpp;
   const double raysPerSample = 1.0 + n.expBounces * 0.7;
   const double estRays = double(primaryRays) * raysPerSample;
-  const double estFlops = estRays * 2000.0;
+  // Cómputo acumulado estimado de todo el render, por tipo de núcleo (constantes del modelo
+  // en el comentario de arriba y repetidas en cada línea para que el informe se audite solo).
+  const double cudaFlops = estRays * 2000.0;
+  const double rtOps = estRays * 32.0 * 10.0;
+  const double tensorFlops = n.optixUsed ? double(pixels) * 25000.0 * 2.0 : 0.0;
+  const double traceS = n.traceGpuMs / 1000.0;
   std::snprintf(buf, sizeof(buf), "Último render exportado: %ux%u, %u spp, %d rebotes máx\n", n.expW, n.expH,
                 n.expSpp, n.expBounces);
   out += buf;
@@ -78,27 +99,51 @@ std::string nerdStatsText(const UiStats& st) {
                 n.traceGpuMs, n.preGpuMs);
   out += buf;
   if (n.optixWallMs > 0) {
-    std::snprintf(buf, sizeof(buf), "  OptiX: %.1f ms (reloj de pared; tensor/DLSS es caja cerrada, solo tiempo)\n",
+    std::snprintf(buf, sizeof(buf), "  OptiX denoiser: %.1f ms (reloj de pared; tensor es caja cerrada, solo tiempo)\n",
                   n.optixWallMs);
     out += buf;
   }
-  std::snprintf(buf, sizeof(buf), "  Post + guardado: %.1f ms (reloj de pared)\n  Total exportación: %.1f s (reloj de pared)\n",
-                n.postWallMs, n.totalWallMs / 1000.0);
+  std::snprintf(buf, sizeof(buf),
+                "  Post + guardado: %.1f ms (reloj de pared) = post GPU %.1f + lectura a CPU %.1f + "
+                "cuantización/dither %.1f + PNG/JPG %.1f + PSD/EXR %.1f ms\n",
+                n.postWallMs, n.postGpuWallMs, n.readbackWallMs, n.quantizeWallMs, n.pngJpgWallMs, n.psdExrWallMs);
+  out += buf;
+  {  // El total incluye esperas del bucle de presentación entre franjas: resto explícito.
+    const double accounted = n.traceGpuMs + n.preGpuMs + n.optixWallMs + n.postWallMs;
+    const double rest = std::max(0.0, n.totalWallMs - accounted);
+    std::snprintf(buf, sizeof(buf),
+                  "  Total exportación: %.1f s (reloj de pared; resto sin contabilizar %.1f s: esperas, "
+                  "presentación y bucle entre franjas)\n",
+                  n.totalWallMs / 1000.0, rest / 1000.0);
+    out += buf;
+  }
+  out += "  Cómputo acumulado de todo el render (estimado, modelo auditable):\n";
+  std::snprintf(buf, sizeof(buf),
+                "    CUDA: ~%.4f PFLOP (rayos x 2000 FLOP/rayo), ~%.3f TFLOPS de promedio en el trazado\n",
+                cudaFlops / 1e15, traceS > 0 ? cudaFlops / traceS / 1e12 : 0.0);
   out += buf;
   std::snprintf(buf, sizeof(buf),
-                "  FLOPs CUDA estimados: ~%.3g (estimado, ~2000 FLOP/rayo; la GPU no expone contadores exactos "
-                "por tipo de núcleo)\n", estFlops);
+                "    RT: ~%.4f PFLOP-equivalente (rayos x 32 nodos x 10 ops), ~%.3f TFLOPS-eq de promedio, "
+                "~%.3g intersecciones/s\n",
+                rtOps / 1e15, traceS > 0 ? rtOps / traceS / 1e12 : 0.0, traceS > 0 ? estRays / traceS : 0.0);
   out += buf;
-  if (n.traceGpuMs > 0) {
-    std::snprintf(buf, sizeof(buf), "  Ritmo: ~%.3g rayos/s primarios (exacto) / ~%.2f TFLOPS estimados\n",
-                  double(primaryRays) / (n.traceGpuMs / 1000.0), estFlops / (n.traceGpuMs / 1000.0) / 1e12);
+  if (n.optixUsed) {
+    std::snprintf(buf, sizeof(buf),
+                  "    Tensor: ~%.6f PFLOP (OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2), ~%.2f TFLOPS "
+                  "de promedio durante el denoiser\n",
+                  tensorFlops / 1e15, n.optixWallMs > 0 ? tensorFlops / (n.optixWallMs / 1000.0) / 1e12 : 0.0);
+    out += buf;
+  } else {
+    out += "    Tensor: sin uso en esta exportación (sin denoiser OptiX; DLSS no corre al exportar)\n";
+  }
+  if (traceS > 0) {
+    std::snprintf(buf, sizeof(buf), "  Ritmo: ~%.3g rayos/s primarios (exacto)\n", double(primaryRays) / traceS);
     out += buf;
   }
   out += "  VRAM en el pico de la exportación (exacto):\n";
   for (int i = 0; i < 8; ++i) {
     if (!n.expVramBytes[i]) continue;
-    std::snprintf(buf, sizeof(buf), "    %s: %.1f MiB\n", kCats[i], mb(n.expVramBytes[i]));
-    out += buf;
+    out += "    " + std::string(kCats[i]) + ": " + sizeText(n.expVramBytes[i]) + "\n";
   }
   std::snprintf(buf, sizeof(buf), "    Total: %.1f MiB\n", mb(n.expVramTotal));
   out += buf;

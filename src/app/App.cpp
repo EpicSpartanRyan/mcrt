@@ -1560,6 +1560,10 @@ void App::finishExport() {
   uint64_t vramPeak = ctx_.deviceMemoryUsage();
   const double finishStart = glfwGetTime();
   double optixWallMs = 0;
+  // Nerd statistics: desglose de post/guardado por fases (reloj de pared)
+  double postGpuWallMs = 0, psdExrWallMs = 0;
+  SaveTimings saveTimings;
+  bool optixUsed = false;
   try {
     VkThrowScope throwOnFailure;
     if (settings_.optixDenoiser && optix_.available()) {
@@ -1575,6 +1579,7 @@ void App::finishExport() {
         const bool optixOk = optix_.denoise();
         optixWallMs = (glfwGetTime() - optixStart) * 1000.0;
         if (optixOk) {
+          optixUsed = true;
           cmd = ctx_.beginOneTime();
           tracer_.recordCopyOptixOutput(cmd, t, optix_.outputBuffer());
           ctx_.endOneTime(cmd);
@@ -1584,9 +1589,11 @@ void App::finishExport() {
       if (src != PostSource::Optix) optixNote = ". AVISO: PNG sin OptiX: " + optix_.status();
       optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
     }
+    const double postStart = glfwGetTime();
     VkCommandBuffer cmd = ctx_.beginOneTime();
     tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
     ctx_.endOneTime(cmd);
+    postGpuWallMs = (glfwGetTime() - postStart) * 1000.0;
     std::string err, jpgPath, jpgErr;
     // Nombre quemado solo en PNG/JPG (preselección); los pases PSD/EXR de abajo salen limpios.
     const std::string shotLabel =
@@ -1594,7 +1601,7 @@ void App::finishExport() {
             ? shots_[size_t(activeShot_)].name
             : std::string();
     const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel,
-                                DitherMode(int(settings_.exportDither)));
+                                DitherMode(int(settings_.exportDither)), &saveTimings);
     stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
                                  std::to_string(t.accumulated) + " spp" +
                                  (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
@@ -1606,7 +1613,10 @@ void App::finishExport() {
         PassCheck pc;
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
         std::string perr;
-        if (exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src), psd, exr, pc, perr)) {
+        const double psdStart = glfwGetTime();
+        const bool psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src), psd, exr, pc, perr);
+        psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
+        if (psdOk) {
           export_.psdPath = psd;
           stats_.message += ". PSD y EXR con pases" + std::string(pc.optix ? " (+ capas de OptiX)" : " (sin denoiser)") + ": " + psd +
                             ", " + exr + "; look para Krita/OCIO: " + exr.substr(0, exr.size() - 4) + ".ocio";
@@ -1636,6 +1646,12 @@ void App::finishExport() {
     n.traceGpuMs = export_.traceGpuMs;
     n.preGpuMs = export_.preGpuMs;
     n.optixWallMs = optixWallMs;
+    n.optixUsed = optixUsed;
+    n.postGpuWallMs = postGpuWallMs;
+    n.readbackWallMs = saveTimings.readbackMs;
+    n.quantizeWallMs = saveTimings.quantizeMs;
+    n.pngJpgWallMs = saveTimings.pngMs + saveTimings.jpgMs;
+    n.psdExrWallMs = psdExrWallMs;
     n.postWallMs = (glfwGetTime() - finishStart) * 1000.0 - optixWallMs;
     n.totalWallMs = export_.startWall ? (glfwGetTime() - export_.startWall) * 1000.0 : 0;
     const VramBreakdown vb = vramBreakdown();
