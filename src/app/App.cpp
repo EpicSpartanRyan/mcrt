@@ -222,9 +222,23 @@ int App::run(const AppOptions& opts) {
     stats_.exporting = export_.active;
     stats_.exportProgress = export_.total ? float(export_.samplesDone) / float(export_.total) : 0.0f;
     stats_.shotCount = int(shots_.size());
-    stats_.exportLabel = shotBatch_.active ? "Exportando toma " + std::to_string(shotBatch_.next) + "/" +
-                                                 std::to_string(shots_.size()) + "..."
+    stats_.exportLabel = shotBatch_.active ? "Exportando toma " + std::to_string(shotBatch_.done + 1) + "/" +
+                                                 std::to_string(shotBatch_.queue.size()) + "..."
                                            : std::string();
+    // Barra de estado: qué se está renderizando (toma y posición en la cola) o reposo
+    if (export_.cancelled) {
+      stats_.renderStatus = "Cancelando el render...";
+    } else if (shotBatch_.active && shotBatch_.current >= 0 &&
+               shotBatch_.current < int(shots_.size())) {
+      stats_.renderStatus = "Renderizando toma \"" + shots_[size_t(shotBatch_.current)].name + "\" (" +
+                            std::to_string(shotBatch_.done + 1) + "/" +
+                            std::to_string(shotBatch_.queue.size()) + ")";
+    } else if (export_.active) {
+      stats_.renderStatus = "Renderizando exportación (" + std::to_string(export_.samplesDone) + "/" +
+                            std::to_string(export_.total) + " spp)";
+    } else {
+      stats_.renderStatus = "Sin render en curso";
+    }
     stats_.hdriNames = hdriNames_;
     stats_.hdriLoaded = loadedHdri_;
     stats_.packs.clear();
@@ -240,6 +254,7 @@ int App::run(const AppOptions& opts) {
     if (showUi_) drawSettingsPanel(settings_, camera_, stats_, requests_);
     drawAiButtonAndPanel();
     drawShotsPanel();
+    drawShotPickerPopup();
     drawZoneSelector(zone_);  // también con la UI oculta (Tab)
     ImGui::Render();
     updateShots();
@@ -1398,13 +1413,27 @@ void App::processUiRequests() {
     }
   }
   if (r.quickScreenshot && tracer_.hasScene()) pendingQuickShot_ = pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_captura_"));
-  if (r.exportPng && tracer_.hasScene() && !export_.active) {
+  if (r.cancelExport) cancelExport();
+  if (!pendingBatchQueue_.empty() && tracer_.hasScene() && !export_.active && !shotBatch_.active) {
+    std::vector<size_t> queue = std::move(pendingBatchQueue_);
+    pendingBatchQueue_.clear();
     std::string p = saveFileDialog(FileKind::Png, pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_render_")));
+    if (!p.empty()) startShotExportBatch(p, shotPicker_.w, shotPicker_.h, shotPicker_.samples, queue);
+  }
+  if (r.exportPng && tracer_.hasScene() && !export_.active && !shotBatch_.active) {
     uint32_t w = settings_.exportWidth > 0 ? uint32_t(settings_.exportWidth) : view_.outputSize.width;
     uint32_t h = settings_.exportHeight > 0 ? uint32_t(settings_.exportHeight) : view_.outputSize.height;
-    if (!p.empty()) {
-      if (shots_.size() > 1) startShotExportBatch(p, w, h, uint32_t(settings_.exportSamples));
-      else startExport(p, w, h, uint32_t(settings_.exportSamples));
+    if (shots_.size() > 1) {
+      // Popup de selección (todas por defecto, arrastrar para pintar); al confirmar pide la ruta
+      shotPicker_.selected.assign(shots_.size(), char(1));
+      shotPicker_.painting = false;
+      shotPicker_.w = w;
+      shotPicker_.h = h;
+      shotPicker_.samples = uint32_t(settings_.exportSamples);
+      shotPicker_.open = true;
+    } else {
+      std::string p = saveFileDialog(FileKind::Png, pathToUtf8(u8path(picturesDir()) / timestampName("mcrt_render_")));
+      if (!p.empty()) startExport(p, w, h, uint32_t(settings_.exportSamples));
     }
   }
 }
@@ -1502,6 +1531,7 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
     export_.passNote = "desactivado";
   }
   export_.active = true;
+  export_.cancelled = false;
   export_.samplesDone = 0;
   export_.total = std::max(1u, samples);
   export_.path = path;
@@ -1586,6 +1616,18 @@ void App::finishExport() {
               (unsigned long long)toMiB(ctx_.deviceMemoryUsage()), (unsigned long long)toMiB(export_.vramEstimate));
 }
 
+// Exportación cancelada: la última franja encolada puede seguir en la GPU; se espera a la cola
+// antes de liberar el target (a diferencia de finishExport, aquí no hay submits que la ordenen).
+// PARA CLAUDE: si cancelar se siente lento en renders 4K es este wait; la franja es de ~14 ms,
+// así que debería ser imperceptible. No se guarda PNG parcial a propósito.
+void App::abortExport() {
+  vkQueueWaitIdle(ctx_.queue);
+  tracer_.destroyTarget(export_.target);
+  export_.active = false;
+  export_.cancelled = false;
+  std::printf("[export] cancelado a %u/%u spp: %s\n", export_.samplesDone, export_.total, export_.path.c_str());
+}
+
 void App::readChunkTimes(int slot) {
   ChunkInfo& c = chunkInfo_[slot];
   if (c.rows == 0) return;
@@ -1611,7 +1653,7 @@ void App::readChunkTimes(int slot) {
 void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActive, uint64_t h) {
   const bool exporting = export_.active;
   const uint32_t maxS = uint32_t(std::max(0, settings_.maxSamples));
-  const bool startExport = !slices_.active && exporting && export_.samplesDone < export_.total;
+  const bool startExport = !slices_.active && exporting && !export_.cancelled && export_.samplesDone < export_.total;
   const bool startView = !slices_.active && !exporting && tracer_.hasScene() &&
                          (dlssActive || maxS == 0 || view_.accumulated < maxS || needReset_);
   if (!slices_.active && !startExport && !startView) {
@@ -2000,9 +2042,16 @@ void App::renderFrame() {
     destroyBuffer(ctx_, capture);
   }
 
-  if (export_.active && !slices_.active && export_.samplesDone >= export_.total) {
-    finishExport();
+  if (export_.active && !slices_.active && export_.cancelled) {
+    abortExport();  // sin guardar la toma a medias; el lote cierra conservando lo exportado
     if (shotBatch_.active) continueShotExportBatch();
+    else stats_.message = "Render cancelado";
+  } else if (export_.active && !slices_.active && export_.samplesDone >= export_.total) {
+    finishExport();
+    if (shotBatch_.active) {
+      ++shotBatch_.done;
+      continueShotExportBatch();
+    }
   }
 }
 

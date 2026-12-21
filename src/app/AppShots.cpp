@@ -184,12 +184,14 @@ std::string fileSafe(const std::string& name) {
 }
 }  // namespace
 
-void App::startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, uint32_t samples) {
+void App::startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, uint32_t samples,
+                               const std::vector<size_t>& queue) {
   ShotExportBatch b;
   b.active = true;
   std::string base = path;
   if (base.size() > 4 && lowerExt(base) == ".png") base.resize(base.size() - 4);
   b.base = base;
+  b.queue = queue;
   b.prevShot = activeShot_;
   b.prevCamera = camera_;
   b.w = w;
@@ -199,11 +201,15 @@ void App::startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, 
   continueShotExportBatch();
 }
 
-// Siguiente toma de la cola (al empezar y cada vez que termina un PNG)
+// Siguiente toma de la cola (al empezar y cada vez que termina un PNG). Solo las elegidas en el
+// popup; el número del archivo sigue siendo el de la toma en la lista, no el de la cola, para
+// que los nombres coincidan con los de un lote completo.
 void App::continueShotExportBatch() {
   ShotExportBatch& b = shotBatch_;
-  while (b.next < shots_.size()) {
-    const size_t i = b.next++;
+  b.current = -1;
+  while (!b.cancelled && b.next < b.queue.size()) {
+    const size_t i = b.queue[b.next++];
+    if (i >= shots_.size()) continue;
     activateShot(int(i));
     camAnim_.active = false;  // la cámara exacta de la toma, sin transición
     camera_.target = shots_[i].target;
@@ -213,15 +219,21 @@ void App::continueShotExportBatch() {
     char num[8];
     std::snprintf(num, sizeof(num), "_%02zu_", i + 1);
     const std::string file = b.base + num + fileSafe(shots_[i].name) + ".png";
-    if (startExport(file, b.w, b.h, b.samples)) return;
+    if (startExport(file, b.w, b.h, b.samples)) {
+      b.current = int(i);
+      return;
+    }
     b.failed.push_back(shots_[i].name);  // no cupo, etc.: el mensaje de startExport dice por qué
+    ++b.done;
   }
-  // Fin: la toma y la cámara de antes
-  const size_t total = shots_.size(), ok = total - b.failed.size();
+  // Fin (o cancelado): la toma y la cámara de antes. Lo ya exportado se queda en disco.
+  const size_t total = b.queue.size(), ok = b.done - b.failed.size();
+  const bool cancelled = b.cancelled;
   activateShot(b.prevShot);
   camAnim_.active = false;
   camera_ = b.prevCamera;
-  std::string msg = std::to_string(ok) + " de " + std::to_string(total) + " tomas exportadas: " + b.base + "_NN_<toma>.png";
+  std::string msg = std::string(cancelled ? "Render cancelado: " : "") + std::to_string(ok) + " de " +
+                    std::to_string(total) + " tomas exportadas: " + b.base + "_NN_<toma>.png";
   if (!b.failed.empty()) {
     msg += ". Fallaron:";
     for (const std::string& n : b.failed) msg += " " + n;
@@ -229,6 +241,83 @@ void App::continueShotExportBatch() {
   stats_.message = msg;
   std::printf("[tomas] %s\n", msg.c_str());
   b = ShotExportBatch{};
+}
+
+// PARA CLAUDE (pedido de Bryan, 2026-12-20): antes de renderizar con varias tomas sale este
+// popup con todas seleccionadas; clic sostenido y arrastrar des-selecciona/selecciona varias de
+// una vez (painting: el valor que se pinta es el contrario de la primera fila tocada, como en
+// los editores de niveles). Revisar: el arrastre con la lista larga y scroll (la fila bajo el
+// ratón se pinta igual; el scroll con rueda sigue funcionando) y que Selectable no robe el clic
+// al soltar (no se usa su retorno, solo IsItemHovered + estado del ratón).
+void App::drawShotPickerPopup() {
+  if (!shotPicker_.open) return;
+  if (shotPicker_.selected.size() != shots_.size())
+    shotPicker_.selected.assign(shots_.size(), char(1));  // todas por defecto
+  ImGui::OpenPopup("Renderizar tomas");
+  const ImGuiViewport* vp = ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                          ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+  ImGui::SetNextWindowSize(ImVec2(420, std::min(560.0f, vp->WorkSize.y * 0.85f)), ImGuiCond_Appearing);
+  if (!ImGui::BeginPopupModal("Renderizar tomas", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+  size_t chosen = 0;
+  for (char s : shotPicker_.selected) chosen += s ? 1 : 0;
+  ImGui::TextWrapped("Elige qué tomas renderizar. Clic y arrastra para seleccionar o des-seleccionar varias.");
+  if (ImGui::SmallButton("Todas")) std::fill(shotPicker_.selected.begin(), shotPicker_.selected.end(), char(1));
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Ninguna")) std::fill(shotPicker_.selected.begin(), shotPicker_.selected.end(), char(0));
+  ImGui::SameLine();
+  ImGui::TextDisabled("%zu de %zu", chosen, shots_.size());
+  ImGui::Separator();
+  if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) shotPicker_.painting = false;
+  if (ImGui::BeginChild("##pickshots", ImVec2(-1, -46.0f), ImGuiChildFlags_Borders)) {
+    for (int i = 0; i < int(shots_.size()); ++i) {
+      ImGui::PushID(i);
+      char label[192];
+      std::snprintf(label, sizeof(label), "%s %2d. %s", shotPicker_.selected[size_t(i)] ? "[x]" : "[ ]", i + 1,
+                    shots_[size_t(i)].name.c_str());
+      ImGui::Selectable(label, shotPicker_.selected[size_t(i)] != 0);
+      if (ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !shotPicker_.painting) {
+          shotPicker_.painting = true;
+          shotPicker_.paintValue = shotPicker_.selected[size_t(i)] == 0;
+        }
+        if (shotPicker_.painting) shotPicker_.selected[size_t(i)] = shotPicker_.paintValue ? char(1) : char(0);
+      }
+      ImGui::PopID();
+    }
+  }
+  ImGui::EndChild();
+  ImGui::BeginDisabled(chosen == 0);
+  char go[64];
+  std::snprintf(go, sizeof(go), "Renderizar %zu toma%s...", chosen, chosen == 1 ? "" : "s");
+  if (ImGui::Button(go)) {
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < shotPicker_.selected.size(); ++i)
+      if (shotPicker_.selected[i]) queue.push_back(i);
+    shotPicker_.open = false;
+    ImGui::CloseCurrentPopup();
+    pendingBatchQueue_ = std::move(queue);  // el diálogo de ruta va fuera del frame de ImGui
+  }
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("Cancelar")) {
+    shotPicker_.open = false;
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::EndPopup();
+}
+
+// Cancelar el render en curso (botón en la barra de estado y en Exportar): no se arrancan más
+// frames de la exportación ni más tomas del lote; la franja ya encolada termina y abortExport
+// libera el target. Las tomas ya exportadas se quedan.
+void App::cancelExport() {
+  if (shotBatch_.active) shotBatch_.cancelled = true;
+  if (export_.active) {
+    export_.cancelled = true;
+    stats_.message = "Cancelando el render...";
+  } else if (shotBatch_.active) {
+    continueShotExportBatch();  // entre tomas: cierra el lote ya
+  }
 }
 
 void App::drawShotsPanel() {
