@@ -1609,7 +1609,8 @@ bool App::startExport(const std::string& path, uint32_t w, uint32_t h, uint32_t 
   }
   export_.active = true;
   export_.cancelled = false;
-  export_.twoPhase = export_.target.passes.buffer && settings_.lensRadius() > 0.0f;
+  // Recomposición post render (opt-in): sin ella, un solo trace físico y sin capa slider.
+  export_.twoPhase = export_.target.passes.buffer && settings_.lensRadius() > 0.0f && settings_.dofRecompose;
   export_.phase = 0;
   export_.finalLinear.clear();
   export_.pngMessage.clear();
@@ -1856,11 +1857,10 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
     fe.samplesPerFrame = int(batch);
     gpu::FrameUniforms fue = makeFrameUniforms(fe);
     fue.prevViewProj = fue.viewProj;
-    // PARA CLAUDE (2026-12-21, Bryan): con pases PSD/EXR la exportacion traza ESTENOPEICA.
-    // El jitter de lente en los rayos primarios emborronaba TODAS las capas (luz y guias);
-    // los pases deben salir nitidos y el blur lo pone la mascara dof en post (Krita/Photoshop).
-    // Sin pases, el PNG conserva el DOF de la preview como siempre.
-    if (export_.target.passes.buffer && (!export_.twoPhase || export_.phase == 1)) fue.camPos.w = 0.0f;
+    // PARA CLAUDE (2026-12-21, Bryan): solo la fase 1 de la recomposicion traza ESTENOPEICA
+    // (pases nitidos; el jitter de lente emborronaba todas las capas). Sin recomposicion hay
+    // un solo trace fisico: PNG identico a la preview y pases con el DOF horneado.
+    if (export_.twoPhase && export_.phase == 1) fue.camPos.w = 0.0f;  // solo la fase de pases nítidos
     tracer_.recordTimestamp(cmd, q + 2);
     tracer_.recordTraceBegin(cmd, export_.target, fue);
     tracer_.recordTimestamp(cmd, q + 3);

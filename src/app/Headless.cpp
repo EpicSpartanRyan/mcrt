@@ -260,7 +260,7 @@ int runHeadless(const HeadlessOptions& o) {
     const float passLensRadius = settings.lensRadius();
     // PARA CLAUDE (2026-12-21, Bryan): con pases + DOF, dos fases como en App: fisico con lente
     // para el PNG (calidad preview) y estenopeico para los pases nitidos.
-    const bool twoPhase = o.passes && target.passes.buffer && passLensRadius > 0.0f;
+    const bool twoPhase = o.passes && target.passes.buffer && passLensRadius > 0.0f && settings.dofRecompose;
     if (settings.curvedWorld) {
       std::printf("[headless] mundo esférico: preparando sus pipelines...\n");
       tracer.waitCurvePipelines();
