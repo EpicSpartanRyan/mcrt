@@ -6,6 +6,7 @@
 #include "renderer/ImageExport.h"
 #include "app/AppPaths.h"
 #include "app/LookBake.h"
+#include "app/UiSounds.h"
 #include "app/PassExport.h"
 #include "mcp/McpServer.h"
 #include "scene/Environment.h"
@@ -76,6 +77,7 @@ int App::run(const AppOptions& opts) {
   }
   initImGui();
   loadHotkeys();
+  loadUiSounds();
   settings_.texturePack = savedPack_ = loadLastTexturePack();  // el último elegido (un preset puede traer otro)
   if (!opts.presetFile.empty()) {
     if (!loadPresetFrom(opts.presetFile, error)) std::fprintf(stderr, "%s\n", error.c_str());
@@ -1231,6 +1233,23 @@ void App::loadHotkeys() {
   if (hotkeys_[1].key == ImGuiKey_P && !hotkeys_[1].ctrl && !hotkeys_[1].shift && !hotkeys_[1].alt)
     hotkeys_[1] = Hotkey{ImGuiKey_R};
 }
+// Sonidos de UI: %APPDATA%/mcrt/ui_sounds.txt con "1" o "0" (como el último texture pack)
+static std::string uiSoundsFile() {
+  const char* base = std::getenv("APPDATA");
+  return base ? pathToUtf8(u8path(base) / "mcrt" / "ui_sounds.txt") : std::string();
+}
+void App::loadUiSounds() {
+  std::ifstream in(u8path(uiSoundsFile()));
+  std::string v;
+  if (in && std::getline(in, v)) uiSounds_ = v != "0";
+}
+void App::saveUiSounds() const {
+  const std::string f = uiSoundsFile();
+  if (f.empty()) return;
+  std::error_code ec;
+  fs::create_directories(u8path(f).parent_path(), ec);
+  std::ofstream(u8path(f)) << (uiSounds_ ? "1" : "0") << "\n";
+}
 void App::saveHotkeys() const {
   const std::string f = hotkeysFile();
   if (f.empty()) return;
@@ -1359,7 +1378,10 @@ void App::processUiRequests() {
     if (!p.empty()) {
       stats_.message = savePresetTo(p, err) ? "Preset guardado (con " + std::to_string(shots_.size()) + " tomas): " + p
                                             : "ERROR: " + err;
-      if (stats_.message.rfind("ERROR", 0) != 0) presetPath_ = p;
+      if (stats_.message.rfind("ERROR", 0) != 0) {
+        presetPath_ = p;
+        if (uiSounds_) playUiSound(UiSound::Writing);  // solo guardado manual, no autoguardado
+      }
     }
   }
   if (r.loadPreset) {

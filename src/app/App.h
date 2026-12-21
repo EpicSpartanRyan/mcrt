@@ -167,6 +167,13 @@ private:
   int  rebinding_ = -1;  // acción esperando tecla nueva (-1 = ninguna)
   void loadHotkeys();
   void saveHotkeys() const;
+  // Sonidos de UI (obturador al guardar toma, escritura al guardar preset a mano; nunca en
+  // el autoguardado). Botón de altavoz arriba a la izquierda; se persiste en
+  // %APPDATA%/mcrt/ui_sounds.txt, encendido por defecto. No va en el preset: es de la app,
+  // no de la escena ni de la toma.
+  bool uiSounds_ = true;
+  void loadUiSounds();
+  void saveUiSounds() const;
   bool hotkeyPressed(int action) const;
   std::string hotkeyText(int action) const;
   void drawHotkeysPanel();

@@ -41,6 +41,7 @@ Minecraft is a trademark of Mojang Synergies AB. See the
 | `hdri/quarry_01_1k.hdr`: [Quarry 01](https://polyhaven.com/a/quarry_01), Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
 | `hdri/venice_sunset_1k.hdr`: [Venice Sunset](https://polyhaven.com/a/venice_sunset) by Greg Zaal, Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
 | `hdri/moonless_golf_1k.hdr`: [Moonless Golf](https://polyhaven.com/a/moonless_golf), Poly Haven | CC0 1.0 (public domain) | `licenses/hdri-CC0.txt` |
+| UI sounds embedded in `mcrt.exe` (camera shutter by SecureSubset, pencil writing by Tomoyo Ichijouji, via Freesound) | CC0 1.0 (public domain) | `licenses/sounds-CC0.txt` |
 
 The `licenses/mcschemora/` folder reproduces mcschemora's own notice set, which its Python
 distribution also ships. It is generated at build time from mcschemora's source, the same way

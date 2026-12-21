@@ -4,6 +4,7 @@
 #include "app/AppPaths.h"
 #include "app/PassExport.h"
 #include "app/CaptureGuides.h"
+#include "app/UiSounds.h"
 #include "convert/Process.h"
 #include "mcp/McpServer.h"
 #include "renderer/ImageExport.h"
@@ -1037,6 +1038,26 @@ void drawGamepad(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // mando de c
   dl->AddCircleFilled(P(0.68f, 0.44f), sz * 0.07f, dark, 16);  // botones
   dl->AddCircleFilled(P(0.82f, 0.58f), sz * 0.07f, dark, 16);
 }
+void drawSpeakerBase(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // altavoz (cono)
+  auto P = [&](float x, float y) { return ImVec2(o.x + x * sz, o.y + y * sz); };
+  dl->AddRectFilled(P(0.10f, 0.40f), P(0.30f, 0.60f), col);  // imán
+  dl->AddTriangleFilled(P(0.30f, 0.40f), P(0.30f, 0.60f), P(0.58f, 0.82f), col);  // cono
+  dl->AddTriangleFilled(P(0.30f, 0.40f), P(0.58f, 0.18f), P(0.58f, 0.82f), col);
+}
+void drawSpeakerOn(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // altavoz con ondas
+  drawSpeakerBase(dl, o, sz, col);
+  const float t = std::max(1.0f, sz * 0.07f);
+  dl->PathArcTo(ImVec2(o.x + 0.58f * sz, o.y + 0.50f * sz), sz * 0.20f, -0.9f, 0.9f, 12);
+  dl->PathStroke(col, 0, t);
+  dl->PathArcTo(ImVec2(o.x + 0.58f * sz, o.y + 0.50f * sz), sz * 0.34f, -0.9f, 0.9f, 12);
+  dl->PathStroke(col, 0, t);
+}
+void drawSpeakerOff(ImDrawList* dl, ImVec2 o, float sz, ImU32 col) {  // altavoz silenciado (X)
+  drawSpeakerBase(dl, o, sz, col);
+  const float t = std::max(1.0f, sz * 0.08f);
+  dl->AddLine(ImVec2(o.x + 0.66f * sz, o.y + 0.36f * sz), ImVec2(o.x + 0.90f * sz, o.y + 0.64f * sz), col, t);
+  dl->AddLine(ImVec2(o.x + 0.90f * sz, o.y + 0.36f * sz), ImVec2(o.x + 0.66f * sz, o.y + 0.64f * sz), col, t);
+}
 // Botón cuadrado con un icono; devuelve si se pulsó
 bool iconButton(const char* id, bool active, ImVec4 onColor, void (*draw)(ImDrawList*, ImVec2, float, ImU32)) {
   const float s = ImGui::GetFrameHeight() + 6.0f;
@@ -1229,6 +1250,17 @@ void App::drawAiButtonAndPanel() {
       ImGui::SetTooltip("Atajos de teclado: guardar preset (%s), guardar toma (%s),\nmodo rápido (%s), navegación Minecraft (%s). Pulsa para cambiarlos.",
                         hotkeyText(0).c_str(), hotkeyText(1).c_str(), hotkeyText(2).c_str(),
                         hotkeyText(3).c_str());
+    ImGui::SameLine();
+    if (iconButton("##soundBtn", uiSounds_, ImVec4(0.75f, 0.60f, 0.20f, 1.0f),
+                   uiSounds_ ? drawSpeakerOn : drawSpeakerOff)) {
+      uiSounds_ = !uiSounds_;
+      saveUiSounds();
+      if (!uiSounds_) stopUiSounds();
+    }
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip("Sonidos de la interfaz %s: obturador al guardar una toma, escritura al\n"
+                        "guardar un preset a mano (el autoguardado no suena). Pulsa para %s.",
+                        uiSounds_ ? "(activos)" : "(silenciados)", uiSounds_ ? "silenciar" : "activar");
   }
   ImGui::End();
   if (showComposition_) drawCompositionOverlay();

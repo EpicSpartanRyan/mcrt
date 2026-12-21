@@ -86,6 +86,7 @@ set(MCRT_SOURCES
   src/mcp/McpServer.cpp
   src/app/AppMcp.cpp
   src/app/AppShots.cpp
+  src/app/UiSounds.cpp
   src/app/AppFocus.cpp
   src/app/AppExport.cpp
   src/app/ExportExtras.cpp
@@ -120,6 +121,7 @@ if(WIN32)
   # Tipos Win32 de Vulkan (vkGetMemoryWin32HandleKHR para el interop con CUDA/OptiX)
   target_compile_definitions(mcrt PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
   target_link_libraries(mcrt PRIVATE ws2_32)   # servidor MCP (cpp-httplib)
+  target_link_libraries(mcrt PRIVATE winmm)    # sonidos de UI (PlaySound)
 endif()
 if(MSVC)
   target_compile_options(mcrt PRIVATE /W3 /utf-8 /permissive-)
@@ -270,6 +272,7 @@ mcrt_install_license("${tinyexr_SOURCE_DIR}/LICENSE" "tinyexr-BSD-3-Clause.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/stb.txt" "stb.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/nlohmann-json.txt" "nlohmann-json.txt")
 mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/hdri-CC0.txt" "hdri-CC0.txt")
+mcrt_install_license("${CMAKE_SOURCE_DIR}/third_party/licenses/sounds-CC0.txt" "sounds-CC0.txt")
 mcrt_install_license("${glm_SOURCE_DIR}/copying.txt" "glm-MIT.txt")
 mcrt_install_license("${miniz_SOURCE_DIR}/LICENSE" "miniz-MIT.txt")
 if(MCRT_WITH_SHARC)
