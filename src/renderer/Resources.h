@@ -77,8 +77,9 @@ Buffer createDeviceBufferFilled(const VulkanContext& ctx, VkDeviceSize size, VkD
 Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
                     uint32_t mipLevels = 1);
 void  destroyImage(const VulkanContext& ctx, Image& img);
-// compress=true: atlas de escena en BC7 con cadena de mips generada en CPU (fallback RGBA8 con
-// mips si la GPU no soporta BC). Sin comprimir: un solo nivel, como siempre (mapa de la UI).
+// compress=true: atlas de escena con cadena de mips generada en CPU; BC7 solo si la casilla
+// supera 16 px (packs HD), RGBA8 con mips en vanilla o si la GPU no soporta BC (ver el
+// PARA CLAUDE del artefacto de borde en Resources.cpp). Sin comprimir: un solo nivel (UI).
 Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb,
                          bool compress = false, uint32_t tileTexels = 16);
 // Reemplaza el contenido de una textura de createTextureRGBA8 del mismo tamaño (síncrono).

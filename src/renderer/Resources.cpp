@@ -344,8 +344,21 @@ std::vector<uint8_t> downsample(const uint8_t* src, uint32_t w, uint32_t h, bool
 Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb,
                          bool compress, uint32_t tileTexels) {
   const VkFormat bcFormat = srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+  // PARA CLAUDE (artefacto de borde vanilla, 2026-12-21, veredicto de enjambre con
+  // mediciones sobre las capturas de Bryan): BC7 desactivado para casillas de 16 px o
+  // menos (atlas vanilla); se mantiene en packs HD. Evidencia: H1 resaltado de bordes
+  // y H2 denoiser son solo amplificadores escalares (no explican saturacion 0.41 a
+  // 0.16); H3 geometria/AO refutada (lineas dentro de caras coplanares, B-R de -48 a
+  // +4); H4 el error BC7 alineado es de unos 2 niveles con signo que no cuadra, pero
+  // el desalineado era desconocido; H5 el camino exacto de coneSample se toma en el
+  // 100 por ciento de los rayos primarios (rho menor que 1 en toda la cara), asi que
+  // el albedo primario es el texel mip0 exacto, identico a pre-PR27 EXCEPTO la
+  // decodificacion BC7. Resto logico: BC7 es el unico cambio de albedo que queda en
+  // primario. Sin BC7 el atlas vanilla vuelve a RGBA8 con mips (coste unos 4 MiB,
+  // despreciable) y los ray cones con bilineal manual quedan intactos; en HD el
+  // ahorro de VRAM si importa y el error por bloque se diluye en casillas grandes.
   bool useBc = false;
-  if (compress && ctx.bcCompression) {
+  if (compress && ctx.bcCompression && tileTexels > 16) {
     VkFormatProperties fp{};
     vkGetPhysicalDeviceFormatProperties(ctx.physical, bcFormat, &fp);
     useBc = (fp.optimalTilingFeatures & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) ==

@@ -372,7 +372,9 @@ void PathTracer::setEnvironment(const EnvironmentData* env) {
 
 uint64_t PathTracer::estimateSceneBytes(const SceneData& s) {
   uint64_t texBytes = 0;
-  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4 / 3;  // BC7 + mips
+  // BC7+mips (1 B/px) solo en color HD; vanilla y mapas de datos van RGBA8+mips (4 B/px)
+  for (auto& t : s.textures)
+    texBytes += uint64_t(t.width) * t.height * ((t.srgb && t.tileTexels > 16) ? 4 : 16) / 3;
   return uint64_t(s.vertices.size()) * sizeof(gpu::PackedVertex) + uint64_t(s.indices.size()) * 4 +
          uint64_t(s.triMaterial.size()) * 4 + texBytes +
          SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
@@ -391,7 +393,9 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
   // Comprobación previa de VRAM (si el driver informa del presupuesto): mejor un aviso claro que
   // quedarse sin memoria a mitad de la subida.
   uint64_t texBytes = 0;
-  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4 / 3;  // BC7 + mips
+  // BC7+mips (1 B/px) solo en color HD; vanilla y mapas de datos van RGBA8+mips (4 B/px)
+  for (auto& t : s.textures)
+    texBytes += uint64_t(t.width) * t.height * ((t.srgb && t.tileTexels > 16) ? 4 : 16) / 3;
   const uint64_t need = estimateSceneBytes(s);
   const uint64_t avail = ctx_->freeDeviceMemory();
   std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s%s; posiciones a 1/%d de bloque\n", s.triangleCount(),
@@ -426,8 +430,9 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     { AllocTag texTag(AllocCategory::Textures);
-      // BC7 + mips (la llave de cierre va fuera del comentario: dentro, el bloque
-      // quedaba abierto y el catch de abajo no emparejaba con su try)
+      // Atlas con mips; BC7 solo en color HD, vanilla RGBA8 (la llave de cierre va
+      // fuera del comentario: dentro, el bloque quedaba abierto y el catch de abajo
+      // no emparejaba con su try)
       for (auto& t : s.textures)
         // PARA CLAUDE (brillo PBR, 2026-12-21): BC7 solo para color. Los mapas de datos
         // LabPBR (_n/_s, srgb=false) llevan centinelas (alfa _s 255 = sin emisión,
