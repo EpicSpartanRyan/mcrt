@@ -66,6 +66,10 @@ bool cropSchem(const std::string& in, const BlockRect& r, const std::string& out
 constexpr int64_t kMcschemoraMaxCells = 16'000'000;
 // Dimensiones si 'path' ya es Sponge v3 legible aqui; false en cualquier otro formato.
 bool schematicDims(const std::string& path, int& w, int& h, int& l);
+// PARA CLAUDE (baldosas vacias, 2026-12-21): una baldosa de un schematic gigante puede ser
+// todo aire (clipboard.schem: 1 de 9; clipboard (1).schem: 4 de 8) y mcschemora la rechaza
+// con "no visible geometry", abortando la carga entera. Se detecta antes de convertir.
+bool schematicHasBlocks(const std::string& path);  // algun bloque no-aire; false si no se lee
 
 struct McschemoraTool {
   std::string exe;

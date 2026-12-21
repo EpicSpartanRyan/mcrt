@@ -141,6 +141,7 @@ bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& 
       glbs.clear();
     }
     std::vector<std::string> schems;
+    int emptyTiles = 0;
     for (int tz = 0; tz < l; tz += tile)
       for (int tx = 0; tx < w; tx += tile) {
         const BlockRect rect{tx, tz, std::min(w - 1, tx + tile - 1), std::min(l - 1, tz + tile - 1)};
@@ -149,8 +150,13 @@ bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& 
           setStage("Recortando baldosa " + std::to_string(tx) + "," + std::to_string(tz) + "...");
           if (!cropSchem(in, rect, crop, err)) return false;
         }
+        // PARA CLAUDE: baldosa todo aire se salta; mcschemora la rechazaria con
+        // "no visible geometry" y abortaria la carga entera del schematic.
+        if (!schematicHasBlocks(crop)) { ++emptyTiles; continue; }
         schems.push_back(crop);
       }
+    if (emptyTiles) appendLog(std::to_string(emptyTiles) + " baldosa(s) vacía(s) omitida(s) (todo aire)");
+    if (schems.empty()) { err = "El schematic no tiene bloques"; return false; }
     appendLog("Schematic gigante " + std::to_string(w) + "x" + std::to_string(h) + "x" + std::to_string(l) + " en " +
               std::to_string(schems.size()) + " baldosa(s) de " + std::to_string(tile) + "x" + std::to_string(tile));
     glbs.resize(schems.size());
@@ -161,11 +167,20 @@ bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& 
     std::atomic<size_t> next{0}, done{0};
     std::atomic<bool> failed{false};
     std::mutex errMutex;
+    std::vector<char> skipped(schems.size(), 0);
     auto work = [&]() {
       for (size_t i = next++; i < schems.size() && !failed; i = next++) {
         if (fs::exists(u8path(glbs[i]))) { ++done; continue; }
         std::string e;
         if (!runMcschemora(schems[i], glbs[i], e)) {
+          // Solo bloques invisibles (barrera, luz...): baldosa vacia a efectos de render, no fatal.
+          if (e.find("no visible geometry") != std::string::npos) {
+            skipped[i] = 1;
+            appendLog("Baldosa " + std::to_string(i + 1) + "/" + std::to_string(schems.size()) +
+                      " sin geometría visible, omitida");
+            ++done;
+            continue;
+          }
           std::lock_guard<std::mutex> lk(errMutex);
           if (!failed) err = "Baldosa " + std::to_string(i + 1) + "/" + std::to_string(schems.size()) + ": " + e;
           failed = true;
@@ -181,6 +196,11 @@ bool Converter::schematicToGlb(const std::string& in, std::vector<std::string>& 
     work();
     for (auto& t : pool) t.join();
     if (failed) return false;
+    std::vector<std::string> kept;
+    for (size_t i = 0; i < glbs.size(); ++i)
+      if (!skipped[i]) kept.push_back(glbs[i]);
+    if (kept.empty()) { err = "El schematic no tiene geometría visible"; return false; }
+    glbs = kept;
     std::ofstream lf(u8path(listPath));
     for (auto& g : glbs) lf << g << "\n";
     return true;
@@ -231,10 +251,18 @@ bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std:
   std::atomic<size_t> next{0}, done{0};
   std::atomic<bool> failed{false};
   std::mutex errMutex;
+  std::vector<char> skipped(tiles.size(), 0);
   auto work = [&]() {
     for (size_t i = next++; i < tiles.size() && !failed; i = next++) {
       std::string e;
       if (!runMcschemora(tiles[i].schemPath, glbs[i], e)) {
+        if (e.find("no visible geometry") != std::string::npos) {
+          skipped[i] = 1;
+          appendLog("Baldosa " + std::to_string(i + 1) + "/" + std::to_string(tiles.size()) +
+                    " sin geometría visible, omitida");
+          ++done;
+          continue;
+        }
         std::lock_guard<std::mutex> lk(errMutex);
         if (!failed) err = "Baldosa " + std::to_string(i + 1) + "/" + std::to_string(tiles.size()) + ": " + e;
         failed = true;
@@ -250,6 +278,11 @@ bool Converter::worldToGlb(const std::string& zip, const WorldSelection& s, std:
   work();
   for (auto& t : pool) t.join();
   if (failed) return false;
+  std::vector<std::string> kept;
+  for (size_t i = 0; i < glbs.size(); ++i)
+    if (!skipped[i]) kept.push_back(glbs[i]);
+  if (kept.empty()) { err = "La zona no tiene geometría visible"; return false; }
+  glbs = kept;
   std::ofstream lf(u8path(listPath));
   for (auto& g : glbs) lf << g << "\n";
   return true;

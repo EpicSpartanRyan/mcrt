@@ -351,6 +351,23 @@ bool schematicDims(const std::string& path, int& w, int& h, int& l) {
   return w > 0 && h > 0 && l > 0;
 }
 
+bool schematicHasBlocks(const std::string& path) {
+  Sponge s;
+  std::vector<uint32_t> cells;
+  std::string error;
+  if (!loadSponge(path, s, error) || !spongeCells(s, s.blocks, cells, error)) return false;
+  std::vector<bool> air;
+  for (auto& [name, v] : child(s.blocks, "Palette")->compound) {
+    if (v.i < 0 || v.i > 1'000'000) continue;
+    if (size_t(v.i) >= air.size()) air.resize(size_t(v.i) + 1, false);
+    const std::string base = name.substr(0, name.find('['));
+    air[size_t(v.i)] = base == "minecraft:air" || base == "minecraft:cave_air" || base == "minecraft:void_air";
+  }
+  for (uint32_t cell : cells)
+    if (cell >= air.size() || !air[cell]) return true;
+  return false;
+}
+
 bool normalizeSchematic(const McschemoraTool& tool, const std::string& path, SchematicMap& info, const LogFn& log,
                         std::string& error) {
   auto say = [&](const std::string& s) { if (log) log(s); };
@@ -479,6 +496,7 @@ bool buildSchematicMap(const McschemoraTool& tool, const std::string& path, MapI
       const std::string crop = Converter::cachePath(
           path, "mapcrop:" + std::to_string(tx) + "," + std::to_string(tz) + "," + std::to_string(tile), ".schem");
       if (!fs::exists(u8path(crop)) && !cropSchem(info.normalized, rect, crop, error)) return false;
+      if (!schematicHasBlocks(crop)) continue;  // baldosa todo aire: nada que pintar
       const BlockRect occLocal{occ.x0 - tx, occ.z0 - tz, occ.x1 - tx, occ.z1 - tz};
       if (!paint(crop, occLocal, occ, "top2t:" + std::to_string(tx) + "," + std::to_string(tz))) return false;
     }
