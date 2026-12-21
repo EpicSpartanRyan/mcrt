@@ -245,12 +245,22 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
   VK_CHECK(vkCreateDescriptorPool(dev, &pci, nullptr, &pool_));
 
   VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-  sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;   // texturas pixeladas de Minecraft
-  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  // PARA CLAUDE (ray cones + BC7, 2026-12-20): mag NEAREST conserva el pixel art de cerca;
+  // min LINEAR + mips + anisotropía filtran de lejos según los gradientes manuales del shader
+  // (textureGrad). Antes era NEAREST con maxLod 0: aliasing a distancia y lecturas del atlas
+  // completo sin coherencia. El atlas ahora va en BC7 con mips (Resources.cpp).
+  sci.magFilter = VK_FILTER_NEAREST;
+  sci.minFilter = VK_FILTER_LINEAR;
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
   sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sci.maxLod = 0.0f;
+  sci.anisotropyEnable = ctx.samplerAnisotropy ? VK_TRUE : VK_FALSE;
+  sci.maxAnisotropy = std::min(16.0f, ctx.props.limits.maxSamplerAnisotropy);
+  sci.maxLod = VK_LOD_CLAMP_NONE;
   VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &nearestSampler_));
   sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  sci.anisotropyEnable = VK_FALSE;
+  sci.maxLod = 0.0f;
   sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VK_CHECK(vkCreateSampler(dev, &sci, nullptr, &linearSampler_));
   sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;  // HDRI: envuelve en longitud, recorta en latitud
@@ -362,7 +372,9 @@ void PathTracer::setEnvironment(const EnvironmentData* env) {
 
 uint64_t PathTracer::estimateSceneBytes(const SceneData& s) {
   uint64_t texBytes = 0;
-  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4;
+  // BC7+mips (1 B/px) solo en color HD; vanilla y mapas de datos van RGBA8+mips (4 B/px)
+  for (auto& t : s.textures)
+    texBytes += uint64_t(t.width) * t.height * ((t.srgb && t.tileTexels > 16) ? 4 : 16) / 3;
   return uint64_t(s.vertices.size()) * sizeof(gpu::PackedVertex) + uint64_t(s.indices.size()) * 4 +
          uint64_t(s.triMaterial.size()) * 4 + texBytes +
          SceneAccel::estimateBytes(s.triangleCount(), uint32_t(s.vertices.size()));
@@ -381,7 +393,9 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
   // Comprobación previa de VRAM (si el driver informa del presupuesto): mejor un aviso claro que
   // quedarse sin memoria a mitad de la subida.
   uint64_t texBytes = 0;
-  for (auto& t : s.textures) texBytes += uint64_t(t.width) * t.height * 4;
+  // BC7+mips (1 B/px) solo en color HD; vanilla y mapas de datos van RGBA8+mips (4 B/px)
+  for (auto& t : s.textures)
+    texBytes += uint64_t(t.width) * t.height * ((t.srgb && t.tileTexels > 16) ? 4 : 16) / 3;
   const uint64_t need = estimateSceneBytes(s);
   const uint64_t avail = ctx_->freeDeviceMemory();
   std::printf("[escena] %u triángulos: ~%s de VRAM necesarios%s%s; posiciones a 1/%d de bloque\n", s.triangleCount(),
@@ -416,7 +430,16 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     { AllocTag texTag(AllocCategory::Textures);
-      for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb)); }
+      // Atlas con mips; BC7 solo en color HD, vanilla RGBA8 (la llave de cierre va
+      // fuera del comentario: dentro, el bloque quedaba abierto y el catch de abajo
+      // no emparejaba con su try)
+      for (auto& t : s.textures)
+        // PARA CLAUDE (brillo PBR, 2026-12-21): BC7 solo para color. Los mapas de datos
+        // LabPBR (_n/_s, srgb=false) llevan centinelas (alfa _s 255 = sin emisión,
+        // verde >= 230 = metal) que un bloque BC7 mezcla con el fondo a 0 del atlas:
+        // emisión fantasma en todo bloque. Crudos con mips, el texel exacto es exacto.
+        textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, t.srgb, t.tileTexels));
+    }
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {
     vkDeviceWaitIdle(ctx_->device);

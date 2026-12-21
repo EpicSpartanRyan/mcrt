@@ -169,6 +169,154 @@ vec4 texel(Material m, vec2 uv) {
   return textureLod(textures[nonuniformEXT(m.texture)], uv, 0.0) * m.baseColor;
 }
 
+// PARA CLAUDE (ray cones, 2026-12-20, pedido de Bryan): el cono del rayo ya existía como
+// footW/footA en tracePath (ancho en el origen + ángulo de dispersión) para filtrar las olas;
+// ahora también manda en las texturas. footprint = footW + footA*t en el impacto, con
+// corrección por inclinación 1/|N.V| acotada a 16x (el límite de anisotropía del sampler).
+// textureGrad con gradientes manuales: el hardware elige mip y anisotropía. De cerca el
+// gradiente es diminuto y el magFilter NEAREST conserva el pixel art; de lejos filtra el mip
+// correcto en vez de aliasar muestreando el nivel 0. El alpha-test (acceptCandidate) y la
+// muestra de luz siguen en mip 0 a propósito: con alfa promediado las hojas se adelgazan o
+// desaparecen a distancia. Si Bryan quiere alfa con mip, hay que reescalar el cutoff por mip.
+// Densidad UV por unidad de mundo del triángulo: en caras fusionadas el rectángulo del atlas
+// se repite una vez por bloque; si no, área UV / área mundo de los vértices.
+float coneTexelDensity(uint tri) {
+  Vertex a = vtx(indices[tri * 3u + 0u]);
+  Vertex b = vtx(indices[tri * 3u + 1u]);
+  Vertex c = vtx(indices[tri * 3u + 2u]);
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    return sqrt(abs(rect.z * rect.w));  // UV por bloque (la baldosa mide 1 bloque)
+  }
+  vec2 u0 = vertexUV(a), u1 = vertexUV(b), u2 = vertexUV(c);
+  float uvArea = abs((u1.x - u0.x) * (u2.y - u0.y) - (u2.x - u0.x) * (u1.y - u0.y));
+  float wArea = length(cross(b.pos - a.pos, c.pos - a.pos));
+  return sqrt(uvArea / max(wArea, 1e-12));
+}
+// PARA CLAUDE (bordes grises + grid en lava, 2026-12-20, captura de Bryan): la huella
+// anisotrópica es un rectángulo alineado a los ejes UV y en las esquinas de un bloque
+// cruzaba el borde de la casilla del atlas, muestreando la casilla vecina (gris de piedra
+// junto al tronco, líneas de rejilla entre bloques de lava). Corrección: gradientes
+// acotados a media casilla y UV remetida media huella dentro de la casilla, para que
+// ningún tap anisotrópico salga de ella. La casilla sale del rectángulo de caras
+// fusionadas o, si no, de la caja UV del triángulo (la cara de un bloque la llena).
+vec4 coneTileRect(uint tri) {
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    return vec4(rect.xy, abs(rect.zw));
+  }
+  vec2 u0 = vertexUV(vtx(indices[tri * 3u + 0u]));
+  vec2 u1 = vertexUV(vtx(indices[tri * 3u + 1u]));
+  vec2 u2 = vertexUV(vtx(indices[tri * 3u + 2u]));
+  vec2 lo = min(u0, min(u1, u2)), hi = max(u0, max(u1, u2));
+  return vec4(lo, hi - lo);
+}
+void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, out vec2 ddy) {
+  float density = coneTexelDensity(tri);
+  float slant = 1.0 / clamp(abs(dot(ng, rd)), 1.0 / 16.0, 1.0);
+  float minor = max(footprint, 1e-6) * density;
+  vec2 cap = coneTileRect(tri).zw * 0.25;  // huella <= cuarto de casilla (mip más profundo: casilla de 4 px)
+  ddx = vec2(min(minor * slant, cap.x), 0.0);
+  ddy = vec2(0.0, min(minor, cap.y));
+}
+// PARA CLAUDE (artefacto persistente, 2026-12-21, captura kkk de Bryan): ni el clamp de
+// UV ni el cap de mips bastaron. Evidencia: linea gris de 1 px en el borde exacto de la
+// cara y costuras brillantes entre bloques de lava, ausentes en fff (pre-PR27, mip 0
+// NEAREST). La causa es el kernel bilineal del mip: su radio es 1 texel DEL MIP, y el
+// inset era medio texel BASE (rect/32), asi que junto al borde el filtro mezclaba la
+// casilla vecina del atlas con peso hasta ~0.5. Agrandar el inset no es arreglo: estira
+// el texel del borde en una banda (la costura brillante de la lava). Arreglo real:
+// filtrado manual clamp-to-edge POR CASILLA. LOD desde el eje menor del cono, taps
+// anisotropicos a lo largo del eje mayor, y cada tap recortado al centro del texel
+// extremo del mip dentro de la casilla: el bilineal de ese tap ya no alcanza fuera.
+// De cerca (huella < 1 texel) texelFetch: pixel art intacto, como el mag NEAREST.
+// PARA CLAUDE (cuarta vuelta, 2026-12-21, capturas de Bryan tras coneSample): con el
+// pack vanilla el artefacto seguia (linea en la arista del tronco/esquina, costuras en
+// la lava) y con packs PBR no. La diferencia de camino: el atlas HD de los packs lleva
+// borde replicado (kPad en ResourcePack.cpp), el atlas vanilla es el original de
+// Minecraft, casillas de 16 px pegadas sin gutter. Y el clamp de UV a medio texel del
+// mip no era clamp-to-edge: en casilla de 16 px con lod 2 el inset son 2 texels por
+// lado, asi que el texel del borde se estiraba en una banda de 2 px (la costura
+// brillante) y el bilineal seguia mezclando la casilla vecina fuera de esa banda.
+// Arreglo: bilineal/trilineal MANUAL con texelFetch, coordenadas de texel recortadas
+// a la casilla en cada mip. Ningun tap lee fuera y ningun texel se estira: el borde
+// se replica como en clamp-to-edge de verdad. texelFetch sobre BC7 ya se usaba en el
+// camino cercano y en coneTexelNearest, verificado en la 3060 de Bryan.
+vec4 coneBilinear(sampler2D tex, vec4 rect, vec2 uv, int lod) {
+  vec2 size = vec2(textureSize(tex, lod));
+  vec2 p = uv * size - 0.5;
+  ivec2 base = ivec2(floor(p));
+  vec2 f = p - vec2(base);
+  ivec2 lo = ivec2(floor(rect.xy * size));
+  ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+  ivec2 mn = min(lo, hi), mx = max(lo, hi);
+  vec4 c00 = texelFetch(tex, clamp(base, mn, mx), lod);
+  vec4 c10 = texelFetch(tex, clamp(base + ivec2(1, 0), mn, mx), lod);
+  vec4 c01 = texelFetch(tex, clamp(base + ivec2(0, 1), mn, mx), lod);
+  vec4 c11 = texelFetch(tex, clamp(base + ivec2(1, 1), mn, mx), lod);
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
+  vec2 ddx, ddy;
+  coneGradients(tri, ng, rd, footprint, ddx, ddy);
+  vec4 rect = coneTileRect(tri);
+  vec2 size = vec2(textureSize(tex, 0));
+  float rhoMajor = ddx.x * size.x;
+  float rhoMinor = max(ddy.y * size.y, 1e-6);
+  // PARA CLAUDE (quinta vuelta, 2026-12-21, debug con simulacion
+  // tools/debug_atlas_edge.py): la simulacion CPU del muestreo actual sobre
+  // atlas vanilla de 16 px demuestra que ningun tap lee la casilla vecina
+  // (0 pixeles tipo-gris) y que el BC7 erra ~5 niveles: no era bleeding.
+  // La banda en la arista es el promediado bilineal/anisotropico del texel
+  // del borde (amplificado por el resaltado de bordes y la guia del
+  // denoiser), ausente en fff porque ahi el borde era mip0 NEAREST.
+  // Arreglo con garantia: a menos de 1 texel del borde de la casilla se
+  // devuelve el texel exacto, identico a pre-PR27 en la arista; el filtrado
+  // del cono sigue intacto en el interior de la casilla.
+  vec2 margin = min(uv - rect.xy, rect.xy + rect.zw - uv) * size;
+  if (min(margin.x, margin.y) < 1.0 || (rhoMajor < 1.0 && rhoMinor < 1.0)) {
+    ivec2 lo = ivec2(floor(rect.xy * size));
+    ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+    ivec2 tc = clamp(ivec2(floor(uv * size)), min(lo, hi), max(lo, hi));
+    return texelFetch(tex, tc, 0);
+  }
+  float maxLod = float(textureQueryLevels(tex) - 1);
+  float lod = clamp(log2(max(rhoMinor, 1.0)), 0.0, maxLod);
+  int lod0 = int(floor(lod));
+  int lod1 = min(lod0 + 1, int(maxLod));
+  float lf = lod - float(lod0);
+  int taps = int(clamp(ceil(rhoMajor / max(rhoMinor, 1.0)), 1.0, 8.0));
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < taps; ++i) {
+    float f = (float(i) + 0.5) / float(taps) - 0.5;
+    vec2 suv = uv + ddx * f;  // sin clamp de UV: recorta coneBilinear por texel
+    vec4 c = coneBilinear(tex, rect, suv, lod0);
+    if (lf > 0.0 && lod1 != lod0) c = mix(c, coneBilinear(tex, rect, suv, lod1), lf);
+    acc += c;
+  }
+  return acc / float(taps);
+}
+// Texel exacto (mip 0, sin filtrar) dentro de la casilla: para datos con centinelas
+// (alfa de _s = 255 significa "sin emisión", verde >= 230 es un metal concreto).
+// Filtrarlos en mips/taps mezcla el centinela con vecinos/fondo del atlas y lo convierte
+// en emisión casi máxima o en metal falso: ese era el brillo amarillo exagerado de los
+// packs PBR (Bare Bones, Vanilla Mashup) a valores por defecto.
+vec4 coneTexelNearest(sampler2D tex, uint tri, vec2 uv) {
+  vec4 rect = coneTileRect(tri);
+  vec2 size = vec2(textureSize(tex, 0));
+  ivec2 lo = ivec2(floor(rect.xy * size));
+  ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+  ivec2 tc = clamp(ivec2(floor(uv * size)), min(lo, hi), max(lo, hi));
+  return texelFetch(tex, tc, 0);
+}
+vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
+  return coneSample(textures[nonuniformEXT(m.texture)], tri, ng, rd, footprint, uv) * m.baseColor;
+}
+
 vec3 emitted(Material m, vec4 tex) {
   if (m.emitMode == EMIT_FULL) return tex.rgb * m.emission;
   if (m.emitMode == EMIT_MASKED) {
@@ -305,14 +453,15 @@ vec3 envBrdfApprox(vec3 f0, float rough, float NoV) {
 // Superficie del impacto. Sin pack: Lambert puro con la normal geométrica (igual que siempre).
 // emit = emisión de _s (0-1) para materiales que no son luces de la lista NEE.
 Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool front, vec3 wo, vec3 albedo,
-                    out float emit, out float ao) {
+                    float footprint, out float emit, out float ao) {
   Surface s;
   vec3 nf = front ? ng : -ng;
   s.albedo = albedo; s.f0 = vec3(0.04); s.alpha = 1.0; s.rough = 1.0; s.n = nf; s.pSpec = 0.0; s.spec = false;
   emit = 0.0; ao = 1.0;
   if (m.pbr == 0u) return s;
-  vec4 nm = textureLod(textures[nonuniformEXT(m.normalTex)], uv, 0.0);
-  vec4 sp = textureLod(textures[nonuniformEXT(m.specTex)], uv, 0.0);
+  // Mismo filtrado por casilla que el color (ray cones, sin bleeding del atlas)
+  vec4 nm = coneSample(textures[nonuniformEXT(m.normalTex)], tri, ng, -wo, footprint, uv);
+  vec4 sp = coneSample(textures[nonuniformEXT(m.specTex)], tri, ng, -wo, footprint, uv);
   ao = mix(1.0, nm.b, fu.pbrParams.z);
   s.albedo *= ao;
   vec3 dpdu, dpdv;
@@ -333,14 +482,22 @@ Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool fron
       s.n = n;
     }
   }
-  if (sp.a < 254.5 / 255.0) emit = sp.a * (255.0 / 254.0);
+  // PARA CLAUDE (brillo PBR exagerado, 2026-12-21, capturas de Bryan con Bare Bones PBR
+  // y Vanilla Mashup): la decodificación de canales ya era la de LabPBR (R suavidad
+  // perceptual, G F0/metales, B porosidad/SSS, A emisión con 255 = ignorar). El fallo
+  // era filtrar _s: el alfa centinela 255 mezclado en mips/BC7 con el fondo a 0 del
+  // atlas bajaba a ~0.5 y se leía como emisión al 50% x4 en todo bloque. Emisión y
+  // clase de metal salen del texel exacto; la suavidad sí se filtra (es continua).
+  // Sin suelo de F0: LabPBR 0 es 0, forzar 0.02 añadía brillo a dieléctricos rugosos.
+  vec4 spExact = coneTexelNearest(textures[nonuniformEXT(m.specTex)], tri, uv);
+  if (spExact.a < 254.5 / 255.0) emit = spExact.a * (255.0 / 254.0);
   if (fu.pbrParams.w > 0.5) {
     float perceptual = 1.0 - sp.r;
     s.rough = perceptual;
     s.alpha = max(perceptual * perceptual, 0.01);  // más liso que esto: el sol (NEE) daría puntos sueltos
-    uint g = uint(sp.g * 255.0 + 0.5);
+    uint g = uint(spExact.g * 255.0 + 0.5);
     if (g < 230u) {
-      s.f0 = vec3(max(float(g) / 255.0, 0.02));
+      s.f0 = vec3(float(g) / 255.0);
     } else {
       s.f0 = g <= 237u ? kLabMetalF0[g - 230u] : albedo;  // 238-255: metal con el albedo como F0
       s.albedo = vec3(0.0);
@@ -1987,7 +2144,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
   bool scatteredInWater = false;
   uint bounce = 0u, passes = 0u;
   bool curveFirst = true;   // mundo esférico: ro/rd aún son el rayo de cámara (ya en el mundo curvado)
-  // Tamaño del píxel en las superficies (filtra las olas pequeñas): crece con la distancia recorrida
+  // Ray cones: ancho del píxel en el origen + ángulo de dispersión (filtra olas y texturas)
   float footW = 0.0, footA = 2.0 * abs(fu.projInverse[1][1]) / float(fu.renderSize.y);
   const bool emissivesOn = (fu.flags & FLAG_EMISSIVES) != 0u;
   const bool waterRefl = (fu.flags & FLAG_WATER_REFL) != 0u;
@@ -2146,7 +2303,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     } else {
       hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
       m = triMat(tri);
-      tx = texel(m, uv);
+      tx = texelCone(m, tri, ng, rd, footW + footA * t, uv);  // ray cones: mip + anisotropía
     }
     vec3 nf = front ? ng : -ng;   // normal orientada hacia el rayo
     float footprint = footW + footA * t;
@@ -2282,15 +2439,16 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       float F = fresnelDielectric(cosI, eta);
       writeGuides(g, waterGuideAlbedo(), nfw, 0.0, p, vec3(0.04));
       if (++passes > 24u) break;
-      footW += footA * t;
+      footW = footprint;  // ray cones: el ancho en la superficie es el del nuevo origen
       if (rnd(seed) < F) {
         passSetLobe(2u, bounce);
-        rd = reflect(rd, nfw);
+        rd = reflect(rd, nfw);  // espejo: el ángulo de dispersión no cambia
         if (dot(rd, nf) <= 0.0) rd -= 2.0 * dot(rd, nf) * nf;  // la ola la mandó bajo la superficie
         ro = offsetRay(pr, nf);
       } else {
         passSetLobe(3u, bounce);
         rd = refract(rd, nfw, eta);
+        footA *= eta;  // refracción: el cono se estrecha al entrar (eta<1) y se abre al salir
         if (dot(rd, nf) >= 0.0) rd -= 2.0 * dot(rd, nf) * nf;
         rd = normalize(rd);
         ro = offsetRay(pr, -nf);
@@ -2301,6 +2459,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (m.type == MAT_WATER || m.type == MAT_GLASS) {
       writeGuides(g, tx.rgb * 0.2, nf, 0.0, p, vec3(0.04));
       if (++passes > 24u) break;
+      footW = footprint;  // lámina fina: ni reflexión ni paso recto abren el cono
       float cosI = abs(dot(rd, ng));
       // Lámina fina: reflexión de Fresnel o paso recto teñido
       float F = fresnelDielectric(cosI, 1.0 / 1.5);
@@ -2325,8 +2484,8 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
     const vec3 wo = -rd;
     float packEmit, ao;
-    Surface surf = ocean ? makeSurface(m, 0u, bary, uv, ng, front, wo, albedo, packEmit, ao)
-                         : makeSurface(m, tri, bary, uv, ng, front, wo, albedo, packEmit, ao);
+    Surface surf = ocean ? makeSurface(m, 0u, bary, uv, ng, front, wo, albedo, footprint, packEmit, ao)
+                         : makeSurface(m, tri, bary, uv, ng, front, wo, albedo, footprint, packEmit, ao);
     // Emisión del pack (alfa de _s) en materiales que no son luces de la NEE: solo se ve al impactarla
     if (packEmit > 0.0 && emissivesOn && front && m.emitMode == EMIT_NONE) {
       vec3 Le = clamp(tx.rgb, 0.0, 1.0) * (packEmit * 4.0 * fu.pbrParams.y * emissiveScale);
@@ -2455,7 +2614,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (bpdf <= 0.0 || maxComp(bw) <= 0.0) break;
     passSetLobe(gSampledSpec ? 2u : 1u, bounce);
     lastPdf = max(bpdf, 1e-6);
-    footW = footprint; footA = surf.spec && surf.alpha < 0.2 ? 0.0 : 0.1;  // reflejo nítido: el haz no se abre
+    // Ray cones: el rebote abre el cono según la rugosidad (difuso ~0.1 rad, GGX según alpha;
+    // reflejo nítido no lo abre). footW ya es el ancho en esta superficie.
+    footW = footprint;
+    footA = gSampledSpec ? (surf.alpha < 0.2 ? 0.0 : surf.alpha * 0.5) : 0.1;
     beta *= bw;
     ro = po;
     specular = false;

@@ -655,6 +655,7 @@ bool applyTexturePack(SceneData& s, const std::string& packPath, int maxRes, Pac
       td->rgba.assign(size_t(W) * H * 4, 0);
     }
     normal.srgb = spec.srgb = false;
+    color.tileTexels = normal.tileTexels = spec.tileTexels = rep.texelsPerBlock;
     const TextureData& vanAtlas = s.textures[aidx];
     for (TileJob* j : list) {
       const Placement& pl = ix.placements[size_t(j->placement)];

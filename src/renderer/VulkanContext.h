@@ -80,6 +80,8 @@ public:
   bool                             externalMemoryEnabled = false;
   bool                             dlssExtensionsEnabled = false;
   bool                             sharcFeatures = false;   // int64 atomics + float16 (SHaRC)
+  bool                             samplerAnisotropy = false;  // filtrado anisotrópico (ray cones)
+  bool                             bcCompression = false;      // BC7 para el atlas de texturas
   bool                             memoryBudget = false;    // VK_EXT_memory_budget
   // VRAM libre estimada (presupuesto - uso en los heaps DEVICE_LOCAL); 0 si no se sabe.
   // MCRT_VRAM_LIMIT_MB la sustituye (pruebas).
