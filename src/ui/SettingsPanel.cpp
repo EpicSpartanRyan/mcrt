@@ -228,7 +228,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   if (st.exporting) {
     ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1), "%s", st.renderStatus.c_str());
     ImGui::SameLine();
-    if (ImGui::SmallButton("Cancelar render")) req.cancelExport = true;
+    // PARA CLAUDE (2026-12-21, Bryan): dos botones "Cancelar render" visibles a la vez
+    // (barra de estado y seccion Exportar) = mismo ID de ImGui; sufijos ### unicos.
+    if (ImGui::SmallButton("Cancelar render###cancelarBarraEstado")) req.cancelExport = true;
     ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Renderizando..." : st.exportLabel.c_str());
   } else {
     ImGui::TextDisabled("%s", st.renderStatus.empty() ? "Sin render en curso" : st.renderStatus.c_str());
@@ -698,7 +700,7 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::EndDisabled();
     if (st.exporting) {
       ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Exportando..." : st.exportLabel.c_str());
-      if (ImGui::Button("Cancelar render")) req.cancelExport = true;
+      if (ImGui::Button("Cancelar render###cancelarSeccionExportar")) req.cancelExport = true;  // PARA CLAUDE: ID unico, ver barra de estado
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Para el render en curso y el lote; las tomas ya exportadas se quedan");
     }
