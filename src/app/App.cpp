@@ -1543,7 +1543,12 @@ void App::finishExport() {
     tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
     ctx_.endOneTime(cmd);
     std::string err, jpgPath, jpgErr;
-    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr);
+    // Nombre quemado solo en PNG/JPG (preselección); los pases PSD/EXR de abajo salen limpios.
+    const std::string shotLabel =
+        settings_.exportShotName && activeShot_ >= 0 && activeShot_ < int(shots_.size())
+            ? shots_[size_t(activeShot_)].name
+            : std::string();
+    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel);
     stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
                                  std::to_string(t.accumulated) + " spp" +
                                  (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
