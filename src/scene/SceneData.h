@@ -15,6 +15,7 @@ struct TextureData {
   uint32_t             width = 0, height = 0;
   std::vector<uint8_t> rgba;
   bool                 srgb = true;   // false: datos lineales (normal/especular LabPBR)
+  uint32_t             tileTexels = 16;  // texels de la casilla menor del atlas (cap de mips anti-bleeding)
 };
 
 // Casilla del atlas identificada (textura vanilla que la ocupa): para decir qué bloque hay en un punto

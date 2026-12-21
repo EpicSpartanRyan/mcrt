@@ -428,7 +428,8 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
     { AllocTag texTag(AllocCategory::Textures);
       // BC7 + mips (la llave de cierre va fuera del comentario: dentro, el bloque
       // quedaba abierto y el catch de abajo no emparejaba con su try)
-      for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, true));
+      for (auto& t : s.textures)
+        textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb, true, t.tileTexels));
     }
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {

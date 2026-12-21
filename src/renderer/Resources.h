@@ -80,7 +80,7 @@ void  destroyImage(const VulkanContext& ctx, Image& img);
 // compress=true: atlas de escena en BC7 con cadena de mips generada en CPU (fallback RGBA8 con
 // mips si la GPU no soporta BC). Sin comprimir: un solo nivel, como siempre (mapa de la UI).
 Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb,
-                         bool compress = false);
+                         bool compress = false, uint32_t tileTexels = 16);
 // Reemplaza el contenido de una textura de createTextureRGBA8 del mismo tamaño (síncrono).
 void  updateTextureRGBA8(const VulkanContext& ctx, Image& img, const uint8_t* rgba);
 

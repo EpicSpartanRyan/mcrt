@@ -219,13 +219,16 @@ void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, ou
   float density = coneTexelDensity(tri);
   float slant = 1.0 / clamp(abs(dot(ng, rd)), 1.0 / 16.0, 1.0);
   float minor = max(footprint, 1e-6) * density;
-  vec2 cap = coneTileRect(tri).zw * 0.5;  // la huella nunca supera media casilla
+  vec2 cap = coneTileRect(tri).zw * 0.25;  // huella <= cuarto de casilla (mip más profundo: casilla de 4 px)
   ddx = vec2(min(minor * slant, cap.x), 0.0);
   ddy = vec2(0.0, min(minor, cap.y));
 }
 vec2 coneClampUV(uint tri, vec2 uv, vec2 ddx, vec2 ddy) {
   vec4 rect = coneTileRect(tri);
-  vec2 inset = vec2(ddx.x, ddy.y) * 0.5;  // media huella: los taps quedan dentro
+  // Media huella + medio texel de la casilla: ni los taps ni el bilineal del mip cruzan el borde.
+  // (El bleeding que quedaba tras el primer clamp venía horneado en mips profundos/BC7;
+  // ver PARA CLAUDE en createTextureRGBA8, Resources.cpp: cadena capada a casilla >= 4 px.)
+  vec2 inset = vec2(ddx.x, ddy.y) * 0.5 + rect.zw / 32.0;
   vec2 lo = rect.xy + inset, hi = rect.xy + rect.zw - inset;
   return clamp(uv, min(lo, hi), max(lo, hi));
 }

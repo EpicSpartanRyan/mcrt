@@ -339,12 +339,7 @@ std::vector<uint8_t> downsample(const uint8_t* src, uint32_t w, uint32_t h, bool
 }  // namespace
 
 Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb,
-                         bool compress) {
-  uint32_t mipLevels = 1;
-  if (compress) {
-    uint32_t m = std::max(w, h);
-    while (m > 1 && mipLevels < 8) { m >>= 1; ++mipLevels; }
-  }
+                         bool compress, uint32_t tileTexels) {
   const VkFormat bcFormat = srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
   bool useBc = false;
   if (compress && ctx.bcCompression) {
@@ -352,6 +347,20 @@ Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t
     vkGetPhysicalDeviceFormatProperties(ctx.physical, bcFormat, &fp);
     useBc = (fp.optimalTilingFeatures & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) ==
             (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
+  }
+  // PARA CLAUDE (bleeding persistente, 2026-12-21, captura jjj de Bryan): el clamp de
+  // gradientes/UV del shader no bastó porque el color vecino ya venía horneado en los
+  // mips profundos. Con casillas vanilla de 16 px sin gutter, en mip 3 la casilla mide
+  // 2 px y un bloque BC7 de 4x4 abarca 2x2 casillas: el encoder mezcla sus colores
+  // (gris de piedra en el tronco, rejilla en la lava), y en mip 5+ el promedio 2x2 de
+  // todo el atlas mezcla casillas directamente. Ningún clamp de UV deshace eso.
+  // Corrección: capar la cadena para que la casilla nunca baje de un bloque BC7
+  // (16 px -> mips 0..2, casilla de 4 px en el más profundo). Sin BC (RGBA8) el límite
+  // es casilla de 1 px (mips 0..4). El sampler clampa el LOD a los niveles que hay.
+  uint32_t mipLevels = 1;
+  if (compress) {
+    const uint32_t minTile = useBc ? 4u : 1u;
+    while (mipLevels < 8 && (tileTexels >> mipLevels) >= minTile) ++mipLevels;
   }
   Image img = createImage2D(ctx, w, h,
                             useBc ? bcFormat : (srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM),
