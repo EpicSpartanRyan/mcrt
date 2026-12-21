@@ -63,6 +63,16 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
   if (st.converting) {
     ImGui::TextColored(ImVec4(1, 0.85f, 0.3f, 1), "%s", st.convertStage.c_str());
   }
+  // Barra de estado del render (pedido de Bryan): si está renderizando y qué toma, o en reposo.
+  // PARA CLAUDE: el texto lo arma App (renderStatus); aquí solo se pinta y se pide cancelar.
+  if (st.exporting) {
+    ImGui::TextColored(ImVec4(0.55f, 0.95f, 0.55f, 1), "%s", st.renderStatus.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Cancelar render")) req.cancelExport = true;
+    ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Renderizando..." : st.exportLabel.c_str());
+  } else {
+    ImGui::TextDisabled("%s", st.renderStatus.empty() ? "Sin render en curso" : st.renderStatus.c_str());
+  }
   if (!st.message.empty()) {
     const bool isError = st.message.rfind("ERROR", 0) == 0;
     const bool isWarning = !isError && st.message.find("AVISO:") != std::string::npos;
@@ -500,12 +510,16 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
       std::snprintf(exportText, sizeof(exportText), "Exportar PNG + JPG...");
     if (ImGui::Button(exportText)) req.exportPng = true;
     if (st.shotCount > 1 && ImGui::IsItemHovered())
-      ImGui::SetTooltip("Un PNG y un JPG por toma, cada PNG con su cámara y sus ajustes:\n<nombre>_01_<toma>.png/.jpg, <nombre>_02_<toma>.png/.jpg...");
+      ImGui::SetTooltip("Sale un popup con todas las tomas seleccionadas (clic y arrastra para des-seleccionar varias);\nun PNG y un JPG por toma elegida, cada uno con su cámara y sus ajustes");
     ImGui::SameLine();
     if (ImGui::Button("Captura rápida")) req.quickScreenshot = true;
     ImGui::EndDisabled();
-    if (st.exporting)
+    if (st.exporting) {
       ImGui::ProgressBar(st.exportProgress, ImVec2(-1, 0), st.exportLabel.empty() ? "Exportando..." : st.exportLabel.c_str());
+      if (ImGui::Button("Cancelar render")) req.cancelExport = true;
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Para el render en curso y el lote; las tomas ya exportadas se quedan");
+    }
     if (ImGui::Button("Guardar preset...")) req.savePresetAs = true;
     ImGui::SameLine();
     if (ImGui::Button("Cargar preset...")) req.loadPreset = true;

@@ -30,6 +30,7 @@ struct UiStats {
   bool        exporting = false;
   float       exportProgress = 0.0f;
   std::string exportLabel;      // texto de la barra ("Exportando toma 2/5...")
+  std::string renderStatus;     // barra de estado: "Renderizando toma X (2/5)" o "Sin render en curso"
   int         shotCount = 0;    // tomas de cámara: con más de una, se exportan todas
   std::string exportCommandHint;
   std::vector<std::string> hdriNames;   // HDRI incluidos (carpeta hdri/)
@@ -47,6 +48,7 @@ struct UiStats {
 struct UiRequests {
   bool openFile = false;
   bool exportPng = false;
+  bool cancelExport = false;  // cancelar el render/exportación en curso (lote incluido)
   bool savePreset = false;
   bool savePresetAs = false;  // siempre con diálogo (elegir ruta nueva)
   bool loadPreset = false;

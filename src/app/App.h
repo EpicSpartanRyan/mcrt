@@ -188,14 +188,33 @@ private:
   struct ShotExportBatch {
     bool        active = false;
     std::string base;                // ruta elegida sin ".png"
-    size_t      next = 0;
+    std::vector<size_t> queue;       // índices de tomas elegidas en el popup, en orden
+    size_t      next = 0;            // posición en queue de la siguiente
+    int         current = -1;        // índice de la toma renderizándose ahora (-1 = ninguna)
+    size_t      done = 0;            // tomas terminadas (bien o mal) de la cola
+    bool        cancelled = false;
     std::vector<std::string> failed;
     int         prevShot = -1;
     Camera      prevCamera;
     uint32_t    w = 0, h = 0, samples = 0;
   } shotBatch_;
-  void startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, uint32_t samples);
+  void startShotExportBatch(const std::string& path, uint32_t w, uint32_t h, uint32_t samples,
+                            const std::vector<size_t>& queue);
   void continueShotExportBatch();
+  // Popup previo al lote (más de una toma): lista con todas seleccionadas; clic sostenido y
+  // arrastrar pinta la selección (el modo es el contrario de la primera fila tocada).
+  struct ShotPicker {
+    bool open = false;
+    std::vector<char> selected;
+    bool painting = false;
+    bool paintValue = false;
+    uint32_t w = 0, h = 0, samples = 0;
+  } shotPicker_;
+  void drawShotPickerPopup();
+  std::vector<size_t> pendingBatchQueue_;  // confirmado en el popup: processUiRequests pide ruta y arranca
+  // Cancelar render: para la exportación actual y el lote, conservando lo ya exportado
+  void cancelExport();
+  void abortExport();  // libera el target de la exportación cancelada (tras la última franja)
   bool        mcpEnabled_ = true;
   uint64_t    convertSerial_ = 0;     // +1 cada vez que termina una conversión (bien o mal)
   bool        lastConvertOk_ = false;
@@ -294,6 +313,7 @@ private:
     std::string  restirNote;        // qué hizo con ReSTIR (planExportMemory)
     uint64_t     vramBefore = 0;    // uso de VRAM del proceso antes de crear el target
     uint64_t     vramEstimate = 0;
+    bool         cancelled = false;  // cancelado por el usuario: no arrancar más frames
     std::string  passNote;          // por qué no hay PSD (vacío = se pidió y hay pases)
     std::string  psdPath;           // PSD escrito en la última exportación (vacío = ninguno)
   } export_;

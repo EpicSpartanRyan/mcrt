@@ -109,7 +109,7 @@ cmake -S . -B build && cmake --build build -j
 | Numpad 1 / 3 / 7 (Ctrl: opposite) · 4 / 6 / 8 / 2 · + / − | Front / right / top views · orbit 15° · zoom (animated, 200 ms) |
 | Shift+` | Walk: mouse look, WASD/QE move, wheel speed; left click/Enter confirm, right click/Esc cancel |
 | Block-figure button (top left) | Minecraft-style: mouse captured, starts flying with no clip (Space up, Shift down); double-tap Space to walk with gravity and collisions (Space jump, Shift sneak, Ctrl sprint, swim in the ocean); wheel speed; Esc or Win exits |
-| Camera button (top left) | Camera shots: save up to 100 positions/angles per scene (kept in `%APPDATA%\mcrt\shots`); with a shot active, panel changes become that shot's override on top of the global settings. With more than one shot, *Exportar PNGs* renders every shot (`<name>_01_<shot>.png`, ...) |
+| Camera button (top left) | Camera shots: save up to 100 positions/angles per scene (kept in `%APPDATA%\mcrt\shots`); with a shot active, panel changes become that shot's override on top of the global settings. With more than one shot, exporting opens a picker with every shot selected (click-drag paints the selection) and renders the chosen ones (`<name>_01_<shot>.png`, ...); the status bar shows the shot being rendered and a *Cancelar render* button stops the batch keeping finished exports |
 | Bolt button (top left) | Fast preview (on by default): 0.5x render scale (DLSS performance), 1 spp/frame, 2 bounces; `--no-fast` starts without it |
 | WASD / QE (Shift ×4) | Move the pivot |
 | F / Home · Tab · P | Frame scene · hide panel · quick screenshot |
