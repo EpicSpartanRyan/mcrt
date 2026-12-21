@@ -157,8 +157,8 @@ void main() {
   // exportar). En una pantalla HDR, DWM escala el contenido SDR (el visor del PNG) por
   // W/80 en luz lineal, pero la preview Vulkan en independent flip/MPO se salta esa
   // composicion y no recibe la escala: por eso el slider "SDR content brightness" movia
-  // el PNG y no la preview ni un pixel, y a slider 33 (W=80 nits, factor 1) se veian
-  // identicos. Aplicar el mismo factor aqui, en lineal: outc ya es lin^(1/gamma), asi
+  // el PNG y no la preview ni un pixel, y a slider 25% (W=180 nits) se veian
+  // identicos: ese es el punto neutro, escala = W/180. Aplicar el mismo factor aqui, en lineal: outc ya es lin^(1/gamma), asi
   // que escalar lin por k equivale a multiplicar outc por k^(1/gamma).
   if (pp.sdrWhiteScale > 0.0 && pp.sdrWhiteScale != 1.0)
     outc *= pow(pp.sdrWhiteScale, 1.0 / max(pp.gamma, 0.1));

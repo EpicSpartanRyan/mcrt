@@ -69,8 +69,9 @@ namespace {
 // PARA CLAUDE: nivel de blanco SDR de Windows (slider "SDR content brightness").
 // DWM escala el contenido SDR por W/80 en luz lineal al componer sobre una pantalla
 // HDR; la preview Vulkan (independent flip/MPO) se salta esa composicion, asi que el
-// slider movia el visor del PNG y no la preview. A slider 33, W=80 nits, factor 1, y
-// preview y PNG se veian identicos: esa es la prueba. Devolvemos W/80 para aplicarlo
+// slider movia el visor del PNG y no la preview. A slider 25%, W=180 nits (80+4*25), preview y PNG se
+// veian identicos: la ganancia fija de la preview equivale a ese punto, asi que el
+// factor neutro es W/180, no W/80. Devolvemos W/180 para aplicarlo
 // en post.comp solo en la preview (la exportacion va con escala 1, como el PNG).
 // DISPLAYCONFIG_SDR_WHITE_LEVEL: SDRWhiteLevel viene en milesimas de 80 nits
 // (1000 = 80 nits, 2000 = 160). Se consulta como mucho 2 veces por segundo y se
@@ -99,10 +100,10 @@ float sdrWhiteScale() {
     wl.header.adapterId = paths[i].targetInfo.adapterId;
     wl.header.id = paths[i].targetInfo.id;
     if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
-      const float scale = float(wl.SDRWhiteLevel) / 1000.0f;  // W/80 en luz lineal
+      const float scale = float(wl.SDRWhiteLevel) / 2250.0f;  // W/180: neutro a slider 25%
       if (scale != cached)
         std::printf("[preview] nivel de blanco SDR: %.0f nits, escala de preview x%.3f\n",
-                    scale * 80.0f, scale);
+                    scale * 180.0f, scale);
       cached = scale;
       return cached;
     }
