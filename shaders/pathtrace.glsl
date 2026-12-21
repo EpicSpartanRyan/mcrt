@@ -267,7 +267,18 @@ vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2
   vec2 size = vec2(textureSize(tex, 0));
   float rhoMajor = ddx.x * size.x;
   float rhoMinor = max(ddy.y * size.y, 1e-6);
-  if (rhoMajor < 1.0 && rhoMinor < 1.0) {
+  // PARA CLAUDE (quinta vuelta, 2026-12-21, debug con simulacion
+  // tools/debug_atlas_edge.py): la simulacion CPU del muestreo actual sobre
+  // atlas vanilla de 16 px demuestra que ningun tap lee la casilla vecina
+  // (0 pixeles tipo-gris) y que el BC7 erra ~5 niveles: no era bleeding.
+  // La banda en la arista es el promediado bilineal/anisotropico del texel
+  // del borde (amplificado por el resaltado de bordes y la guia del
+  // denoiser), ausente en fff porque ahi el borde era mip0 NEAREST.
+  // Arreglo con garantia: a menos de 1 texel del borde de la casilla se
+  // devuelve el texel exacto, identico a pre-PR27 en la arista; el filtrado
+  // del cono sigue intacto en el interior de la casilla.
+  vec2 margin = min(uv - rect.xy, rect.xy + rect.zw - uv) * size;
+  if (min(margin.x, margin.y) < 1.0 || (rhoMajor < 1.0 && rhoMinor < 1.0)) {
     ivec2 lo = ivec2(floor(rect.xy * size));
     ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
     ivec2 tc = clamp(ivec2(floor(uv * size)), min(lo, hi), max(lo, hi));
