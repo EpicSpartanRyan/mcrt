@@ -11,6 +11,7 @@ namespace mcrt {
 static VkDeviceSize alignUp(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
 static void createAS(const VulkanContext& ctx, AccelStructure& as, VkAccelerationStructureTypeKHR type, VkDeviceSize size) {
+  AllocTag tag(AllocCategory::Accel);
   as.buffer = createBuffer(ctx, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, MemoryUsage::GpuOnly);
   VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
   ci.buffer = as.buffer.buffer;
@@ -46,6 +47,7 @@ uint64_t SceneAccel::estimateBytes(uint32_t triCount, uint32_t vertexCount) {
 
 void SceneAccel::build(const VulkanContext& ctx, const std::vector<gpu::Vertex>& vertices,
                        const std::vector<uint32_t>& indices, float positionScale, uint32_t triCount, uint32_t opaqueTris) {
+  AllocTag tag(AllocCategory::Accel);  // BLAS/TLAS, instancias y scratch (nerd statistics)
   // --- Bloques de triángulos contiguos, sin mezclar opacos y alpha test --------------------
   // vmin/vmax: rango de vértices que usa el bloque (compactVertices los numera por primer uso, así
   // que es casi contiguo); la copia temporal de posiciones cubre solo ese rango.

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <string>
 
 #ifndef MCRT_VERSION
 #define MCRT_VERSION "dev"
@@ -25,6 +26,151 @@ void help(const char* text) {
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
+}
+
+// Nerd statistics: un solo formateador para la sección y para el portapapeles (pedido de Bryan:
+// pasarle el informe a un equipo técnico, p. ej. para render en la nube). Exacto vs estimado
+// va etiquetado línea a línea; la GPU no expone contadores por tipo de núcleo, así que el
+// cómputo acumulado de CUDA/RT/tensor es un modelo con las constantes a la vista para auditar.
+// PARA CLAUDE: nombres de categoría duplicados de allocCategoryName (Resources.cpp) para no
+// arrastrar Vulkan al panel; mantener en sincronía. Correcciones 2026-12-20 tras la primera
+// salida real de Bryan: escena/BVH en escenas pequeñas son KiB (se mostraban 0.0 MiB y leían
+// como error), el total de exportación no cuadraba con la suma de partes (ahora hay línea de
+// resto explícita) y Post+guardado va desglosado por fases. Modelo de cómputo acumulado:
+//  - CUDA: anclado al tiempo GPU ocupado de trazado x pico FP32 de la GPU detectada x
+//    utilización asumida 25% central (rango 10-40%): un path tracer es memory-bound y el
+//    modelo anterior (2000 FLOP/rayo) ignoraba la marcha de vóxeles paso a paso, quedaba
+//    15-75x corto contra el techo de la 3060 en 91 s. Se muestra el FLOP/rayo equivalente
+//    derivado. Pico por nombre de dispositivo (tabla pequeña; desconocida = 10 TFLOPS
+//    conservador). Acumulado en TFLOP (legible), velocidad promedio en TFLOPS aparte.
+//  - RT: rayos totales x 512 pasos de marcha/nodos x 10 ops = 5120 ops/rayo
+//    (TFLOP-equivalente de travesía; los núcleos RT no hacen FLOPs, hacen intersecciones).
+//  - Tensor: denoiser OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2 FLOP/MAC. DLSS no corre
+//    en la exportación (solo en la vista previa), así que no entra; si algún día entra, sumar
+//    sus frames aquí. Todo es orden de magnitud, no medición.
+std::string nerdStatsText(const UiStats& st) {
+  static const char* kCats[8] = {"Escena (geometría/vóxeles)", "BVH (BLAS/TLAS)", "Texturas", "Acumulación",
+                                 "Pases/G-buffers", "Denoiser (DLSS/OptiX)", "HDRI", "Otros"};
+  auto mb = [](uint64_t b) { return double(b) / double(1 << 20); };
+  // Valores < 1 MiB en KiB: "0.0 MiB" en escena/BVH de una casa pequeña leía como error.
+  auto sizeText = [&mb](uint64_t b) {
+    char tmp[64];
+    if (b < (1u << 20)) std::snprintf(tmp, sizeof(tmp), "%.0f KiB", double(b) / 1024.0);
+    else std::snprintf(tmp, sizeof(tmp), "%.1f MiB", mb(b));
+    return std::string(tmp);
+  };
+  char buf[768];
+  std::string out = "mcrt nerd statistics\nGPU: " + st.gpu + "\n";
+  out += "VRAM en vivo (exacto, contabilizado al asignar):\n";
+  for (int i = 0; i < 8; ++i) {
+    if (!st.nerd.vramBytes[i]) continue;
+    out += "  " + std::string(kCats[i]) + ": " + sizeText(st.nerd.vramBytes[i]) + "\n";
+  }
+  std::snprintf(buf, sizeof(buf), "  Total contabilizado: %.1f MiB\n", mb(st.nerd.vramTotal));
+  out += buf;
+  if (st.nerd.processVram) {
+    const uint64_t gap = st.nerd.processVram > st.nerd.vramTotal ? st.nerd.processVram - st.nerd.vramTotal : 0;
+    std::snprintf(buf, sizeof(buf),
+                  "  Uso del proceso según el driver: %.1f MiB (diferencia %.1f MiB: memoria interna de "
+                  "DLSS/OptiX + heap de Vulkan reservado sin usar, no contabilizada arriba)\n",
+                  mb(st.nerd.processVram), mb(gap));
+    out += buf;
+  }
+  const UiStats::Nerd& n = st.nerd;
+  if (!n.hasExport) {
+    out += "Último render exportado: ninguno todavía\n";
+    return out;
+  }
+  const uint64_t pixels = uint64_t(n.expW) * n.expH;
+  const uint64_t primaryRays = pixels * n.expSpp;
+  const double raysPerSample = 1.0 + n.expBounces * 0.7;
+  const double estRays = double(primaryRays) * raysPerSample;
+  // Cómputo acumulado estimado de todo el render, por tipo de núcleo (constantes del modelo
+  // en el comentario de arriba y repetidas en cada línea para que el informe se audite solo).
+  const double traceS = n.traceGpuMs / 1000.0;
+  // Pico FP32 (TFLOPS) por nombre de GPU; tabla de RTX comunes, conservador si no se conoce.
+  auto peakFp32 = [](const std::string& g) {
+    struct E { const char* name; double tflops; };
+    static const E kTable[] = {{"5090", 104.8}, {"5080", 56.3}, {"5070 Ti", 43.9}, {"5070", 30.9},
+                               {"4090", 82.6}, {"4080", 48.7}, {"4070 Ti", 40.1}, {"4070", 29.2},
+                               {"4060 Ti", 22.1}, {"4060", 15.1}, {"3090", 35.6}, {"3080", 29.8},
+                               {"3070", 20.3}, {"3060 Ti", 16.2}, {"3060", 12.7}, {"2080 Ti", 13.4},
+                               {"2080", 10.1}, {"2070", 7.5}, {"2060", 6.5}};
+    for (const E& e : kTable) if (g.find(e.name) != std::string::npos) return e.tflops;
+    return 10.0;
+  };
+  const double peak = peakFp32(st.gpu);
+  const double util = 0.25;  // central; rango honesto 10-40% en un path tracer memory-bound
+  const double cudaTflop = traceS * peak * util;              // acumulado, TFLOP
+  const double cudaTflopLo = traceS * peak * 0.10;
+  const double cudaTflopHi = traceS * peak * 0.40;
+  const double rtTflopEq = estRays * 512.0 * 10.0 / 1e12;    // acumulado, TFLOP-equivalente
+  const double tensorTflop = n.optixUsed ? double(pixels) * 25000.0 * 2.0 / 1e12 : 0.0;
+  std::snprintf(buf, sizeof(buf), "Último render exportado: %ux%u, %u spp, %d rebotes máx\n", n.expW, n.expH,
+                n.expSpp, n.expBounces);
+  out += buf;
+  std::snprintf(buf, sizeof(buf), "  Píxeles: %llu (exacto)\n  Rayos primarios: %llu (exacto)\n",
+                (unsigned long long)pixels, (unsigned long long)primaryRays);
+  out += buf;
+  std::snprintf(buf, sizeof(buf), "  Rayos totales: ~%.3g (estimado, modelo 1 + rebotes*0.7 por muestra)\n", estRays);
+  out += buf;
+  std::snprintf(buf, sizeof(buf),
+                "  Trazado GPU: %.1f ms (exacto, timestamps Vulkan)\n  Pases previos GPU (SHaRC/ReSTIR): %.1f ms (exacto)\n",
+                n.traceGpuMs, n.preGpuMs);
+  out += buf;
+  if (n.optixWallMs > 0) {
+    std::snprintf(buf, sizeof(buf), "  OptiX denoiser: %.1f ms (reloj de pared; tensor es caja cerrada, solo tiempo)\n",
+                  n.optixWallMs);
+    out += buf;
+  }
+  std::snprintf(buf, sizeof(buf),
+                "  Post + guardado: %.1f ms (reloj de pared) = post GPU %.1f + lectura a CPU %.1f + "
+                "cuantización/dither %.1f + PNG/JPG %.1f + PSD/EXR %.1f ms\n",
+                n.postWallMs, n.postGpuWallMs, n.readbackWallMs, n.quantizeWallMs, n.pngJpgWallMs, n.psdExrWallMs);
+  out += buf;
+  {  // El total incluye esperas del bucle de presentación entre franjas: resto explícito.
+    const double accounted = n.traceGpuMs + n.preGpuMs + n.optixWallMs + n.postWallMs;
+    const double rest = std::max(0.0, n.totalWallMs - accounted);
+    std::snprintf(buf, sizeof(buf),
+                  "  Total exportación: %.1f s (reloj de pared; resto sin contabilizar %.1f s: esperas, "
+                  "presentación y bucle entre franjas)\n",
+                  n.totalWallMs / 1000.0, rest / 1000.0);
+    out += buf;
+  }
+  out += "  Cómputo acumulado de todo el render (estimado, modelo auditable):\n";
+  std::snprintf(buf, sizeof(buf),
+                "    CUDA: ~%.0f TFLOP acumulados (rango %.0f-%.0f; trazado %.1f s x pico FP32 %.1f TFLOPS x "
+                "utilización asumida 25%%, rango 10-40%%; equivale a ~%.0f FLOP/rayo), ~%.2f TFLOPS de "
+                "promedio en el trazado\n",
+                cudaTflop, cudaTflopLo, cudaTflopHi, traceS, peak,
+                estRays > 0 ? cudaTflop * 1e12 / estRays : 0.0, peak * util);
+  out += buf;
+  std::snprintf(buf, sizeof(buf),
+                "    RT: ~%.1f TFLOP-equivalente acumulados (rayos x 512 pasos de marcha/nodos x 10 ops), "
+                "~%.3f TFLOPS-eq de promedio, ~%.3g intersecciones/s\n",
+                rtTflopEq, traceS > 0 ? rtTflopEq / traceS : 0.0, traceS > 0 ? estRays / traceS : 0.0);
+  out += buf;
+  if (n.optixUsed) {
+    std::snprintf(buf, sizeof(buf),
+                  "    Tensor: ~%.3f TFLOP acumulados (OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2), "
+                  "~%.2f TFLOPS de promedio durante el denoiser\n",
+                  tensorTflop, n.optixWallMs > 0 ? tensorTflop / (n.optixWallMs / 1000.0) : 0.0);
+    out += buf;
+  } else {
+    out += "    Tensor: sin uso en esta exportación (sin denoiser OptiX; DLSS no corre al exportar)\n";
+  }
+  if (traceS > 0) {
+    std::snprintf(buf, sizeof(buf), "  Ritmo: ~%.3g rayos/s primarios (exacto)\n", double(primaryRays) / traceS);
+    out += buf;
+  }
+  out += "  VRAM en el pico de la exportación (exacto):\n";
+  for (int i = 0; i < 8; ++i) {
+    if (!n.expVramBytes[i]) continue;
+    out += "    " + std::string(kCats[i]) + ": " + sizeText(n.expVramBytes[i]) + "\n";
+  }
+  std::snprintf(buf, sizeof(buf), "    Total: %.1f MiB\n", mb(n.expVramTotal));
+  out += buf;
+  return out;
 }
 
 void statusLine(const char* name, bool compiled, bool available, bool active, const std::string& status) {
@@ -551,6 +697,14 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::Checkbox("mcschemora --offline", &s.offlineConversion);
   }
   // --- Acerca de (atribuciones exigidas por las licencias) ---------------------------------
+  if (ImGui::CollapsingHeader("Nerd statistics")) {
+    if (ImGui::Button("Copiar estadísticas")) ImGui::SetClipboardText(nerdStatsText(st).c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("(para un equipo técnico / nube)");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(nerdStatsText(st).c_str());
+    ImGui::PopTextWrapPos();
+  }
   if (ImGui::CollapsingHeader("Acerca de")) {
     ImGui::Text("mcrt %s", MCRT_VERSION);
     ImGui::TextDisabled("https://github.com/EpicSpartanRyan/mcrt");

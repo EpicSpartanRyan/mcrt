@@ -220,6 +220,7 @@ bool PathTracer::init(VulkanContext& ctx, const std::string& shaderDir, std::str
         // 2^22 vóxeles x 40 bytes = 160 MiB (valor base que recomienda NVIDIA)
         sharcCapacity_ = 1u << 22;
         const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        AllocTag tag(AllocCategory::Passes);  // caché SHaRC
         sharcHash_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 8, u, MemoryUsage::GpuOnly);
         sharcAccum_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 16, u, MemoryUsage::GpuOnly);
         sharcResolved_ = createBuffer(ctx, VkDeviceSize(sharcCapacity_) * 16, u, MemoryUsage::GpuOnly);
@@ -310,6 +311,7 @@ void PathTracer::destroyEnvironment() {
 }
 
 void PathTracer::setEnvironment(const EnvironmentData* env) {
+  AllocTag tag(AllocCategory::Environment);
   vkDeviceWaitIdle(ctx_->device);
   destroyEnvironment();
   const VkBufferUsageFlags u = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -396,6 +398,7 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
   VkThrowScope throwOnFailure;
   try {
     const VkBufferUsageFlags geomUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    AllocTag geomTag(AllocCategory::Geometry);
     vertices_ = createDeviceBufferFilled(*ctx_, s.vertices.size() * sizeof(gpu::PackedVertex), sizeof(gpu::PackedVertex),
                                          geomUsage, [&](uint8_t* dst, VkDeviceSize off, VkDeviceSize n) {
                                            auto* out = reinterpret_cast<gpu::PackedVertex*>(dst);
@@ -412,7 +415,8 @@ bool PathTracer::setScene(const SceneData& s, std::string& error, uint64_t reser
                                  s.lights.size() * sizeof(gpu::LightTri), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     tileRects_ = createDeviceBuffer(*ctx_, s.tileRects.empty() ? nullptr : s.tileRects.data(),
                                     s.tileRects.size() * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb));
+    { AllocTag texTag(AllocCategory::Textures);
+      for (auto& t : s.textures) textures_.push_back(createTextureRGBA8(*ctx_, t.rgba.data(), t.width, t.height, t.srgb)); }
     accel_.build(*ctx_, s.vertices, s.indices, posScale, s.triangleCount(), s.opaqueTriCount);
   } catch (const VkError& e) {
     vkDeviceWaitIdle(ctx_->device);
@@ -466,17 +470,18 @@ struct TargetImage {
   uint32_t bytesPerPixel;
   bool     outputSized;   // tamaño de salida (si no, tamaño de render)
   bool     readBack;      // se copia a CPU (PNG)
+  AllocCategory category = AllocCategory::Passes;  // nerd statistics
 };
 constexpr TargetImage kTargetImages[] = {
-    {&RenderTarget::accum, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false},
+    {&RenderTarget::accum, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false, AllocCategory::Accumulation},
     {&RenderTarget::color, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
     {&RenderTarget::albedo, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
     {&RenderTarget::normal, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
     {&RenderTarget::depth, VK_FORMAT_R32_SFLOAT, 4, false, false},
     {&RenderTarget::motion, VK_FORMAT_R16G16_SFLOAT, 4, false, false},
     {&RenderTarget::specAlbedo, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
-    {&RenderTarget::dlssOut, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, false},
-    {&RenderTarget::optixOut, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false},
+    {&RenderTarget::dlssOut, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, false, AllocCategory::Denoiser},
+    {&RenderTarget::optixOut, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false, AllocCategory::Denoiser},
     {&RenderTarget::ldr, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, true},  // final tonemapeado en half: el 8 bits con dither se hace en CPU al exportar
 };
 constexpr VkDeviceSize kRestirBytesPerPixel = 32;  // Reservoir / GSurface en pathtrace.glsl
@@ -540,8 +545,10 @@ void PathTracer::createTarget(RenderTarget& t, VkExtent2D rs, VkExtent2D os, Res
     for (const TargetImage& ti : kTargetImages) {
       const VkExtent2D e = ti.outputSized ? os : rs;
       const VkImageUsageFlags usage = ti.readBack ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : kStorage;
+      AllocTag tag(ti.category);
       t.*ti.member = createImage2D(*ctx_, e.width, e.height, ti.format, usage);
     }
+    AllocTag passTag(AllocCategory::Passes);  // bloom + ReSTIR (uniforms es host, no cuenta)
     for (int i = 0; i < BLOOM_LEVELS; ++i) {
       const VkExtent2D e = bloomExtent(os, i);
       t.bloomDown[i] = createImage2D(*ctx_, e.width, e.height, kBloomFormat, kStorage);
@@ -989,6 +996,7 @@ bool PathTracer::enablePasses(RenderTarget& t, bool on, std::string& error) {
     error = "sin imagen de render";
     return false;
   }
+  AllocTag tag(AllocCategory::Passes);
   t.passes = createBuffer(*ctx_, passBytes(t.renderSize), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                           MemoryUsage::GpuOnly);
   if (!t.passes.buffer) {

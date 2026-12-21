@@ -8,6 +8,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -351,17 +352,30 @@ bool saveImagePng(const VulkanContext& ctx, const Image& img, const std::string&
 
 bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::string& path, std::string& error,
                         const std::string& metaJson, std::string& jpgPath, std::string& jpgError, bool withJpg,
-                        const std::string& overlayText, DitherMode dither) {
+                        const std::string& overlayText, DitherMode dither, SaveTimings* timings) {
+  // PARA CLAUDE (2026-12-20, Bryan): desglose de tiempos para nerd statistics; el
+  // "Post + guardado" de 23.8 s a 1080p no se explicaba sin esto. Reloj de pared por fase.
+  using Clock = std::chrono::steady_clock;
+  auto msSince = [](Clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  };
   const uint32_t w = img.extent.width, h = img.extent.height;
   std::vector<uint8_t> pixels;
+  auto tPhase = Clock::now();
   if (img.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
     std::vector<float> rgba;
     readImageFloat4(ctx, img, rgba);
+    if (timings) timings->readbackMs = msSince(tPhase);
+    tPhase = Clock::now();
     pixels = quantize8(rgba, w, h, dither);
   } else {
     readImageRgba(ctx, img, pixels);  // ya venía en 8 bits: nada que ditherear
+    if (timings) timings->readbackMs = msSince(tPhase);
+    tPhase = Clock::now();
   }
   if (!overlayText.empty()) burnShotName(pixels, w, h, overlayText);  // PNG y JPG; pases limpios
+  if (timings) timings->quantizeMs = msSince(tPhase);
+  tPhase = Clock::now();
   std::vector<uint8_t> png;
   stbi_write_png_to_func(appendBytes, &png, int(w), int(h), 4, pixels.data(), int(w * 4));
   if (!metaJson.empty()) png = pngWithText(png, "mcrt", metaJson);
@@ -369,6 +383,7 @@ bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::s
     error = "No se pudo escribir " + path;
     return false;
   }
+  if (timings) timings->pngMs = msSince(tPhase);
   // PARA CLAUDE (2026-12-20, Bryan): junto al PNG sale un JPG SDR de la misma imagen
   // tonemapeada, para web (el JPG normal no lleva HDR; Bryan lo aceptó así). Calidad 92 a
   // propósito: stb_image_write usa submuestreo de croma 4:2:0 hasta calidad 90 y 4:4:4 por
@@ -379,6 +394,7 @@ bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::s
   jpgPath.clear();
   jpgError.clear();
   if (!withJpg) return true;
+  tPhase = Clock::now();
   jpgPath = jpgSiblingPath(path);
   std::vector<uint8_t> rgb(size_t(w) * h * 3);
   for (size_t i = 0, n = size_t(w) * h; i < n; ++i) {
@@ -392,6 +408,7 @@ bool saveImagePngAndJpg(const VulkanContext& ctx, const Image& img, const std::s
     jpgError = "No se pudo escribir " + jpgPath;
     jpgPath.clear();
   }
+  if (timings) timings->jpgMs = msSince(tPhase);
   return true;
 }
 

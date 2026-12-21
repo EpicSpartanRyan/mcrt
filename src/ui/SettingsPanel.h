@@ -43,6 +43,29 @@ struct UiStats {
   std::vector<Pack> packs;   // texture packs encontrados (texture-packs/, resourcepacks de Minecraft)
   std::string packStatus;    // resultado al aplicar el pack de la escena (o vacío si es vanilla)
   bool        packPending = false;  // el pack elegido aún no está en la escena (recargando)
+  // Nerd statistics (pedido de Bryan): VRAM por categoría exacta (contabilizada al asignar),
+  // contadores del último render exportado y estimaciones etiquetadas como tales.
+  struct Nerd {
+    uint64_t vramBytes[8] = {};       // por AllocCategory, en vivo
+    uint64_t vramTotal = 0;
+    uint64_t processVram = 0;         // uso del proceso según el driver (incluye DLSS/OptiX internos)
+    bool     hasExport = false;
+    uint32_t expW = 0, expH = 0, expSpp = 0;
+    int      expBounces = 0;
+    double   traceGpuMs = 0;          // timestamps Vulkan de las franjas de trazado
+    double   preGpuMs = 0;            // pases previos (SHaRC/ReSTIR), timestamps Vulkan
+    double   optixWallMs = 0;         // reloj de pared (OptiX no expone timestamps)
+    double   postWallMs = 0;          // post + guardado, reloj de pared (suma de los de abajo)
+    double   postGpuWallMs = 0;       // recordPost + espera (bloom/tonemap en GPU)
+    double   readbackWallMs = 0;      // lectura de la imagen a CPU
+    double   quantizeWallMs = 0;      // cuantización 8 bits + dithering en CPU
+    double   pngJpgWallMs = 0;        // codificar y escribir PNG + JPG
+    double   psdExrWallMs = 0;        // pases PSD/EXR (0 si no se exportaron)
+    bool     optixUsed = false;       // denoiser OptiX aplicado (modelo tensor)
+    double   totalWallMs = 0;
+    uint64_t expVramBytes[8] = {};    // desglose con el target de exportación vivo (pico)
+    uint64_t expVramTotal = 0;
+  } nerd;
 };
 
 struct UiRequests {
