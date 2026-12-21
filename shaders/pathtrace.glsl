@@ -535,7 +535,13 @@ float windGust(vec2 xw) {
 // Oleaje del océano: crestas largas perpendiculares al viento, curvadas con FoamNoise muy grande.
 // Es la misma fase que dibuja la espuma de las crestas, y además desplaza la superficie en Y.
 const vec2 SWELL_WIND = vec2(0.8253356, 0.5646425);  // ángulo 0.6 (dirección media de las olas)
-const float SWELL_R = 96.0;   // radio (bloques) alrededor de la cámara con relieve
+// PARA CLAUDE (2026-12-20, pedido de Bryan): el radio era 96 y el relieve se apagaba entre 32 y
+// 96 bloques; en vistas aéreas eso dibujaba un corte visible (línea recta en su captura) y a partir
+// de ahí el océano se veía plano. Ahora el relieve es completo hasta 192 y se apaga muy gradual
+// hasta 384, fuera del encuadre típico. Revisar coste en la 3060: el march de vóxeles recorre más
+// bloques (presupuesto subido abajo); si el ms/frame sufre, bajar SWELL_R antes que reintroducir
+// un fade corto, que es lo que se veía.
+const float SWELL_R = 384.0;  // radio (bloques) alrededor de la cámara con relieve
 // Relieve del océano solo en rayos de cámara y especulares; los rebotes difusos ven el plano
 // (en la luz indirecta no se distingue y la búsqueda del relieve es lo más caro del océano)
 bool gOceanDetail = true;
@@ -555,7 +561,7 @@ float oceanSwell(vec2 x, out vec2 grad) {
   float w = L * 0.9;
   float g = exp(-db * db / (w * w));
   // Lejos de la cámara el relieve se apaga (no se distingue y los rayos rasantes darían saltos)
-  float fade = 1.0 - smoothstep(32.0, SWELL_R, distance(x, fu.camPos.xz));
+  float fade = 1.0 - smoothstep(192.0, SWELL_R, distance(x, fu.camPos.xz));  // ver nota PARA CLAUDE en SWELL_R
   grad = fade * A * g * (-2.0 * db / (w * w)) * SWELL_WIND;
   return fade * A * (g - 0.5);
 }
@@ -592,8 +598,10 @@ float oceanVoxelMarch(vec3 o, vec3 d, inout float ma, float mb, out bool front, 
   bool above = P.y > voxColumnH(ivec2(floor(P.xz * 16.0)), hc);
   front = above;
   float tCur = ma;
-  int budget = 400;
-  for (int bi = 0; bi < 160 && budget > 0; ++bi) {
+  // PARA CLAUDE: presupuesto acorde al nuevo SWELL_R (antes 400/160); si se agota, el fallback a la
+  // superficie suave puede reintroducir un borde visible. Medir en la 3060 y ajustar aquí.
+  int budget = 1600;
+  for (int bi = 0; bi < 512 && budget > 0; ++bi) {
     // Salida del bloque actual
     vec2 tbx = ((vec2(blk) + sgn01) - o.xz) * invd;
     if (abs(d.x) <= 1e-9) tbx.x = 1e30;
@@ -836,16 +844,26 @@ vec2 cozyWarp(vec2 q) {
   return q + (vec2(foamNoise(q * 0.45, 1.0), foamNoise(q * 0.45 + 7.3, 2.0)) - 0.5) * 0.75;
 }
 
-// Cáusticas estilizadas: red de líneas blancas (aristas de Voronoi) que se ensanchan y apagan con
-// la profundidad, como en el agua de los juegos cozy. Media cercana a 1.
+// Cáusticas estilizadas: red de líneas blancas (aristas de Voronoi), como en el agua de los
+// juegos cozy. Media cercana a 1.
+// PARA CLAUDE (2026-12-20, Bryan, segunda pasada): quitar del todo la dependencia de depth
+// (primera pasada) hizo que la red se leyera como calcomanía blanca pegada encima: Bryan quiere
+// el patrón constante en todo el océano PERO sutil y con profundidad, como en su captura
+// original. Compromiso: la línea se ensancha y pierde contraste con la profundidad (eso es lo
+// que da la sensación de estar bajo el agua, junto con la absorción del medio que ya tiñe la
+// luz transmitida), pero con suelo (depthFade >= 0.4) para que nunca desaparezca ni reaparezca
+// el corte. Contraste total bajado de 0.8+2.2 a 0.88+1.4. Si Bryan lo quiere aún más sutil,
+// bajar el 1.4; si lo quiere más presente en lo profundo, subir el suelo 0.4. La espuma de
+// crestas/orilla va aparte y no se tocó.
 float cozyCaustic(vec2 x, float depth) {
   float cell = max(fu.waterWaves.y * 0.45, 0.4);
   vec2 q = cozyWarp(x / cell);
   float e = voronoiEdge(q);
-  float width = 0.07 + depth * 0.012;
+  float width = 0.07 + min(depth, 24.0) * 0.008;
   float line = 1.0 - smoothstep(width * 0.5, width, e);
-  float fade = exp(-depth * 0.06) * clamp(fu.waterWaves.x * 3.0, 0.0, 1.0);
-  return 0.8 + 2.2 * line * fade;
+  float depthFade = 0.4 + 0.6 * exp(-depth * 0.05);
+  float fade = clamp(fu.waterWaves.x * 3.0, 0.0, 1.0);
+  return 0.88 + 1.4 * line * fade * depthFade;
 }
 
 bool gShadowCaustics = true;  // las sombras proyectan cáusticas (se apaga en dispersiones múltiples)
@@ -2167,7 +2185,12 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       } else if (ng.y > 0.9) {
         foam = max(shoreFoam(pw), fallBaseFoam(pw));
         if (ocean) {
-          vec2 wc = whitecapFoam(pw.xz) * (1.0 - 0.85 * smoothstep(40.0, 160.0, distance(p, fu.camPos.xyz)));
+          // PARA CLAUDE (2026-12-20, Bryan): antes wc se atenuaba 85% entre 40 y 160 bloques de la
+          // cámara; combinado con los umbrales pixel-art (step/bandas) el patrón de crestas se
+          // cortaba en una banda abrupta a media altura del océano en pantalla. Bryan quiere el
+          // patrón constante en todo el océano: sin fade por distancia. Si a lo lejos aliasa,
+          // atenuar por footprint del píxel, nunca por distancia a la cámara.
+          vec2 wc = whitecapFoam(pw.xz);
           if (waterPixel()) {  // pixel art: la cresta tenue es un color plano más claro, no blanco a medias
             // El brillo junto a la cresta va en 3 tonos (agua, banda media, banda clara) tramados
             // por texel: continuo salía como un degradado borroso al acumular muestras
@@ -2182,6 +2205,24 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
             light = wc.y * 0.5;
             paint = waterTone(0.35);
           }
+        }
+        if (ocean) {
+          // PARA CLAUDE (2026-12-20, Bryan, segunda pasada): patrón voronoi constante sobre toda
+          // la superficie del océano, además de la espuma existente (la espuma no se toca: sigue
+          // ganando en el sorteo u < foam de abajo), sin fade por distancia/altura. Primera
+          // pasada: línea dura pintada opaca con waterTone(0.45) al 35% de probabilidad; Bryan
+          // lo vio como calcomanía blanca encima del agua. Ahora es un detalle implícito: línea
+          // ancha y suave (caída cuadrática), probabilidad máxima 0.12 (al acumular muestras se
+          // mezcla con el sombreado real del agua en vez de taparlo) y tinte waterTone(0.20),
+          // que conserva el tono del agua en vez de ir hacia blanco. La profundidad la aporta
+          // cozyCaustic en el fondo, teñida por la absorción del medio. Misma escala de celda
+          // que cozyCaustic para que ambas redes se lean como un solo patrón. Si aún se nota
+          // pegado, bajar el 0.12 antes que el tinte; si desaparece, subir el 0.12 a 0.18.
+          float vcell = max(fu.waterWaves.y * 0.45, 0.4);
+          float ve = voronoiEdge(cozyWarp(pw.xz / vcell));
+          float vsoft = 1.0 - smoothstep(0.0, 0.11, ve);
+          float vline = vsoft * vsoft * 0.12;
+          if (vline > light) { light = vline; paint = waterTone(0.20); }
         }
         if (foam < 1.0) {
           float sb = shallowBand(pw);
@@ -2215,8 +2256,9 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
           oceanSwell(xw, sg);  // se apaga con la distancia junto con el relieve
           if (oceanVoxels()) sg = vec2(0.0);  // vóxeles: la forma la dan las columnas (tapas planas)
           // Cozy: en mar abierto manda el oleaje grande; las ondas quedan suaves (sin aspecto arrugado)
-          // y lejos se apagan casi del todo (vistas de lejos parecen arrugas)
-          float rk = waterCozy() ? 0.35 * (1.0 - 0.65 * smoothstep(20.0, 90.0, distance(p, fu.camPos.xyz))) : 1.0;
+          // PARA CLAUDE: mismo motivo que wc arriba; el fade 20-90 de rk era el tercer fade por
+          // distancia apilado y ayudaba a la banda visible. Constante para patrón uniforme.
+          float rk = waterCozy() ? 0.35 : 1.0;
           wn = normalize(vec3(wn.x / wn.y * rk - sg.x, 1.0, wn.z / wn.y * rk - sg.y));
         }
         // Pixel art: la pendiente va por saltos (el reflejo se desplaza en escalones, sin deformarse suave)
