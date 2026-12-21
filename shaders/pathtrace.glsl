@@ -223,20 +223,45 @@ void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, ou
   ddx = vec2(min(minor * slant, cap.x), 0.0);
   ddy = vec2(0.0, min(minor, cap.y));
 }
-vec2 coneClampUV(uint tri, vec2 uv, vec2 ddx, vec2 ddy) {
-  vec4 rect = coneTileRect(tri);
-  // Media huella + medio texel de la casilla: ni los taps ni el bilineal del mip cruzan el borde.
-  // (El bleeding que quedaba tras el primer clamp venía horneado en mips profundos/BC7;
-  // ver PARA CLAUDE en createTextureRGBA8, Resources.cpp: cadena capada a casilla >= 4 px.)
-  vec2 inset = vec2(ddx.x, ddy.y) * 0.5 + rect.zw / 32.0;
-  vec2 lo = rect.xy + inset, hi = rect.xy + rect.zw - inset;
-  return clamp(uv, min(lo, hi), max(lo, hi));
-}
-vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
+// PARA CLAUDE (artefacto persistente, 2026-12-21, captura kkk de Bryan): ni el clamp de
+// UV ni el cap de mips bastaron. Evidencia: linea gris de 1 px en el borde exacto de la
+// cara y costuras brillantes entre bloques de lava, ausentes en fff (pre-PR27, mip 0
+// NEAREST). La causa es el kernel bilineal del mip: su radio es 1 texel DEL MIP, y el
+// inset era medio texel BASE (rect/32), asi que junto al borde el filtro mezclaba la
+// casilla vecina del atlas con peso hasta ~0.5. Agrandar el inset no es arreglo: estira
+// el texel del borde en una banda (la costura brillante de la lava). Arreglo real:
+// filtrado manual clamp-to-edge POR CASILLA. LOD desde el eje menor del cono, taps
+// anisotropicos a lo largo del eje mayor, y cada tap recortado al centro del texel
+// extremo del mip dentro de la casilla: el bilineal de ese tap ya no alcanza fuera.
+// De cerca (huella < 1 texel) texelFetch: pixel art intacto, como el mag NEAREST.
+vec4 coneSample(sampler2D tex, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
   vec2 ddx, ddy;
   coneGradients(tri, ng, rd, footprint, ddx, ddy);
-  uv = coneClampUV(tri, uv, ddx, ddy);
-  return textureGrad(textures[nonuniformEXT(m.texture)], uv, ddx, ddy) * m.baseColor;
+  vec4 rect = coneTileRect(tri);
+  vec2 size = vec2(textureSize(tex, 0));
+  float rhoMajor = ddx.x * size.x;
+  float rhoMinor = max(ddy.y * size.y, 1e-6);
+  if (rhoMajor < 1.0 && rhoMinor < 1.0) {
+    ivec2 lo = ivec2(floor(rect.xy * size));
+    ivec2 hi = ivec2(ceil((rect.xy + rect.zw) * size)) - 1;
+    ivec2 tc = clamp(ivec2(floor(uv * size)), min(lo, hi), max(lo, hi));
+    return texelFetch(tex, tc, 0);
+  }
+  float maxLod = float(textureQueryLevels(tex) - 1);
+  float lod = clamp(log2(max(rhoMinor, 1.0)), 0.0, maxLod);
+  vec2 halfTexel = exp2(lod) * 0.5 / size;  // medio texel del mip muestreado
+  vec2 lo = rect.xy + halfTexel, hi = rect.xy + rect.zw - halfTexel;
+  int taps = int(clamp(ceil(rhoMajor / max(rhoMinor, 1.0)), 1.0, 8.0));
+  vec4 acc = vec4(0.0);
+  for (int i = 0; i < taps; ++i) {
+    float f = (float(i) + 0.5) / float(taps) - 0.5;
+    vec2 suv = clamp(uv + ddx * f, min(lo, hi), max(lo, hi));
+    acc += textureLod(tex, suv, lod);
+  }
+  return acc / float(taps);
+}
+vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
+  return coneSample(textures[nonuniformEXT(m.texture)], tri, ng, rd, footprint, uv) * m.baseColor;
 }
 
 vec3 emitted(Material m, vec4 tex) {
@@ -381,11 +406,9 @@ Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool fron
   s.albedo = albedo; s.f0 = vec3(0.04); s.alpha = 1.0; s.rough = 1.0; s.n = nf; s.pSpec = 0.0; s.spec = false;
   emit = 0.0; ao = 1.0;
   if (m.pbr == 0u) return s;
-  vec2 cdx, cdy;
-  coneGradients(tri, ng, -wo, footprint, cdx, cdy);  // mismos gradientes que el color (ray cones)
-  vec2 cuv = coneClampUV(tri, uv, cdx, cdy);  // sin bleeding de la casilla vecina del atlas
-  vec4 nm = textureGrad(textures[nonuniformEXT(m.normalTex)], cuv, cdx, cdy);
-  vec4 sp = textureGrad(textures[nonuniformEXT(m.specTex)], cuv, cdx, cdy);
+  // Mismo filtrado por casilla que el color (ray cones, sin bleeding del atlas)
+  vec4 nm = coneSample(textures[nonuniformEXT(m.normalTex)], tri, ng, -wo, footprint, uv);
+  vec4 sp = coneSample(textures[nonuniformEXT(m.specTex)], tri, ng, -wo, footprint, uv);
   ao = mix(1.0, nm.b, fu.pbrParams.z);
   s.albedo *= ao;
   vec3 dpdu, dpdv;
