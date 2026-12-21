@@ -21,6 +21,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -76,11 +77,11 @@ namespace {
 // DISPLAYCONFIG_SDR_WHITE_LEVEL: SDRWhiteLevel viene en milesimas de 80 nits
 // (1000 = 80 nits, 2000 = 160). Se consulta como mucho 2 veces por segundo y se
 // loguea al cambiar, para verificar contra el slider.
-float sdrWhiteScale() {
+float sdrWhiteNits() {
 #ifndef _WIN32
-  return 1.0f;
+  return 180.0f;
 #else
-  static float cached = 1.0f;
+  static float cached = 180.0f;  // nits; neutro historico a slider 25%
   static std::chrono::steady_clock::time_point last{};
   const auto now = std::chrono::steady_clock::now();
   if (now - last < std::chrono::milliseconds(500)) return cached;
@@ -100,16 +101,23 @@ float sdrWhiteScale() {
     wl.header.adapterId = paths[i].targetInfo.adapterId;
     wl.header.id = paths[i].targetInfo.id;
     if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
-      const float scale = float(wl.SDRWhiteLevel) / 2250.0f;  // W/180: neutro a slider 25%
-      if (scale != cached)
-        std::printf("[preview] nivel de blanco SDR: %.0f nits, escala de preview x%.3f\n",
-                    scale * 180.0f, scale);
-      cached = scale;
+      const float nits = float(wl.SDRWhiteLevel) * 80.0f / 1000.0f;
+      if (nits != cached)
+        std::printf("[preview] nivel de blanco SDR: %.0f nits (escala SDR x%.3f, scRGB x%.3f)\n",
+                    nits, nits / 180.0f, nits / 80.0f);
+      cached = nits;
       return cached;
     }
   }
   return cached;
 #endif
+}
+// PARA CLAUDE: escala de preview segun swapchain. scRGB: negativa = salida lineal
+// lin*(W/80) en post.comp (1.0 scRGB = 80 nits, PNG compuesto = W nits a codigo 1).
+// SDR 8 bits (fallback): W/180 gamma, como antes.
+float previewWhiteScale(bool scRgb) {
+  const float w = sdrWhiteNits();
+  return scRgb ? -(w / 80.0f) : (w / 180.0f);
 }
 }  // namespace
 
@@ -2031,7 +2039,7 @@ void App::renderFrame() {
   bool runPost = viewFrameDone || imageCurrent;
   if (!runPost) {  // a mitad de frame lastSrc_ no cambia en esta vuelta
     gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
-    pp0.sdrWhiteScale = sdrWhiteScale();  // preview = PNG a cualquier posicion del slider SDR
+    pp0.sdrWhiteScale = previewWhiteScale(swap_.scRgb);  // preview = PNG a cualquier posicion del slider SDR
     const gpu::BloomParams bp0 = makeBloomParams(settings_);
     const bool postChanged = std::memcmp(&pp0, &lastPost_, sizeof(pp0)) != 0 || std::memcmp(&bp0, &lastBloom_, sizeof(bp0)) != 0;
     const bool midResetFrame = slices_.active && !slices_.exportJob && lastSrc_ == PostSource::Accumulated && view_.accumulated == 0;
@@ -2062,7 +2070,7 @@ void App::renderFrame() {
   }
   if (runPost) {
     gpu::PostParams pp = makePostParams(settings_, lastSrc_);
-    pp.sdrWhiteScale = sdrWhiteScale();
+    pp.sdrWhiteScale = previewWhiteScale(swap_.scRgb);
     const gpu::BloomParams bp = makeBloomParams(settings_);
     tracer_.recordPost(cmdPresent_, view_, pp, lastSrc_, bp);
     lastPost_ = pp;
@@ -2113,7 +2121,7 @@ void App::renderFrame() {
   bool capturing = !opts_.autoScreenshot.empty() && (viewFrameDone || imageCurrent) && frameCounter_ == opts_.autoFrames &&
                    !converter_.busy();
   if (capturing) {
-    capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    capture = createBuffer(ctx_, VkDeviceSize(swap_.extent.width) * swap_.extent.height * (swap_.scRgb ? 8 : 4), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            MemoryUsage::GpuToCpu);
     transitionRaw(cmdPresent_, swapImg, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy region{};
@@ -2152,11 +2160,30 @@ void App::renderFrame() {
   if (capturing) {
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frameFence_, VK_TRUE, UINT64_MAX));
     std::vector<uint8_t> px(size_t(swap_.extent.width) * swap_.extent.height * 4);
-    std::memcpy(px.data(), capture.mapped, px.size());
-    bool bgra = swap_.format == VK_FORMAT_B8G8R8A8_UNORM || swap_.format == VK_FORMAT_B8G8R8A8_SRGB;
-    for (size_t i = 0; i < px.size(); i += 4) {
-      if (bgra) std::swap(px[i], px[i + 2]);
-      px[i + 3] = 255;
+    if (swap_.scRgb) {
+      // FP16 lineal scRGB -> PNG de captura: deshacer W/80 y gamma, como el PNG.
+      const auto* half = static_cast<const uint16_t*>(capture.mapped);
+      const float inv = 80.0f / sdrWhiteNits();
+      auto decode = [](uint16_t h) {
+        const int sign = (h >> 15) & 1, exp = (h >> 10) & 31, frac = h & 1023;
+        float v = exp == 0 ? frac / 1024.0f * 0.00006097555f
+                  : exp == 31 ? 65504.0f
+                              : (1.0f + frac / 1024.0f) * std::exp2(float(exp - 15));
+        return sign ? -v : v;
+      };
+      for (size_t i = 0; i < px.size(); i += 4)
+        for (int c = 0; c < 3; ++c) {
+          const float lin = std::clamp(decode(half[i / 4 * 4 + c]) * inv, 0.0f, 1.0f);
+          px[i + c] = uint8_t(std::pow(lin, 1.0f / 2.2f) * 255.0f + 0.5f);
+        }
+      for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    } else {
+      std::memcpy(px.data(), capture.mapped, px.size());
+      bool bgra = swap_.format == VK_FORMAT_B8G8R8A8_UNORM || swap_.format == VK_FORMAT_B8G8R8A8_SRGB;
+      for (size_t i = 0; i < px.size(); i += 4) {
+        if (bgra) std::swap(px[i], px[i + 2]);
+        px[i + 3] = 255;
+      }
     }
     stbi_write_png(opts_.autoScreenshot.c_str(), int(swap_.extent.width), int(swap_.extent.height), 4, px.data(),
                    int(swap_.extent.width * 4));

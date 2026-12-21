@@ -147,7 +147,16 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
 #endif
   if (info.requestExternalMemory && hasExtension(instAvail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME))
     instExtStr.push_back(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
-  // PARA CLAUDE (2026-12-21, Bryan): VK_EXT_swapchain_colorspace NO se habilita nunca,
+  // PARA CLAUDE (2026-12-21, Bryan, ronda final): VK_EXT_swapchain_colorspace SI se
+  // habilita, pero solo para pedir scRGB FP16 a proposito (ver Swapchain::create):
+  // el swapchain SDR de 8 bits recortaba las altas luces tras escalar por W/180
+  // (slider 50: todo codigo >209/255 a 255, lava menos roja, tronco/tierra lavados).
+  // En scRGB lineal el valor maximo es W/80 (6.0 a slider 100) y FP16 lo guarda sin
+  // recorte: preview identica al PNG en todo el rango. Sin formato scRGB ofrecido
+  // (pantalla SDR) se cae al camino SDR anterior, intacto.
+  if (hasExtension(instAvail, "VK_EXT_swapchain_colorspace"))
+    instExtStr.push_back("VK_EXT_swapchain_colorspace");
+  // (Historico) VK_EXT_swapchain_colorspace NO se habilitaba nunca,
   // aunque la pida NGX/GLFW. Con ella el driver expone superficies HDR (FP16 scRGB,
   // A2B10 HDR10) y puede respaldar la ventana como HDR en DWM: la preview salia x1.333
   // mas brillante que el PNG y el slider de brillo SDR de Windows no la movia ni un
@@ -157,7 +166,7 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
   // se ve en la UI y habra que revisarlo, pero no a costa del color de la preview.
   for (size_t i = 0; i < instExtStr.size();) {
     // (literal = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)
-    if (instExtStr[i] == "VK_EXT_swapchain_colorspace") {
+    if (false && instExtStr[i] == "VK_EXT_swapchain_colorspace") {
       std::printf("[vulkan] %s pedida pero NO habilitada: swapchain SDR sRGB a la fuerza\n",
                   instExtStr[i].c_str());
       instExtStr.erase(instExtStr.begin() + std::ptrdiff_t(i));
@@ -506,9 +515,18 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   const VkFormat kSdrPreference[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
                                      VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB};
   VkSurfaceFormatKHR chosen{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+#ifdef VK_EXT_swapchain_colorspace
+  // Preferir scRGB FP16 lineal: post.comp escribe lin*(W/80), DWM lo muestra a
+  // valor absoluto (1.0 = 80 nits) y el PNG SDR compuesto se muestra a W nits
+  // para codigo 1.0: identicos a cualquier slider, sin recorte de 8 bits.
+  for (auto f : formats)
+    if (f.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+        f.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
+      chosen = f;
+#endif
   if (formats.size() == 1 && formats[0].format == VK_FORMAT_UNDEFINED) {
     chosen.format = VK_FORMAT_B8G8R8A8_UNORM;  // la superficie acepta cualquiera
-  } else {
+  } else if (chosen.format == VK_FORMAT_UNDEFINED) {
     for (VkFormat want : kSdrPreference) {
       for (auto f : formats)
         if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) chosen = f;
@@ -530,10 +548,11 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   const bool changed = !handle || format != chosen.format || colorSpace != chosen.colorSpace;
   format = chosen.format;
   colorSpace = chosen.colorSpace;
-  sdr = true;
-  info = std::string("SDR sRGB (") + surfaceFormatName(format) + ")";
+  scRgb = format == VK_FORMAT_R16G16B16A16_SFLOAT;
+  sdr = !scRgb;
+  info = std::string(scRgb ? "scRGB FP16 lineal (" : "SDR sRGB (") + surfaceFormatName(format) + ")";
   if (changed) {
-    std::printf("[vulkan] swapchain SDR: %s + %s (ofrecidos:", surfaceFormatName(format),
+    std::printf("[vulkan] swapchain %s: %s + %s (ofrecidos:", scRgb ? "scRGB" : "SDR", surfaceFormatName(format),
                 colorSpaceName(colorSpace));
     for (auto f : formats) std::printf(" %s/%d", surfaceFormatName(f.format), int(f.colorSpace));
     std::printf(")\n");

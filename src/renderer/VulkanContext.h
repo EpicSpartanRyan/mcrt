@@ -107,8 +107,9 @@ struct Swapchain {
   // Por eso el swapchain es SDR sRGB a la fuerza (ver Swapchain::create y el filtro de
   // VK_EXT_swapchain_colorspace en VulkanContext::init): mismo camino que el PNG en DWM.
   VkColorSpaceKHR          colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-  bool                     sdr = true;   // false solo si algun dia se pide HDR a proposito
-  std::string              info;         // "SDR sRGB (VK_FORMAT_B8G8R8A8_UNORM)" para la UI
+  bool                     sdr = true;   // false en scRGB FP16 (preview lineal, sin recorte 8 bits)
+  bool                     scRgb = false;  // R16G16B16A16_SFLOAT + EXTENDED_SRGB_LINEAR
+  std::string              info;         // "scRGB FP16 (...)" o "SDR sRGB (...)" para la UI
   VkExtent2D               extent{};
   std::vector<VkImage>     images;
   std::vector<VkImageView> views;

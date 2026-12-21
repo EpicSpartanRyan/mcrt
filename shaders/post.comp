@@ -160,7 +160,13 @@ void main() {
   // el PNG y no la preview ni un pixel, y a slider 25% (W=180 nits) se veian
   // identicos: ese es el punto neutro, escala = W/180. Aplicar el mismo factor aqui, en lineal: outc ya es lin^(1/gamma), asi
   // que escalar lin por k equivale a multiplicar outc por k^(1/gamma).
-  if (pp.sdrWhiteScale > 0.0 && pp.sdrWhiteScale != 1.0)
+  // PARA CLAUDE (ronda final): sdrWhiteScale negativa = swapchain scRGB FP16:
+  // salida LINEAL lin*(W/80), sin gamma ni recorte (max 6.0 a slider 100, FP16
+  // sobra). DWM muestra 1.0 scRGB = 80 nits y el PNG SDR compuesto = W nits a
+  // codigo 1.0: preview identica al PNG a cualquier slider, altas luces intactas.
+  if (pp.sdrWhiteScale < 0.0)
+    outc = lin * (-pp.sdrWhiteScale);
+  else if (pp.sdrWhiteScale > 0.0 && pp.sdrWhiteScale != 1.0)
     outc *= pow(pp.sdrWhiteScale, 1.0 / max(pp.gamma, 0.1));
   imageStore(ldrOutput, p, vec4(outc, 1.0));
 }

@@ -171,7 +171,7 @@ struct PostParams {   // push constants del pase de post
   uint  outHeight;
   float bloomIntensity; // 0 = sin bloom (la cadena no se graba)
   float warmth;         // tono cálido de atardecer (0 = neutro, 1 = como la luz de las 17:30)
-  float sdrWhiteScale;  // solo preview: nivel de blanco SDR de Windows / 180 nits (neutro a slider 25%) (1 = neutro, exportacion)
+  float sdrWhiteScale;  // solo preview: >0 SDR W/180 gamma; <0 scRGB lineal -(W/80); 1 = exportacion
   float postPad1;
 };
 
