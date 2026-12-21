@@ -169,6 +169,45 @@ vec4 texel(Material m, vec2 uv) {
   return textureLod(textures[nonuniformEXT(m.texture)], uv, 0.0) * m.baseColor;
 }
 
+// PARA CLAUDE (ray cones, 2026-12-20, pedido de Bryan): el cono del rayo ya existía como
+// footW/footA en tracePath (ancho en el origen + ángulo de dispersión) para filtrar las olas;
+// ahora también manda en las texturas. footprint = footW + footA*t en el impacto, con
+// corrección por inclinación 1/|N.V| acotada a 16x (el límite de anisotropía del sampler).
+// textureGrad con gradientes manuales: el hardware elige mip y anisotropía. De cerca el
+// gradiente es diminuto y el magFilter NEAREST conserva el pixel art; de lejos filtra el mip
+// correcto en vez de aliasar muestreando el nivel 0. El alpha-test (acceptCandidate) y la
+// muestra de luz siguen en mip 0 a propósito: con alfa promediado las hojas se adelgazan o
+// desaparecen a distancia. Si Bryan quiere alfa con mip, hay que reescalar el cutoff por mip.
+// Densidad UV por unidad de mundo del triángulo: en caras fusionadas el rectángulo del atlas
+// se repite una vez por bloque; si no, área UV / área mundo de los vértices.
+float coneTexelDensity(uint tri) {
+  Vertex a = vtx(indices[tri * 3u + 0u]);
+  Vertex b = vtx(indices[tri * 3u + 1u]);
+  Vertex c = vtx(indices[tri * 3u + 2u]);
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    return sqrt(abs(rect.z * rect.w));  // UV por bloque (la baldosa mide 1 bloque)
+  }
+  vec2 u0 = vertexUV(a), u1 = vertexUV(b), u2 = vertexUV(c);
+  float uvArea = abs((u1.x - u0.x) * (u2.y - u0.y) - (u2.x - u0.x) * (u1.y - u0.y));
+  float wArea = length(cross(b.pos - a.pos, c.pos - a.pos));
+  return sqrt(uvArea / max(wArea, 1e-12));
+}
+void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, out vec2 ddy) {
+  float density = coneTexelDensity(tri);
+  float slant = 1.0 / clamp(abs(dot(ng, rd)), 1.0 / 16.0, 1.0);
+  float minor = max(footprint, 1e-6) * density;
+  ddx = vec2(minor * slant, 0.0);
+  ddy = vec2(0.0, minor);
+}
+vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
+  vec2 ddx, ddy;
+  coneGradients(tri, ng, rd, footprint, ddx, ddy);
+  return textureGrad(textures[nonuniformEXT(m.texture)], uv, ddx, ddy) * m.baseColor;
+}
+
 vec3 emitted(Material m, vec4 tex) {
   if (m.emitMode == EMIT_FULL) return tex.rgb * m.emission;
   if (m.emitMode == EMIT_MASKED) {
@@ -305,14 +344,16 @@ vec3 envBrdfApprox(vec3 f0, float rough, float NoV) {
 // Superficie del impacto. Sin pack: Lambert puro con la normal geométrica (igual que siempre).
 // emit = emisión de _s (0-1) para materiales que no son luces de la lista NEE.
 Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool front, vec3 wo, vec3 albedo,
-                    out float emit, out float ao) {
+                    float footprint, out float emit, out float ao) {
   Surface s;
   vec3 nf = front ? ng : -ng;
   s.albedo = albedo; s.f0 = vec3(0.04); s.alpha = 1.0; s.rough = 1.0; s.n = nf; s.pSpec = 0.0; s.spec = false;
   emit = 0.0; ao = 1.0;
   if (m.pbr == 0u) return s;
-  vec4 nm = textureLod(textures[nonuniformEXT(m.normalTex)], uv, 0.0);
-  vec4 sp = textureLod(textures[nonuniformEXT(m.specTex)], uv, 0.0);
+  vec2 cdx, cdy;
+  coneGradients(tri, ng, -wo, footprint, cdx, cdy);  // mismos gradientes que el color (ray cones)
+  vec4 nm = textureGrad(textures[nonuniformEXT(m.normalTex)], uv, cdx, cdy);
+  vec4 sp = textureGrad(textures[nonuniformEXT(m.specTex)], uv, cdx, cdy);
   ao = mix(1.0, nm.b, fu.pbrParams.z);
   s.albedo *= ao;
   vec3 dpdu, dpdv;
@@ -1987,7 +2028,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
   bool scatteredInWater = false;
   uint bounce = 0u, passes = 0u;
   bool curveFirst = true;   // mundo esférico: ro/rd aún son el rayo de cámara (ya en el mundo curvado)
-  // Tamaño del píxel en las superficies (filtra las olas pequeñas): crece con la distancia recorrida
+  // Ray cones: ancho del píxel en el origen + ángulo de dispersión (filtra olas y texturas)
   float footW = 0.0, footA = 2.0 * abs(fu.projInverse[1][1]) / float(fu.renderSize.y);
   const bool emissivesOn = (fu.flags & FLAG_EMISSIVES) != 0u;
   const bool waterRefl = (fu.flags & FLAG_WATER_REFL) != 0u;
@@ -2146,7 +2187,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     } else {
       hitGeometry(tri, bary, rd, p, uv, ng, area2, front);
       m = triMat(tri);
-      tx = texel(m, uv);
+      tx = texelCone(m, tri, ng, rd, footW + footA * t, uv);  // ray cones: mip + anisotropía
     }
     vec3 nf = front ? ng : -ng;   // normal orientada hacia el rayo
     float footprint = footW + footA * t;
@@ -2282,15 +2323,16 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
       float F = fresnelDielectric(cosI, eta);
       writeGuides(g, waterGuideAlbedo(), nfw, 0.0, p, vec3(0.04));
       if (++passes > 24u) break;
-      footW += footA * t;
+      footW = footprint;  // ray cones: el ancho en la superficie es el del nuevo origen
       if (rnd(seed) < F) {
         passSetLobe(2u, bounce);
-        rd = reflect(rd, nfw);
+        rd = reflect(rd, nfw);  // espejo: el ángulo de dispersión no cambia
         if (dot(rd, nf) <= 0.0) rd -= 2.0 * dot(rd, nf) * nf;  // la ola la mandó bajo la superficie
         ro = offsetRay(pr, nf);
       } else {
         passSetLobe(3u, bounce);
         rd = refract(rd, nfw, eta);
+        footA *= eta;  // refracción: el cono se estrecha al entrar (eta<1) y se abre al salir
         if (dot(rd, nf) >= 0.0) rd -= 2.0 * dot(rd, nf) * nf;
         rd = normalize(rd);
         ro = offsetRay(pr, -nf);
@@ -2301,6 +2343,7 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (m.type == MAT_WATER || m.type == MAT_GLASS) {
       writeGuides(g, tx.rgb * 0.2, nf, 0.0, p, vec3(0.04));
       if (++passes > 24u) break;
+      footW = footprint;  // lámina fina: ni reflexión ni paso recto abren el cono
       float cosI = abs(dot(rd, ng));
       // Lámina fina: reflexión de Fresnel o paso recto teñido
       float F = fresnelDielectric(cosI, 1.0 / 1.5);
@@ -2325,8 +2368,8 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     }
     const vec3 wo = -rd;
     float packEmit, ao;
-    Surface surf = ocean ? makeSurface(m, 0u, bary, uv, ng, front, wo, albedo, packEmit, ao)
-                         : makeSurface(m, tri, bary, uv, ng, front, wo, albedo, packEmit, ao);
+    Surface surf = ocean ? makeSurface(m, 0u, bary, uv, ng, front, wo, albedo, footprint, packEmit, ao)
+                         : makeSurface(m, tri, bary, uv, ng, front, wo, albedo, footprint, packEmit, ao);
     // Emisión del pack (alfa de _s) en materiales que no son luces de la NEE: solo se ve al impactarla
     if (packEmit > 0.0 && emissivesOn && front && m.emitMode == EMIT_NONE) {
       vec3 Le = clamp(tx.rgb, 0.0, 1.0) * (packEmit * 4.0 * fu.pbrParams.y * emissiveScale);
@@ -2455,7 +2498,10 @@ vec3 tracePath(vec3 ro, vec3 rd, inout uint seed, inout Guides g, uint restirPix
     if (bpdf <= 0.0 || maxComp(bw) <= 0.0) break;
     passSetLobe(gSampledSpec ? 2u : 1u, bounce);
     lastPdf = max(bpdf, 1e-6);
-    footW = footprint; footA = surf.spec && surf.alpha < 0.2 ? 0.0 : 0.1;  // reflejo nítido: el haz no se abre
+    // Ray cones: el rebote abre el cono según la rugosidad (difuso ~0.1 rad, GGX según alpha;
+    // reflejo nítido no lo abre). footW ya es el ancho en esta superficie.
+    footW = footprint;
+    footA = gSampledSpec ? (surf.alpha < 0.2 ? 0.0 : surf.alpha * 0.5) : 0.1;
     beta *= bw;
     ro = po;
     specular = false;

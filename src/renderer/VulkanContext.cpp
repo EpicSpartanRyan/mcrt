@@ -325,6 +325,13 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
     }
     f2.features.shaderInt64 = q2.features.shaderInt64;
     f2.features.shaderStorageImageWriteWithoutFormat = q2.features.shaderStorageImageWriteWithoutFormat;
+    // PARA CLAUDE (ray cones + BC7, 2026-12-20): anisotropía para los gradientes manuales del
+    // shader y compresión BC para el atlas; ambas opcionales con fallback (sin anisotropía el
+    // sampler filtra isótropo; sin BC el atlas sube RGBA8 con mips).
+    samplerAnisotropy = q2.features.samplerAnisotropy;
+    bcCompression = q2.features.textureCompressionBC;
+    f2.features.samplerAnisotropy = samplerAnisotropy;
+    f2.features.textureCompressionBC = bcCompression;
   }
 
   float prio = 1.0f;

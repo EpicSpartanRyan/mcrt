@@ -55,6 +55,7 @@ struct Image {
   VkImageView    view = VK_NULL_HANDLE;
   VkFormat       format = VK_FORMAT_UNDEFINED;
   VkExtent2D     extent{};
+  uint32_t       mipLevels = 1;
   VkImageLayout  layout = VK_IMAGE_LAYOUT_UNDEFINED;
   uint64_t       allocBytes = 0;
   AllocCategory  allocCategory = AllocCategory::Other;
@@ -73,9 +74,13 @@ using BufferFill = std::function<void(uint8_t* dst, VkDeviceSize offset, VkDevic
 Buffer createDeviceBufferFilled(const VulkanContext& ctx, VkDeviceSize size, VkDeviceSize elemSize,
                                 VkBufferUsageFlags usage, const BufferFill& fill);
 
-Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage);
+Image createImage2D(const VulkanContext& ctx, uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
+                    uint32_t mipLevels = 1);
 void  destroyImage(const VulkanContext& ctx, Image& img);
-Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb);
+// compress=true: atlas de escena en BC7 con cadena de mips generada en CPU (fallback RGBA8 con
+// mips si la GPU no soporta BC). Sin comprimir: un solo nivel, como siempre (mapa de la UI).
+Image createTextureRGBA8(const VulkanContext& ctx, const uint8_t* rgba, uint32_t w, uint32_t h, bool srgb,
+                         bool compress = false);
 // Reemplaza el contenido de una textura de createTextureRGBA8 del mismo tamaño (síncrono).
 void  updateTextureRGBA8(const VulkanContext& ctx, Image& img, const uint8_t* rgba);
 
