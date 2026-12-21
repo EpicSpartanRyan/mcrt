@@ -322,7 +322,8 @@ int runHeadless(const HeadlessOptions& o) {
                                  ? exportMetadataText(settings, cam, pathToUtf8(fs::absolute(u8path(o.input))), zoneKey, "")
                                  : std::string();
     std::string jpgPath, jpgErr;
-    if (saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr)) {
+    if (saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
+                             DitherMode(int(settings.exportDither)))) {
       std::printf("[headless] %s%s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n",
                   o.output.c_str(), jpgPath.empty() ? "" : (" + " + jpgPath).c_str(), o.width, o.height, done, secs,
                   gpuMs / float(done), src == PostSource::Optix ? ", OptiX" : "");

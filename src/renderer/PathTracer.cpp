@@ -477,7 +477,7 @@ constexpr TargetImage kTargetImages[] = {
     {&RenderTarget::specAlbedo, VK_FORMAT_R16G16B16A16_SFLOAT, 8, false, false},
     {&RenderTarget::dlssOut, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, false},
     {&RenderTarget::optixOut, VK_FORMAT_R32G32B32A32_SFLOAT, 16, false, false},
-    {&RenderTarget::ldr, VK_FORMAT_R8G8B8A8_UNORM, 4, true, true},  // RGBA8 final
+    {&RenderTarget::ldr, VK_FORMAT_R16G16B16A16_SFLOAT, 8, true, true},  // final tonemapeado en half: el 8 bits con dither se hace en CPU al exportar
 };
 constexpr VkDeviceSize kRestirBytesPerPixel = 32;  // Reservoir / GSurface en pathtrace.glsl
 constexpr VkFormat kBloomFormat = VK_FORMAT_R16G16B16A16_SFLOAT;

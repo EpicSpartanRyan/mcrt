@@ -502,6 +502,16 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
     ImGui::Checkbox("Nombre de la toma en una esquina", &s.exportShotName);
     help("Quema el nombre de la toma activa en la esquina inferior izquierda del PNG y el JPG, para\n"
          "preseleccionar de un vistazo. Los pases PSD/EXR salen limpios, sin el nombre.");
+    {
+      const char* ditherModes[] = {"Sin dithering", "Blue noise 512", "Floyd-Steinberg",
+                                   "Blue noise 512 + Floyd-Steinberg"};
+      int ditherIdx = int(s.exportDither);
+      if (ImGui::Combo("Dithering PNG/JPG", &ditherIdx, ditherModes, kExportDitherCount))
+        s.exportDither = ExportDither(ditherIdx);
+      help("Cómo se cuantiza a 8 bits el PNG y el JPG finales: el dithering rompe el banding\n"
+           "de cielos, niebla y degradados suaves. Blue noise 512 es el recomendado. El PSD\n"
+           "(32 bits) y el EXR (half) guardan flotante: no llevan dithering, no lo necesitan.");
+    }
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
     char exportText[64];
     if (st.shotCount > 1)

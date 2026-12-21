@@ -1578,7 +1578,8 @@ void App::finishExport() {
         settings_.exportShotName && activeShot_ >= 0 && activeShot_ < int(shots_.size())
             ? shots_[size_t(activeShot_)].name
             : std::string();
-    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel);
+    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel,
+                                DitherMode(int(settings_.exportDither)));
     stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
                                  std::to_string(t.accumulated) + " spp" +
                                  (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
