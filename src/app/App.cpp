@@ -1796,7 +1796,9 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
     const float rowMs = slices_.exportJob ? rowMsExport_ : rowMsView_;
     // Filas que caben en el presupuesto (múltiplo de 8: el tamaño del grupo de trabajo)
     // (la primera franja de un frame va con sus pases previos: SHaRC, ReSTIR)
-    const float budget = std::max(kSliceBudgetMs - (begun && !slices_.exportJob ? preMsView_ : 0.0f), 2.0f);
+    const float budget = slices_.exportJob
+                             ? kExportSliceBudgetMs  // ver nota PARA CLAUDE en App.h (resto entre franjas)
+                             : std::max(kSliceBudgetMs - (begun ? preMsView_ : 0.0f), 2.0f);
     uint32_t rows = rowMs > 0.0f ? uint32_t(budget / rowMs) : 64u;
     rows = std::max(8u, rows / 8u * 8u);
     rows = std::min(rows, H - slices_.nextRow);

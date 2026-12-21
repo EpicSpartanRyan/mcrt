@@ -6,8 +6,10 @@
 #include <miniz.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
+#include <thread>
 
 namespace mcrt {
 namespace {
@@ -112,35 +114,56 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
   const uint32_t blocks = (h + 15) / 16;
   const size_t tableAt = o.size();
   o.resize(o.size() + size_t(blocks) * 8);
-  std::vector<uint8_t> raw, tmp;
+  // PARA CLAUDE (2026-12-20, pedido de Bryan: cero píxeles afectados): los bloques de 16 líneas
+  // se comprimen en paralelo y se ensamblan en orden; mz_compress2 es determinista, así que el
+  // EXR sale byte a byte idéntico al de la versión en serie.
+  std::vector<std::vector<uint8_t>> packed(blocks);
+  std::atomic<uint32_t> next{0};
+  std::atomic<bool> failed{false};
+  const unsigned workers =
+      std::max(1u, std::min<unsigned>(blocks, std::thread::hardware_concurrency()));
+  std::vector<std::thread> pool;
+  for (unsigned t = 0; t < workers; ++t)
+    pool.emplace_back([&] {
+      std::vector<uint8_t> raw, tmp;
+      for (uint32_t b = next.fetch_add(1); b < blocks && !failed.load(); b = next.fetch_add(1)) {
+        const uint32_t y0 = b * 16, y1 = std::min(h, y0 + 16);
+        raw.clear();
+        for (uint32_t y = y0; y < y1; ++y)
+          for (const Chan& c : ch)
+            for (uint32_t x = 0; x < w; ++x) {
+              const uint16_t hv = uint16_t(glm::packHalf1x16(c.src[(size_t(y) * w + x) * 3]));
+              raw.push_back(uint8_t(hv));
+              raw.push_back(uint8_t(hv >> 8));
+            }
+        // ZIP de OpenEXR: bytes pares e impares por separado, luego diferencias (predictor), luego zlib
+        tmp.resize(raw.size());
+        const size_t half = (raw.size() + 1) / 2;
+        for (size_t i = 0; i < raw.size(); ++i) tmp[(i & 1) ? half + i / 2 : i / 2] = raw[i];
+        for (size_t i = tmp.size() - 1; i > 0; --i) tmp[i] = uint8_t(int(tmp[i]) - int(tmp[i - 1]) + 128 + 256);
+        mz_ulong len = mz_compressBound(mz_ulong(tmp.size()));
+        std::vector<uint8_t> z(len);
+        if (mz_compress2(z.data(), &len, tmp.data(), mz_ulong(tmp.size()), 6) != MZ_OK) {
+          failed.store(true);
+          return;
+        }
+        const bool useZ = len < raw.size();  // si no reduce, el bloque va sin comprimir
+        std::vector<uint8_t>& blk = packed[b];
+        putI32(blk, int32_t(y0));
+        putI32(blk, int32_t(useZ ? len : raw.size()));
+        if (useZ) blk.insert(blk.end(), z.begin(), z.begin() + len);
+        else blk.insert(blk.end(), raw.begin(), raw.end());
+      }
+    });
+  for (auto& t : pool) t.join();
+  if (failed.load()) {
+    error = "no se pudo comprimir el EXR";
+    return false;
+  }
   std::vector<uint64_t> offsets(blocks);
   for (uint32_t b = 0; b < blocks; ++b) {
-    const uint32_t y0 = b * 16, y1 = std::min(h, y0 + 16);
-    raw.clear();
-    for (uint32_t y = y0; y < y1; ++y)
-      for (const Chan& c : ch)
-        for (uint32_t x = 0; x < w; ++x) {
-          const uint16_t hv = uint16_t(glm::packHalf1x16(c.src[(size_t(y) * w + x) * 3]));
-          raw.push_back(uint8_t(hv));
-          raw.push_back(uint8_t(hv >> 8));
-        }
-    // ZIP de OpenEXR: bytes pares e impares por separado, luego diferencias (predictor), luego zlib
-    tmp.resize(raw.size());
-    const size_t half = (raw.size() + 1) / 2;
-    for (size_t i = 0; i < raw.size(); ++i) tmp[(i & 1) ? half + i / 2 : i / 2] = raw[i];
-    for (size_t i = tmp.size() - 1; i > 0; --i) tmp[i] = uint8_t(int(tmp[i]) - int(tmp[i - 1]) + 128 + 256);
-    mz_ulong len = mz_compressBound(mz_ulong(tmp.size()));
-    std::vector<uint8_t> z(len);
-    if (mz_compress2(z.data(), &len, tmp.data(), mz_ulong(tmp.size()), 6) != MZ_OK) {
-      error = "no se pudo comprimir el EXR";
-      return false;
-    }
-    const bool useZ = len < raw.size();  // si no reduce, el bloque va sin comprimir
     offsets[b] = o.size();
-    putI32(o, int32_t(y0));
-    putI32(o, int32_t(useZ ? len : raw.size()));
-    if (useZ) o.insert(o.end(), z.begin(), z.begin() + len);
-    else o.insert(o.end(), raw.begin(), raw.end());
+    o.insert(o.end(), packed[b].begin(), packed[b].end());
   }
   std::vector<uint8_t> table;
   for (uint64_t off : offsets) putU64(table, off);

@@ -39,7 +39,7 @@ void help(const char* text) {
 // resto explícita) y Post+guardado va desglosado por fases. Modelo de cómputo acumulado:
 //  - CUDA: anclado al tiempo GPU ocupado de trazado x pico FP32 de la GPU detectada x
 //    utilización asumida 25% central (rango 10-40%): un path tracer es memory-bound y el
-//    modelo anterior (2000 FLOP/rayo) ignoraba la marcha de vóxeles paso a paso, quedaba
+//    modelo anterior (2000 FLOP/rayo) ignoraba el shading y la marcha analítica del océano, quedaba
 //    15-75x corto contra el techo de la 3060 en 91 s. Se muestra el FLOP/rayo equivalente
 //    derivado. Pico por nombre de dispositivo (tabla pequeña; desconocida = 10 TFLOPS
 //    conservador). Acumulado en TFLOP (legible), velocidad promedio en TFLOPS aparte.
@@ -150,6 +150,13 @@ std::string nerdStatsText(const UiStats& st) {
                 "~%.3f TFLOPS-eq de promedio, ~%.3g intersecciones/s\n",
                 rtTflopEq, traceS > 0 ? rtTflopEq / traceS : 0.0, traceS > 0 ? estRays / traceS : 0.0);
   out += buf;
+  // PARA CLAUDE (2026-12-20): Bryan pidió usar los núcleos RT "de verdad". Auditoría: ya se
+  // usan en el 100% de los rayos de escena (primarios, rebotes, sombras, sondas) vía
+  // rayQueryEXT contra BLAS/TLAS de triángulos (geometría opaca marcada OPAQUE, fast-trace +
+  // compactación). Lo único que no pasa por RT es la superficie analítica del océano, las
+  // nubes y el shading, que no son geometría de triángulos. Esta línea lo deja en el informe.
+  out += "    Núcleos RT: 100% de los rayos de escena por ray query hardware (BLAS/TLAS); "
+         "fuera de RT solo océano analítico, nubes y shading\n";
   if (n.optixUsed) {
     std::snprintf(buf, sizeof(buf),
                   "    Tensor: ~%.3f TFLOP acumulados (OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2), "

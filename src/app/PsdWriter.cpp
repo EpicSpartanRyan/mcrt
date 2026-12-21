@@ -4,8 +4,12 @@
 
 #include <miniz.h>
 
+#include <algorithm>
+
+#include <atomic>
 #include <cstring>
 #include <fstream>
+#include <thread>
 
 namespace mcrt {
 namespace {
@@ -69,16 +73,38 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
   const size_t n = size_t(w) * h;
   // Datos de canal por capa: alfa (-1, opaco) + R G B
   std::vector<std::vector<uint8_t>> chans(layers.size() * 4);
-  uint64_t total = 0;
-  for (size_t l = 0; l < layers.size(); ++l)
-    for (int c = 0; c < 4; ++c) {
-      std::vector<uint8_t>& d = chans[l * 4 + c];
-      if (!zipPlane(c == 0 ? nullptr : layers[l].rgb + (c - 1), n, 3, d)) {
-        error = "no se pudo comprimir la capa " + layers[l].name;
-        return false;
-      }
-      total += d.size();
+  // PARA CLAUDE (2026-12-20, pedido de Bryan: cero píxeles afectados): los canales se comprimen
+  // en paralelo (antes en serie: PSD+EXR eran 23.7 s de su exportación). Cada canal es
+  // independiente y mz_compress2 es determinista, así que el archivo sale byte a byte idéntico.
+  // El alfa es el mismo plano constante en todas las capas: se comprime una vez y se copia.
+  {
+    std::vector<uint8_t> alpha;
+    if (!layers.empty() && !zipPlane(nullptr, n, 3, alpha)) {
+      error = "no se pudo comprimir la capa " + layers[0].name;
+      return false;
     }
+    for (size_t l = 0; l < layers.size(); ++l) chans[l * 4] = alpha;
+    std::atomic<size_t> next{0};
+    std::atomic<bool> failed{false};
+    const size_t jobs = layers.size() * 3;
+    const unsigned workers =
+        std::max(1u, std::min<unsigned>(unsigned(jobs), std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < workers; ++t)
+      pool.emplace_back([&] {
+        for (size_t j = next.fetch_add(1); j < jobs && !failed.load(); j = next.fetch_add(1)) {
+          const size_t l = j / 3, c = j % 3;
+          if (!zipPlane(layers[l].rgb + c, n, 3, chans[l * 4 + 1 + c])) failed.store(true);
+        }
+      });
+    for (auto& t : pool) t.join();
+    if (failed.load()) {
+      error = "no se pudo comprimir una capa del PSD";
+      return false;
+    }
+  }
+  uint64_t total = 0;
+  for (const auto& d : chans) total += d.size();
   if (total + uint64_t(n) * 12 > 0x7FFF0000ull) {
     error = "el PSD pasaría de 2 GB; baja la resolución";
     return false;
