@@ -1684,7 +1684,11 @@ void App::finishExport() {
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
         std::string perr;
         const double psdStart = glfwGetTime();
-        const bool psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src), psd, exr, pc, perr);
+        const bool psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src),
+                                PassCamera{settings_.focusDistance, settings_.fov, settings_.lensRadius(), settings_.apertureRatio, camera_.right(),
+                                           glm::normalize(glm::cross(camera_.right(), camera_.forward())),
+                                           camera_.forward()},
+                                psd, exr, pc, perr);
         psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
         if (psdOk) {
           export_.psdPath = psd;

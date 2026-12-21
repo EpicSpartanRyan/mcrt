@@ -25,7 +25,8 @@ std::string passesExrPath(const std::string& pngPath) {
 }
 
 bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
-                     const std::string& psdPath, const std::string& exrPath, PassCheck& check, std::string& error) {
+                     const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
+                     PassCheck& check, std::string& error) {
   const uint32_t w = t.renderSize.width, h = t.renderSize.height;
   if (t.outputSize.width != w || t.outputSize.height != h) {
     error = "la imagen final y los pases tienen tamaños distintos";
@@ -55,8 +56,8 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
   check.relErr = absImg > 0.0 ? float(absDiff / absImg) : 0.0f;
 
   std::vector<PsdLayer> layers;
-  std::vector<std::vector<float>> util(4, std::vector<float>(n * 3, 0.0f));
-  {  // Utilidades (ocultas): albedo, color glossy, normal, profundidad
+  std::vector<std::vector<float>> util(6, std::vector<float>(n * 3, 0.0f));
+  {  // Utilidades (ocultas): albedo, color glossy, normal, profundidad, dof, oclusión ambiental
     std::vector<float> a, s, nm, d;
     readImageFloat4(ctx, t.albedo, a);
     readImageFloat4(ctx, t.specAlbedo, s);
@@ -66,19 +67,106 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
     for (size_t i = 0; i < n; ++i)
       if (d[i * 4] > 0.0f && d[i * 4] < 1e8f) dMin = std::min(dMin, d[i * 4]), dMax = std::max(dMax, d[i * 4]);
     const float dRange = dMax > dMin ? dMax - dMin : 1.0f;
+    // PARA CLAUDE (2026-12-21, pedido de Bryan): capa "dof", máscara de grises para reconstruir el DOF
+    // en post (Lens Blur con mapa de profundidad) y ajustar el ratio sin re-renderizar. Sigue los
+    // ajustes de la preview: mismo círculo de confusión que CaptureGuides::circleOfConfusionPx,
+    // cocPx = 2*lensRadius*|z-foco|/z/foco*F (F = focal en píxeles). Codificación: foco = 0.5 exacto,
+    // más cerca = más blanco, más lejos = más negro, y la desviación de 0.5 es proporcional al cocPx
+    // real de la preview (referencia: media escala = height/16 px de blur; en Lens Blur, radio =
+    // height/16 reproduce el DOF de la preview y moverlo es el slider de ratio). DOF apagado
+    // (lensRadius 0) = máscara plana 0.5, como la preview estenopeica. El ratio anamórfico
+    // (apertureRatio) deforma el bokeh en elipse y no cabe en una máscara escalar: se ignora aquí.
+    const float focus = cam.focusDistance > 0.01f ? cam.focusDistance : 20.0f;
+    const float tanHalf = std::tan(glm::radians(std::clamp(cam.fovY, 1.0f, 179.0f)) * 0.5f);
+    const float focalPx = 0.5f * float(h) / std::max(tanHalf, 1e-4f);
+    const float cocRefPx = std::max(float(h) / 16.0f, 1.0f);
     for (size_t i = 0; i < n; ++i) {
       const float dv = d[i * 4];
-      const float dn = (dv > 0.0f && dv < 1e8f) ? 1.0f - (dv - dMin) / dRange : 0.0f;  // cerca = blanco
+      const bool hit = dv > 0.0f && dv < 1e8f;
+      const float dn = hit ? 1.0f - (dv - dMin) / dRange : 0.0f;  // cerca = blanco
+      const float cocPx = hit && cam.lensRadius > 0.0f
+                              ? 2.0f * cam.lensRadius * std::fabs(dv - focus) / dv / focus * focalPx
+                              : 0.0f;
+      const float sign = dv < focus ? 1.0f : -1.0f;  // cerca blanco, lejos negro; cielo (sin hit) negro
+      const float dofMask = hit ? std::clamp(0.5f + sign * 0.5f * cocPx / cocRefPx, 0.0f, 1.0f)
+                                : std::clamp(0.5f - 0.5f * (cam.lensRadius > 0.0f
+                                                                ? 2.0f * cam.lensRadius / focus * focalPx / cocRefPx
+                                                                : 0.0f),
+                                             0.0f, 1.0f);
       for (int c = 0; c < 3; ++c) {
         util[0][i * 3 + c] = a[i * 4 + c];
         util[1][i * 3 + c] = s[i * 4 + c];
         util[2][i * 3 + c] = 0.5f + 0.5f * nm[i * 4 + c];
         util[3][i * 3 + c] = dn;
+        util[4][i * 3 + c] = dofMask;
       }
     }
-    const char* names[4] = {"Profundidad", "Normal", "Color glossy", "Albedo"};
-    const int order[4] = {3, 2, 1, 0};
-    for (int k = 0; k < 4; ++k) {
+    // PARA CLAUDE: oclusión ambiental por SSAO en CPU desde profundidad + normales guía (no hay un
+    // término AO de escena que leer: el AO LabPBR ya va multiplicado en el albedo y en vanilla es 1).
+    // Posiciones de vista reconstruidas con el fov; radio 0.75 bloques, 16 muestras deterministas en
+    // anillo con radio en pantalla según profundidad, y blur 5x5 consciente de profundidad. Blanco =
+    // sin oclusión, negro = ocluido; cielo = blanco. Es un pase de utilidad para post (multiplicar),
+    // no entra en la suma de pases ni en la reconstrucción del look.
+    {
+      const float aspect = float(w) / float(std::max(h, 1u));
+      auto viewPos = [&](uint32_t x, uint32_t y, float z) {
+        const float nx = (2.0f * (float(x) + 0.5f) / float(w) - 1.0f) * aspect * tanHalf;
+        const float ny = (1.0f - 2.0f * (float(y) + 0.5f) / float(h)) * tanHalf;
+        return glm::vec3(nx * z, ny * z, z);  // z = profundidad en el eje de la cámara
+      };
+      std::vector<float> aoRaw(n, 1.0f);
+      const float kRadius = 0.75f;  // bloques
+      for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+          const size_t i = size_t(y) * w + x;
+          const float z = d[i * 4];
+          if (!(z > 0.0f && z < 1e8f)) continue;  // cielo
+          const glm::vec3 p = viewPos(x, y, z);
+          const glm::vec3 nw(nm[i * 4], nm[i * 4 + 1], nm[i * 4 + 2]);
+          glm::vec3 nv(glm::dot(nw, cam.right), glm::dot(nw, cam.up), glm::dot(nw, cam.forward));
+          const float nl = glm::length(nv);
+          nv = nl > 1e-6f ? nv / nl : glm::vec3(0.0f, 0.0f, -1.0f);
+          const float rPx = std::clamp(kRadius * focalPx / z, 2.0f, 48.0f);
+          float occ = 0.0f;
+          for (int k = 0; k < 16; ++k) {
+            const float ang = float(k) * 2.399963f;  // ángulo áureo: anillo sin patrón
+            const float rr = rPx * (0.35f + 0.65f * float(k % 4) / 3.0f);
+            const int qx = std::clamp(int(std::lround(float(x) + std::cos(ang) * rr)), 0, int(w) - 1);
+            const int qy = std::clamp(int(std::lround(float(y) + std::sin(ang) * rr)), 0, int(h) - 1);
+            const float qz = d[(size_t(qy) * w + qx) * 4];
+            if (!(qz > 0.0f && qz < 1e8f)) continue;
+            const glm::vec3 v = viewPos(uint32_t(qx), uint32_t(qy), qz) - p;
+            const float dist = glm::length(v);
+            if (dist < 1e-4f || dist > kRadius) continue;
+            const float facing = glm::dot(nv, v / dist);
+            if (facing > 0.08f) occ += facing * (1.0f - dist / kRadius);
+          }
+          aoRaw[i] = std::clamp(1.0f - occ / 16.0f * 1.6f, 0.0f, 1.0f);
+        }
+      for (uint32_t y = 0; y < h; ++y)  // blur 5x5 sin cruzar saltos de profundidad
+        for (uint32_t x = 0; x < w; ++x) {
+          const size_t i = size_t(y) * w + x;
+          const float z = d[i * 4];
+          float sum = 0.0f, wsum = 0.0f;
+          for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+              const int qx = std::clamp(int(x) + dx, 0, int(w) - 1);
+              const int qy = std::clamp(int(y) + dy, 0, int(h) - 1);
+              const size_t q = size_t(qy) * w + qx;
+              const float qz = d[q * 4];
+              const float wgt = (z > 0.0f && z < 1e8f && qz > 0.0f && qz < 1e8f)
+                                    ? 1.0f / (1.0f + 40.0f * std::fabs(qz - z) / z)
+                                    : 1.0f;
+              sum += aoRaw[q] * wgt;
+              wsum += wgt;
+            }
+          const float ao = wsum > 0.0f ? sum / wsum : 1.0f;
+          for (int c = 0; c < 3; ++c) util[5][i * 3 + c] = ao;
+        }
+    }
+    const char* names[6] = {"dof", "Oclusión ambiental", "Profundidad", "Normal", "Color glossy", "Albedo"};
+    const int order[6] = {4, 5, 3, 2, 1, 0};
+    for (int k = 0; k < 6; ++k) {
       PsdLayer L;
       L.name = names[k];
       L.rgb = util[order[k]].data();
