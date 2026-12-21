@@ -37,9 +37,14 @@ void help(const char* text) {
 // salida real de Bryan: escena/BVH en escenas pequeñas son KiB (se mostraban 0.0 MiB y leían
 // como error), el total de exportación no cuadraba con la suma de partes (ahora hay línea de
 // resto explícita) y Post+guardado va desglosado por fases. Modelo de cómputo acumulado:
-//  - CUDA: rayos totales x 2000 FLOP/rayo (sombreado + marcha de vóxeles equivalente).
-//  - RT: rayos totales x 32 visitas de nodo/rayo x 10 ops/visita = 320 ops/rayo
-//    (PFLOP-equivalente de travesía; los núcleos RT no hacen FLOPs, hacen intersecciones).
+//  - CUDA: anclado al tiempo GPU ocupado de trazado x pico FP32 de la GPU detectada x
+//    utilización asumida 25% central (rango 10-40%): un path tracer es memory-bound y el
+//    modelo anterior (2000 FLOP/rayo) ignoraba la marcha de vóxeles paso a paso, quedaba
+//    15-75x corto contra el techo de la 3060 en 91 s. Se muestra el FLOP/rayo equivalente
+//    derivado. Pico por nombre de dispositivo (tabla pequeña; desconocida = 10 TFLOPS
+//    conservador). Acumulado en TFLOP (legible), velocidad promedio en TFLOPS aparte.
+//  - RT: rayos totales x 512 pasos de marcha/nodos x 10 ops = 5120 ops/rayo
+//    (TFLOP-equivalente de travesía; los núcleos RT no hacen FLOPs, hacen intersecciones).
 //  - Tensor: denoiser OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2 FLOP/MAC. DLSS no corre
 //    en la exportación (solo en la vista previa), así que no entra; si algún día entra, sumar
 //    sus frames aquí. Todo es orden de magnitud, no medición.
@@ -82,10 +87,25 @@ std::string nerdStatsText(const UiStats& st) {
   const double estRays = double(primaryRays) * raysPerSample;
   // Cómputo acumulado estimado de todo el render, por tipo de núcleo (constantes del modelo
   // en el comentario de arriba y repetidas en cada línea para que el informe se audite solo).
-  const double cudaFlops = estRays * 2000.0;
-  const double rtOps = estRays * 32.0 * 10.0;
-  const double tensorFlops = n.optixUsed ? double(pixels) * 25000.0 * 2.0 : 0.0;
   const double traceS = n.traceGpuMs / 1000.0;
+  // Pico FP32 (TFLOPS) por nombre de GPU; tabla de RTX comunes, conservador si no se conoce.
+  auto peakFp32 = [](const std::string& g) {
+    struct E { const char* name; double tflops; };
+    static const E kTable[] = {{"5090", 104.8}, {"5080", 56.3}, {"5070 Ti", 43.9}, {"5070", 30.9},
+                               {"4090", 82.6}, {"4080", 48.7}, {"4070 Ti", 40.1}, {"4070", 29.2},
+                               {"4060 Ti", 22.1}, {"4060", 15.1}, {"3090", 35.6}, {"3080", 29.8},
+                               {"3070", 20.3}, {"3060 Ti", 16.2}, {"3060", 12.7}, {"2080 Ti", 13.4},
+                               {"2080", 10.1}, {"2070", 7.5}, {"2060", 6.5}};
+    for (const E& e : kTable) if (g.find(e.name) != std::string::npos) return e.tflops;
+    return 10.0;
+  };
+  const double peak = peakFp32(st.gpu);
+  const double util = 0.25;  // central; rango honesto 10-40% en un path tracer memory-bound
+  const double cudaTflop = traceS * peak * util;              // acumulado, TFLOP
+  const double cudaTflopLo = traceS * peak * 0.10;
+  const double cudaTflopHi = traceS * peak * 0.40;
+  const double rtTflopEq = estRays * 512.0 * 10.0 / 1e12;    // acumulado, TFLOP-equivalente
+  const double tensorTflop = n.optixUsed ? double(pixels) * 25000.0 * 2.0 / 1e12 : 0.0;
   std::snprintf(buf, sizeof(buf), "Último render exportado: %ux%u, %u spp, %d rebotes máx\n", n.expW, n.expH,
                 n.expSpp, n.expBounces);
   out += buf;
@@ -119,19 +139,22 @@ std::string nerdStatsText(const UiStats& st) {
   }
   out += "  Cómputo acumulado de todo el render (estimado, modelo auditable):\n";
   std::snprintf(buf, sizeof(buf),
-                "    CUDA: ~%.4f PFLOP (rayos x 2000 FLOP/rayo), ~%.3f TFLOPS de promedio en el trazado\n",
-                cudaFlops / 1e15, traceS > 0 ? cudaFlops / traceS / 1e12 : 0.0);
+                "    CUDA: ~%.0f TFLOP acumulados (rango %.0f-%.0f; trazado %.1f s x pico FP32 %.1f TFLOPS x "
+                "utilización asumida 25%%, rango 10-40%%; equivale a ~%.0f FLOP/rayo), ~%.2f TFLOPS de "
+                "promedio en el trazado\n",
+                cudaTflop, cudaTflopLo, cudaTflopHi, traceS, peak,
+                estRays > 0 ? cudaTflop * 1e12 / estRays : 0.0, peak * util);
   out += buf;
   std::snprintf(buf, sizeof(buf),
-                "    RT: ~%.4f PFLOP-equivalente (rayos x 32 nodos x 10 ops), ~%.3f TFLOPS-eq de promedio, "
-                "~%.3g intersecciones/s\n",
-                rtOps / 1e15, traceS > 0 ? rtOps / traceS / 1e12 : 0.0, traceS > 0 ? estRays / traceS : 0.0);
+                "    RT: ~%.1f TFLOP-equivalente acumulados (rayos x 512 pasos de marcha/nodos x 10 ops), "
+                "~%.3f TFLOPS-eq de promedio, ~%.3g intersecciones/s\n",
+                rtTflopEq, traceS > 0 ? rtTflopEq / traceS : 0.0, traceS > 0 ? estRays / traceS : 0.0);
   out += buf;
   if (n.optixUsed) {
     std::snprintf(buf, sizeof(buf),
-                  "    Tensor: ~%.6f PFLOP (OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2), ~%.2f TFLOPS "
-                  "de promedio durante el denoiser\n",
-                  tensorFlops / 1e15, n.optixWallMs > 0 ? tensorFlops / (n.optixWallMs / 1000.0) / 1e12 : 0.0);
+                  "    Tensor: ~%.3f TFLOP acumulados (OptiX 1 pasada x píxeles x 25000 MAC/píxel x 2), "
+                  "~%.2f TFLOPS de promedio durante el denoiser\n",
+                  tensorTflop, n.optixWallMs > 0 ? tensorTflop / (n.optixWallMs / 1000.0) : 0.0);
     out += buf;
   } else {
     out += "    Tensor: sin uso en esta exportación (sin denoiser OptiX; DLSS no corre al exportar)\n";
