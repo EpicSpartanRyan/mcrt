@@ -70,7 +70,7 @@ std::vector<float> captureCompositeLinear(const VulkanContext& ctx, RenderTarget
   return out;
 }
 
-bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
+static bool exportPassesPsdInner(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
                      const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
                      PassCheck& check, std::string& error, const std::vector<float>* finalPhysical) {
   const uint32_t w = t.renderSize.width, h = t.renderSize.height;
@@ -415,6 +415,27 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
     return false;
   }
   return true;
+}
+
+
+// PARA CLAUDE (2026-12-21, crash de Bryan a 3840x2160): los vectores de pases a 4K suman GB en
+// RAM; un bad_alloc aqui cerraba la app sin guardar nada. Se captura y se reporta como error
+// de pases (el PNG ya va guardado antes, ver App::finishExport).
+bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
+                     const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
+                     PassCheck& check, std::string& error, const std::vector<float>* finalPhysical) {
+  try {
+    std::printf("[pases] leyendo pases y componiendo capas %ux%u...\n", t.renderSize.width, t.renderSize.height);
+    std::fflush(stdout);
+    const bool ok = exportPassesPsdInner(ctx, tracer, t, pp, cam, psdPath, exrPath, check, error, finalPhysical);
+    std::printf("[pases] %s\n", ok ? "PSD/EXR escritos" : error.c_str());
+    std::fflush(stdout);
+    return ok;
+  } catch (const std::exception& e) {
+    error = std::string("sin RAM para los pases a esta resolución (") + e.what() + ")";
+    std::fprintf(stderr, "[pases] excepcion: %s\n", e.what());
+    return false;
+  }
 }
 
 }  // namespace mcrt

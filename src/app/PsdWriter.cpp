@@ -71,6 +71,9 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
     return false;
   }
   const size_t n = size_t(w) * h;
+  if (!merged) { error = "sin imagen compuesta para el PSD"; return false; }
+  for (const PsdLayer& L : layers)
+    if (!L.rgb) { error = "capa PSD sin datos: " + L.name; return false; }
   // Datos de canal por capa: alfa (-1, opaco) + R G B
   std::vector<std::vector<uint8_t>> chans(layers.size() * 4);
   // PARA CLAUDE (2026-12-20, pedido de Bryan: cero píxeles afectados): los canales se comprimen
@@ -94,8 +97,12 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
     std::atomic<size_t> next{0};
     std::atomic<bool> failed{false};
     const size_t jobs = layers.size() * 3;
+    // PARA CLAUDE (2026-12-21, crash de Bryan a 3840x2160): cada hilo reserva el plano crudo
+    // (31 MiB a 4K) + su comprimido; con 24 hilos eso solo ya pasa de 1.5 GB transitorios sobre
+    // los ~2 GB de pases/utilidades en RAM y la app moria sin guardar (bad_alloc sin capturar).
+    // 8 hilos acotan el transitorio sin perder casi nada (mz_compress2 satura antes).
     const unsigned workers =
-        std::max(1u, std::min<unsigned>(unsigned(jobs), std::thread::hardware_concurrency()));
+        std::max(1u, std::min<unsigned>({unsigned(jobs), std::thread::hardware_concurrency(), 8u}));
     std::vector<std::thread> pool;
     for (unsigned t = 0; t < workers; ++t)
       pool.emplace_back([&] {
@@ -158,11 +165,14 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
     if (u.size() % 2) put16(li, 0);
     set32(li, extraAt, uint32_t(li.size() - extraAt - 4));
   }
-  for (const auto& d : chans) li.insert(li.end(), d.begin(), d.end());
-  while (li.size() % 4) li.push_back(0);
-
+  // PARA CLAUDE (2026-12-21, crash de Bryan a 3840x2160): antes todo el PSD se montaba en RAM
+  // tres veces (chans + li con copia de chans + o con copia de li y la compuesta): a 4K eso
+  // sumaba ~3 GB sobre los pases y la app moria sin guardar. Ahora se escribe en streaming:
+  // cabecera, info de capas, canales tal cual y la compuesta por planos, sin copias enteras.
+  uint64_t chansBytes = 0;
+  for (const auto& d : chans) chansBytes += d.size();
+  const uint64_t liSize = (li.size() + chansBytes + 3) & ~uint64_t(3);
   std::vector<uint8_t> o;
-  o.reserve(64 + li.size() + n * 12);
   o.insert(o.end(), {'8', 'B', 'P', 'S'});
   put16(o, 1);
   for (int i = 0; i < 6; ++i) o.push_back(0);
@@ -173,19 +183,35 @@ bool writePsd32(const std::string& path, uint32_t w, uint32_t h, const std::vect
   put16(o, 3);   // RGB
   put32(o, 0);   // modo de color
   put32(o, 0);   // recursos de imagen
-  put32(o, uint32_t(4 + 4 + 12 + li.size()));  // capas y máscaras
+  put32(o, uint32_t(4 + 4 + 12 + liSize));  // capas y máscaras
   put32(o, 0);   // info de capas vacía (las capas van en Lr32)
   put32(o, 0);   // máscara global
   o.insert(o.end(), {'8', 'B', 'I', 'M', 'L', 'r', '3', '2'});
-  put32(o, uint32_t(li.size()));
-  o.insert(o.end(), li.begin(), li.end());
-  // Imagen compuesta: sin comprimir, planos R, G, B
-  put16(o, 0);
-  for (int c = 0; c < 3; ++c)
-    for (size_t i = 0; i < n; ++i) putFloat(o, merged[i * 3 + c]);
+  put32(o, uint32_t(liSize));
 
   std::ofstream f(u8path(path), std::ios::binary);
-  if (!f.write(reinterpret_cast<const char*>(o.data()), std::streamsize(o.size()))) {
+  auto write = [&](const uint8_t* data, size_t size) {
+    return size == 0 || bool(f.write(reinterpret_cast<const char*>(data), std::streamsize(size)));
+  };
+  bool ok = write(o.data(), o.size()) && write(li.data(), li.size());
+  for (const auto& d : chans) ok = ok && write(d.data(), d.size());
+  const uint8_t pad[3] = {0, 0, 0};
+  ok = ok && write(pad, size_t(liSize - li.size() - chansBytes));
+  chans.clear();
+  chans.shrink_to_fit();
+  // Imagen compuesta: sin comprimir, planos R, G, B (por filas, sin montar el plano entero)
+  std::vector<uint8_t> row;
+  row.reserve(size_t(w) * 4 + 2);
+  put16(row, 0);
+  ok = ok && write(row.data(), row.size());
+  for (int c = 0; c < 3 && ok; ++c)
+    for (uint32_t y = 0; y < h && ok; ++y) {
+      row.clear();
+      for (uint32_t x = 0; x < w; ++x) putFloat(row, merged[(size_t(y) * w + x) * 3 + c]);
+      ok = write(row.data(), row.size());
+    }
+  f.flush();
+  if (!ok || !f) {
     error = "no se pudo escribir " + path;
     return false;
   }
