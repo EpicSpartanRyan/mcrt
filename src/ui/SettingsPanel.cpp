@@ -491,11 +491,13 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).");
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
     char exportText[64];
-    if (st.shotCount > 1) std::snprintf(exportText, sizeof(exportText), "Exportar PNGs (%d tomas)...", st.shotCount);
-    else std::snprintf(exportText, sizeof(exportText), "Exportar PNG...");
+    if (st.shotCount > 1)
+      std::snprintf(exportText, sizeof(exportText), "Exportar PNG + JPG (%d tomas)...", st.shotCount);
+    else
+      std::snprintf(exportText, sizeof(exportText), "Exportar PNG + JPG...");
     if (ImGui::Button(exportText)) req.exportPng = true;
     if (st.shotCount > 1 && ImGui::IsItemHovered())
-      ImGui::SetTooltip("Un PNG por toma, cada una con su cámara y sus ajustes:\n<nombre>_01_<toma>.png, <nombre>_02_<toma>.png...");
+      ImGui::SetTooltip("Un PNG y un JPG por toma, cada PNG con su cámara y sus ajustes:\n<nombre>_01_<toma>.png/.jpg, <nombre>_02_<toma>.png/.jpg...");
     ImGui::SameLine();
     if (ImGui::Button("Captura rápida")) req.quickScreenshot = true;
     ImGui::EndDisabled();
