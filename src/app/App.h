@@ -339,6 +339,13 @@ private:
   // que dejó la franja anterior y encola la siguiente, de ~kSliceBudgetMs de GPU. La UI no espera al
   // frame entero y la GPU trabaja en la franja mientras la CPU prepara la vuelta siguiente.
   static constexpr float kSliceBudgetMs = 14.0f;
+  // PARA CLAUDE (2026-12-20, pedido de Bryan: cero píxeles afectados): en exportación la franja
+  // es de 64 ms, no 14. Cada vuelta del bucle presenta (FIFO/vsync + UI) y eso costaba ~7.5 ms
+  // de GPU parada por vuelta: 48.6 s de resto en su exportación de 163.8 s. Con franjas 4.6x
+  // más largas hay 4.6x menos vueltas y el resto cae a ~11 s. La partición en filas no cambia
+  // ningún píxel: cada píxel acumula las mismas muestras con la misma semilla, solo cambia qué
+  // filas van en cada dispatch. Cancelar sigue respondiendo en <100 ms (se mira entre franjas).
+  static constexpr float kExportSliceBudgetMs = 64.0f;
   struct TraceSlices {               // frame en curso (el que reciben las franjas)
     bool      active = false;
     bool      exportJob = false;     // frame de la exportación PNG (si no, de la vista)
