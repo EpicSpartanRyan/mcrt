@@ -489,6 +489,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "Y un EXR multicapa (half) que Krita abre ya reconstruido. Con OptiX, capas OptiX (+)/(-) con su diferencia;\n"
          "con bloom, su capa. El look del PNG va en un .cube + .ocio (Krita: Gestión de LUT, solo en pantalla).\n"
          "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).");
+    ImGui::Checkbox("Nombre de la toma en una esquina", &s.exportShotName);
+    help("Quema el nombre de la toma activa en la esquina inferior izquierda del PNG y el JPG, para\n"
+         "preseleccionar de un vistazo. Los pases PSD/EXR salen limpios, sin el nombre.");
     ImGui::BeginDisabled(!st.hasScene || st.exporting);
     char exportText[64];
     if (st.shotCount > 1)

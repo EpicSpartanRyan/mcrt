@@ -151,6 +151,7 @@ struct RenderSettings {
   int exportWidth = 1920, exportHeight = 1080, exportSamples = 512;
   bool exportMetadata = true;  // ajustes dentro del PNG (arrastrarlo a mcrt restaura el render)
   bool exportPasses = true;    // PSD de 32 bits con los pases de luz junto al PNG
+  bool exportShotName = false; // nombre de la toma quemado en una esquina del PNG/JPG (preselección)
 
   // --- Conversión ---
   bool        offlineConversion = false;
