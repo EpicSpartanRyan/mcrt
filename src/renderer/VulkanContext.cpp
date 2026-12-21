@@ -167,6 +167,14 @@ bool VulkanContext::init(const ContextCreateInfo& info, std::string& error) {
   }
   std::sort(instExtStr.begin(), instExtStr.end());
   instExtStr.erase(std::unique(instExtStr.begin(), instExtStr.end()), instExtStr.end());
+  // Log de diagnostico (preview HDR, 2026-12-21): que extensiones de instancia van
+  // habilitadas de verdad. En el log de Bryan no salio la linea de filtrado de
+  // VK_EXT_swapchain_colorspace, o sea que nadie la pidio y nunca estuvo activa;
+  // los formatos HDR enumerados no prueban lo contrario (el driver los lista
+  // aunque la extension no este habilitada).
+  std::printf("[vulkan] extensiones de instancia habilitadas:");
+  for (auto& s : instExtStr) std::printf(" %s", s.c_str());
+  std::printf("\n");
   std::vector<const char*> instExt;
   for (auto& s : instExtStr) instExt.push_back(s.c_str());
 
@@ -563,10 +571,34 @@ bool Swapchain::create(VulkanContext& ctx, VkSurfaceKHR surface, uint32_t width,
   sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   sci.preTransform = caps.currentTransform;
-  sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-  if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+  // PARA CLAUDE (2026-12-21, Bryan, segunda vuelta): con el swapchain ya SDR
+  // (B8G8R8A8_UNORM + SRGB_NONLINEAR confirmado en su log) el slider de brillo SDR
+  // de Windows seguia sin mover la preview ni un pixel, solo el marco. Formal:
+  // UNORM+SRGB_NONLINEAR es el swapchain SDR canonico y cambiar el tier a _SRGB
+  // NO esta apoyado: el blit a un formato _SRGB codifica sRGB sobre la gamma 2.2
+  // que ya aplica post.comp (doble gamma, preview distinta del PNG). La extension
+  // VK_EXT_swapchain_colorspace tampoco era la causa: en su log no aparece la linea
+  // de filtrado (nadie la pidio; ni NGX ni GLFW) y el driver enumera formatos HDR
+  // aunque la extension no este habilitada (solo usarlos exige habilitarla).
+  // Lo que queda: la ventana salta la composicion de DWM (MPO / independent flip:
+  // compositeAlpha OPAQUE + FIFO + alfa=1 en todo el frame la hacen elegible) y con
+  // ella el escalado al nivel de blanco SDR que si recibe el visor del PNG; o un
+  // filtro RTX HDR de la NVIDIA App sobre mcrt.exe, cuya firma es identica (slider
+  // sin efecto) y que ningun codigo puede apagar. PRE_MULTIPLIED obliga a DWM a
+  // componer la ventana (no puede asumir opaca): con alfa=1 el resultado es el
+  // mismo pixel, pero por el camino SDR compuesto. Si aun asi el slider no la
+  // mueve, es RTX HDR/filtro externo, no el swapchain.
+  if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR)
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+  else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+  else
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
   sci.presentMode = mode;
+  if (changed)
+    std::printf("[vulkan] present: modo %d, compositeAlpha 0x%x (soportados 0x%x), imagenes %u\n",
+                int(mode), unsigned(sci.compositeAlpha), unsigned(caps.supportedCompositeAlpha),
+                imageCount);
   sci.clipped = VK_TRUE;
   sci.oldSwapchain = old;
   VK_CHECK(vkCreateSwapchainKHR(ctx.device, &sci, nullptr, &handle));
