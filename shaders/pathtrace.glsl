@@ -195,16 +195,44 @@ float coneTexelDensity(uint tri) {
   float wArea = length(cross(b.pos - a.pos, c.pos - a.pos));
   return sqrt(uvArea / max(wArea, 1e-12));
 }
+// PARA CLAUDE (bordes grises + grid en lava, 2026-12-20, captura de Bryan): la huella
+// anisotrópica es un rectángulo alineado a los ejes UV y en las esquinas de un bloque
+// cruzaba el borde de la casilla del atlas, muestreando la casilla vecina (gris de piedra
+// junto al tronco, líneas de rejilla entre bloques de lava). Corrección: gradientes
+// acotados a media casilla y UV remetida media huella dentro de la casilla, para que
+// ningún tap anisotrópico salga de ella. La casilla sale del rectángulo de caras
+// fusionadas o, si no, de la caja UV del triángulo (la cara de un bloque la llena).
+vec4 coneTileRect(uint tri) {
+  uint word = triMaterial[tri];
+  uint tile = word >> 16;
+  if (tile != 0u && materials[word & TRI_MATERIAL_MASK].emitMode == EMIT_NONE) {
+    vec4 rect = TileRectBuf(fu.sceneAddr.zw).r[tile - 1u];
+    return vec4(rect.xy, abs(rect.zw));
+  }
+  vec2 u0 = vertexUV(vtx(indices[tri * 3u + 0u]));
+  vec2 u1 = vertexUV(vtx(indices[tri * 3u + 1u]));
+  vec2 u2 = vertexUV(vtx(indices[tri * 3u + 2u]));
+  vec2 lo = min(u0, min(u1, u2)), hi = max(u0, max(u1, u2));
+  return vec4(lo, hi - lo);
+}
 void coneGradients(uint tri, vec3 ng, vec3 rd, float footprint, out vec2 ddx, out vec2 ddy) {
   float density = coneTexelDensity(tri);
   float slant = 1.0 / clamp(abs(dot(ng, rd)), 1.0 / 16.0, 1.0);
   float minor = max(footprint, 1e-6) * density;
-  ddx = vec2(minor * slant, 0.0);
-  ddy = vec2(0.0, minor);
+  vec2 cap = coneTileRect(tri).zw * 0.5;  // la huella nunca supera media casilla
+  ddx = vec2(min(minor * slant, cap.x), 0.0);
+  ddy = vec2(0.0, min(minor, cap.y));
+}
+vec2 coneClampUV(uint tri, vec2 uv, vec2 ddx, vec2 ddy) {
+  vec4 rect = coneTileRect(tri);
+  vec2 inset = vec2(ddx.x, ddy.y) * 0.5;  // media huella: los taps quedan dentro
+  vec2 lo = rect.xy + inset, hi = rect.xy + rect.zw - inset;
+  return clamp(uv, min(lo, hi), max(lo, hi));
 }
 vec4 texelCone(Material m, uint tri, vec3 ng, vec3 rd, float footprint, vec2 uv) {
   vec2 ddx, ddy;
   coneGradients(tri, ng, rd, footprint, ddx, ddy);
+  uv = coneClampUV(tri, uv, ddx, ddy);
   return textureGrad(textures[nonuniformEXT(m.texture)], uv, ddx, ddy) * m.baseColor;
 }
 
@@ -352,8 +380,9 @@ Surface makeSurface(Material m, uint tri, vec2 bary, vec2 uv, vec3 ng, bool fron
   if (m.pbr == 0u) return s;
   vec2 cdx, cdy;
   coneGradients(tri, ng, -wo, footprint, cdx, cdy);  // mismos gradientes que el color (ray cones)
-  vec4 nm = textureGrad(textures[nonuniformEXT(m.normalTex)], uv, cdx, cdy);
-  vec4 sp = textureGrad(textures[nonuniformEXT(m.specTex)], uv, cdx, cdy);
+  vec2 cuv = coneClampUV(tri, uv, cdx, cdy);  // sin bleeding de la casilla vecina del atlas
+  vec4 nm = textureGrad(textures[nonuniformEXT(m.normalTex)], cuv, cdx, cdy);
+  vec4 sp = textureGrad(textures[nonuniformEXT(m.specTex)], cuv, cdx, cdy);
   ao = mix(1.0, nm.b, fu.pbrParams.z);
   s.albedo *= ao;
   vec3 dpdu, dpdv;
