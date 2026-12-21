@@ -2,6 +2,7 @@
 // posición y ángulo y un override opcional de los ajustes sobre la configuración global.
 #include "app/App.h"
 #include "app/AppPaths.h"
+#include "app/UiSounds.h"
 #include "convert/Process.h"
 
 #include <GLFW/glfw3.h>
@@ -88,6 +89,7 @@ void App::addShot() {
   shots_.push_back(std::move(s));
   activeShot_ = int(shots_.size()) - 1;  // lo que se cambie ahora va a su override
   shotsDirty_ = true;
+  if (uiSounds_) playUiSound(UiSound::Shutter);
 }
 
 void App::deleteShot(int i) {

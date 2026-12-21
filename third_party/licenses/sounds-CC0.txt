@@ -1,0 +1,16 @@
+Bundled UI sounds (embedded in mcrt.exe, see src/app/UiSoundsData.h)
+
+  shutter (camera shutter, played when a shot is saved)
+    SecureSubset, Freesound https://freesound.org/people/SecureSubset/sounds/784946/
+  writing (mechanical pencil on paper, played when a preset is saved manually)
+    Tomoyo Ichijouji, Freesound https://freesound.org/people/Tomoyo%20Ichijouji/sounds/211247/
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The authors have dedicated these works to the public domain by waiving all of
+their rights to the works worldwide under copyright law, including all related
+and neighboring rights, to the extent allowed by law. You can copy, modify,
+distribute and perform the works, even for commercial purposes, all without
+asking permission. Attribution is not required; it is given here as a courtesy.
+The embedded copies are downmixed/resampled (mono 22050 Hz) from the originals.
