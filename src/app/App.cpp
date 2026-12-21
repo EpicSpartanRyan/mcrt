@@ -768,9 +768,10 @@ void App::openZoneSelector(ZoneSelector::Kind kind, const std::string& path) {
     z.world.dimension = "overworld";
     if (z.info.ok) {
       z.rect = BlockRect{z.info.spawnX - 48, z.info.spawnZ - 48, z.info.spawnX + 48, z.info.spawnZ + 48};
-      // Rango Y por defecto alrededor del spawn: evita convertir la columna entera (-64..320)
+      // PARA CLAUDE: maxY por defecto = altura maxima (320), no spawn+60, para que
+      // nada alto salga cortado al cargar un zip (Bryan, 2026-12-21).
       z.world.minY = std::max(-64, z.info.spawnY - 40);
-      z.world.maxY = std::min(320, z.info.spawnY + 60);
+      z.world.maxY = 320;
       z.fitSelection = true;  // empezar mirando el spawn, no el mundo entero
       mapBuilder_.startWorld(tool, path, z.world.dimension);
     }

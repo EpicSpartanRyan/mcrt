@@ -672,7 +672,9 @@ void App::registerMcpTools() {
              if (!info.ok) return {{"error", "Mundo no válido: " + info.error}};
              WorldSelection sel;
              sel.minY = std::max(-64, info.spawnY - 40);
-             sel.maxY = std::min(320, info.spawnY + 60);
+             // PARA CLAUDE: maxY por defecto = altura maxima (320), no spawn+60,
+             // para que nada alto salga cortado (Bryan, 2026-12-21).
+             sel.maxY = 320;
              json w = args.value("world", json::object());
              const int cx = w.value("center_x", info.spawnX), cz = w.value("center_z", info.spawnZ);
              const int radius = std::clamp(w.value("radius", 48), 1, 1000000);
