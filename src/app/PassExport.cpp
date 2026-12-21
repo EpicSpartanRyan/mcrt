@@ -28,9 +28,51 @@ std::string passesExrPath(const std::string& pngPath) {
   return p.substr(0, p.size() - 4) + ".exr";
 }
 
+
+std::vector<float> captureCompositeLinear(const VulkanContext& ctx, RenderTarget& t, const gpu::PostParams& pp) {
+  const uint32_t w = t.renderSize.width, h = t.renderSize.height;
+  const size_t n = size_t(w) * h;
+  std::vector<float> out(n * 3, 0.0f);
+  if (pp.inputScale > 0.0f && t.optixOut.image) {
+    std::vector<float> dn;
+    readImageFloat4(ctx, t.optixOut, dn);
+    for (size_t i = 0; i < n; ++i)
+      for (int c = 0; c < 3; ++c) out[i * 3 + c] = dn[i * 4 + c] * pp.inputScale;
+  } else {
+    std::vector<float> img;
+    readImageFloat4(ctx, t.accum, img);
+    for (size_t i = 0; i < n; ++i) {
+      const float cnt = img[i * 4 + 3] > 0.0f ? img[i * 4 + 3] : 1.0f;
+      for (int c = 0; c < 3; ++c) out[i * 3 + c] = img[i * 4 + c] / cnt;
+    }
+  }
+  const float ex = std::exp2(pp.exposure);
+  if (pp.bloomIntensity > 0.0f && t.bloomUp[0].image) {
+    std::vector<float> bl;
+    readImageFloat4(ctx, t.bloomUp[0], bl);
+    const int bw = int(t.bloomUp[0].extent.width), bh = int(t.bloomUp[0].extent.height);
+    const float k = pp.bloomIntensity / ex;
+    for (uint32_t y = 0; y < h; ++y)
+      for (uint32_t x = 0; x < w; ++x) {
+        const float fx = (float(x) + 0.5f) / float(w) * bw - 0.5f, fy = (float(y) + 0.5f) / float(h) * bh - 0.5f;
+        const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+        const float ax = fx - float(x0), ay = fy - float(y0);
+        auto at = [&](int xx, int yy, int c) {
+          xx = std::clamp(xx, 0, bw - 1), yy = std::clamp(yy, 0, bh - 1);
+          return bl[(size_t(yy) * bw + xx) * 4 + c];
+        };
+        for (int c = 0; c < 3; ++c)
+          out[(size_t(y) * w + x) * 3 + c] +=
+              ((at(x0, y0, c) * (1 - ax) + at(x0 + 1, y0, c) * ax) * (1 - ay) +
+               (at(x0, y0 + 1, c) * (1 - ax) + at(x0 + 1, y0 + 1, c) * ax) * ay) * k;
+      }
+  }
+  return out;
+}
+
 bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
                      const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
-                     PassCheck& check, std::string& error, std::vector<float>* finalDofRgba) {
+                     PassCheck& check, std::string& error, const std::vector<float>* finalPhysical) {
   const uint32_t w = t.renderSize.width, h = t.renderSize.height;
   if (t.outputSize.width != w || t.outputSize.height != h) {
     error = "la imagen final y los pases tienen tamaños distintos";
@@ -209,8 +251,10 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
       L.name = names[k];
       L.rgb = util[order[k]].data();
       L.visible = false;
-      if (order[k] == 3) L.alpha = depthAlpha.data();       // Profundidad: cielo transparente
-      if (order[k] == 4) L.alpha = dofAlpha.data();         // dof: alfa = cantidad de blur (Krita)
+      if (order[k] == 3) L.alpha = depthAlpha.data();       // Profundidad: cielo transparente (RGB 0 ahi)
+      // PARA CLAUDE (2026-12-21, Bryan): la capa dof va SIN alfa. Con alfa=cantidad de blur, el foco
+      // tenia alfa 0 y RGB 0.5 y Krita avisaba "zero alpha, non-zero color" y alteraba pixeles.
+      // El alfa de blur ahora vive en la capa visible "DOF final" de arriba (premultiplicado en EXR).
       layers.push_back(L);
     }
   }
@@ -289,105 +333,53 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
     check.bloom = true;
   }
 
-  // PARA CLAUDE (2026-12-21, Bryan): el PNG final SI lleva DOF como la preview, pero los pases
-  // salen nitidos. Sin segundo trace: compuesto en CPU sobre el lineal (antes del tonemap, como la
-  // lente) con piramide de promedios 2x2 y radio = CoC/2 por pixel (misma formula que las guias).
-  // Es gather por niveles, no bokeh fisico: en oclusiones primer plano/fondo puede sangrar un poco,
-  // pero el ratio y el foco son los de la preview y cuesta O(n log n) en vez de duplicar el render.
-  std::vector<float> finalDof;
-  if (cam.lensRadius > 0.0f) {
-    struct Level { uint32_t w, h; std::vector<float> rgb; };
-    std::vector<Level> pyr;
-    pyr.push_back({w, h, composite});
-    while (pyr.back().w > 1 || pyr.back().h > 1) {
-      const Level& s0 = pyr.back();
-      Level lv{std::max(1u, (s0.w + 1) / 2), std::max(1u, (s0.h + 1) / 2), {}};
-      lv.rgb.assign(size_t(lv.w) * lv.h * 3, 0.0f);
-      for (uint32_t y = 0; y < lv.h; ++y)
-        for (uint32_t x = 0; x < lv.w; ++x) {
-          float acc[3] = {0, 0, 0};
-          int cnt = 0;
-          for (int dy = 0; dy < 2; ++dy)
-            for (int dx = 0; dx < 2; ++dx) {
-              const uint32_t qx = std::min(2 * x + dx, s0.w - 1), qy = std::min(2 * y + dy, s0.h - 1);
-              for (int c = 0; c < 3; ++c) acc[c] += s0.rgb[(size_t(qy) * s0.w + qx) * 3 + c];
-              ++cnt;
-            }
-          for (int c = 0; c < 3; ++c) lv.rgb[(size_t(y) * lv.w + x) * 3 + c] = acc[c] / float(cnt);
-        }
-      pyr.push_back(std::move(lv));
-      if (pyr.size() > 12) break;
-    }
-    auto sample = [&](int li, float fx, float fy, float* out) {
-      const Level& lv = pyr[size_t(std::clamp(li, 0, int(pyr.size()) - 1))];
-      const float sx = std::clamp(fx * float(lv.w) - 0.5f, 0.0f, float(lv.w - 1));
-      const float sy = std::clamp(fy * float(lv.h) - 0.5f, 0.0f, float(lv.h - 1));
-      const uint32_t x0 = uint32_t(sx), y0 = uint32_t(sy);
-      const uint32_t x1 = std::min(x0 + 1, lv.w - 1), y1 = std::min(y0 + 1, lv.h - 1);
-      const float ax = sx - float(x0), ay = sy - float(y0);
+  // PARA CLAUDE (2026-12-21, Bryan): el blur compuesto en CPU (piramide gather) se veia feo
+  // comparado con la preview. Fuera: el PNG sale de un trace FISICO con lente (segunda fase de la
+  // exportacion en App/Headless) y esa misma imagen entra aqui como capa visible enmascarada.
+  // Arriba: si hay trace fisico, la capa visible "DOF final" enmascarada por el alfa dof
+  // (0 en el foco, 1 en blur maximo): al abrir el PSD/EXR ya se ve el DOF de la preview sin
+  // tocar nada en Krita/Photoshop, y el slider de ratio es la opacidad de esta capa
+  // (100% = preview, 0% = pases nitidos). En EXR va premultiplicada (alfa 0 => RGB 0, sin el
+  // aviso de Krita); en PSD va recta, como espera Photoshop. Sin trace fisico (DOF apagado),
+  // arriba oculta la imagen final del PNG en lineal, como antes.
+  std::vector<float> fin, finPremult;
+  const bool hasPhysical = finalPhysical && finalPhysical->size() == n * 3;
+  if (hasPhysical) {
+    fin = *finalPhysical;
+    finPremult.assign(n * 3, 0.0f);
+    for (size_t i = 0; i < n; ++i)
+      for (int c = 0; c < 3; ++c) finPremult[i * 3 + c] = fin[i * 3 + c] * dofAlpha[i];
+    PsdLayer top;
+    top.name = "DOF final (slider: opacidad)";
+    top.rgb = fin.data();
+    top.rgbPremult = finPremult.data();
+    top.alpha = dofAlpha.data();
+    top.visible = true;
+    layers.push_back(top);
+  } else {
+    std::vector<uint8_t> ldr;
+    readImageRgba(ctx, t.ldr, ldr);
+    fin.assign(n * 3, 0.0f);
+    for (size_t i = 0; i < n; ++i)
       for (int c = 0; c < 3; ++c) {
-        auto at = [&](uint32_t xx, uint32_t yy) { return lv.rgb[(size_t(yy) * lv.w + xx) * 3 + c]; };
-        out[c] = (at(x0, y0) * (1 - ax) + at(x1, y0) * ax) * (1 - ay) +
-                 (at(x0, y1) * (1 - ax) + at(x1, y1) * ax) * ay;
+        const float v = ldr[i * 4 + c] / 255.0f;
+        fin[i * 3 + c] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
       }
-    };
-    finalDof.assign(n * 4, 1.0f);
-    const float ex2 = std::exp2(pp.exposure);
-    auto rows = [&](uint32_t y0, uint32_t y1) {
-      for (uint32_t y = y0; y < y1; ++y)
-        for (uint32_t x = 0; x < w; ++x) {
-          const size_t i = size_t(y) * w + x;
-          const float z = depthZ[i];
-          const float rel = z > 0.0f ? std::fabs(z - dofFocus) / z : 1.0f;
-          const float radius = cam.lensRadius * rel / dofFocus * dofFocalPx;  // CoC/2 en px
-          glm::vec3 c(composite[i * 3], composite[i * 3 + 1], composite[i * 3 + 2]);
-          if (radius > 0.5f) {
-            const float level = std::clamp(std::log2(radius), 0.0f, float(pyr.size() - 1));
-            const int l0 = int(level);
-            float a3[3], b3[3];
-            sample(l0, (float(x) + 0.5f) / float(w), (float(y) + 0.5f) / float(h), a3);
-            sample(l0 + 1, (float(x) + 0.5f) / float(w), (float(y) + 0.5f) / float(h), b3);
-            const float t = level - float(l0);
-            const float mixK = std::clamp((radius - 0.5f) / 1.5f, 0.0f, 1.0f);
-            for (int ch = 0; ch < 3; ++ch)
-              c[ch] = glm::mix(c[ch], glm::mix(a3[ch], b3[ch], t), mixK);
-          }
-          const glm::vec3 o = postLook(pp, c * ex2);
-          finalDof[i * 4] = o.x, finalDof[i * 4 + 1] = o.y, finalDof[i * 4 + 2] = o.z;
-        }
-    };
-    const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
-    std::vector<std::thread> pool;
-    for (unsigned tI = 0; tI < workers; ++tI)
-      pool.emplace_back(rows, h * tI / workers, h * (tI + 1) / workers);
-    for (auto& th : pool) th.join();
-    if (finalDofRgba) *finalDofRgba = finalDof;
+    PsdLayer top;
+    top.name = "Final mcrt";
+    top.rgb = fin.data();
+    top.visible = false;
+    layers.push_back(top);
   }
 
-  // Arriba, oculta, la imagen final del PNG pasada a lineal: al abrir se ve la reconstruida, sin tocar nada
+  // Look (LUT): la reconstruccion nitida con el LUT contra el post nitido de esta fase.
   std::vector<uint8_t> ldr;
   readImageRgba(ctx, t.ldr, ldr);
-  std::vector<float> fin(n * 3);
-  for (size_t i = 0; i < n; ++i)
-    for (int c = 0; c < 3; ++c) {
-      const float v = finalDof.empty() ? ldr[i * 4 + c] / 255.0f : finalDof[i * 4 + c];
-      fin[i * 3 + c] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
-    }
-  PsdLayer top;
-  top.name = "Final mcrt";
-  top.rgb = fin.data();
-  top.visible = false;
-  layers.push_back(top);
-
-  // Look (LUT): la reconstrucción con el LUT debe dar el PNG (con DOF, el PNG va desenfocado y esta
-  // comparación mide nitido-vs-desenfocado: no es error del look). Se mide el port exacto y el LUT interpolado.
   const std::vector<float> lut = buildLookLut(pp);
   double sumExact = 0.0, sumLut = 0.0;
   for (size_t i = 0; i < n; ++i) {
     const glm::vec3 c(composite[i * 3], composite[i * 3 + 1], composite[i * 3 + 2]);
-    const glm::vec3 png = finalDof.empty()
-                              ? glm::vec3(ldr[i * 4] / 255.0f, ldr[i * 4 + 1] / 255.0f, ldr[i * 4 + 2] / 255.0f)
-                              : glm::vec3(finalDof[i * 4], finalDof[i * 4 + 1], finalDof[i * 4 + 2]);
+    const glm::vec3 png(ldr[i * 4] / 255.0f, ldr[i * 4 + 1] / 255.0f, ldr[i * 4 + 2] / 255.0f);
     const glm::vec3 e = glm::abs(postLook(pp, c * ex) - png) * 255.0f;
     const glm::vec3 l = glm::abs(applyLookLut(lut, c) - png) * 255.0f;
     check.lookExactMax = std::max(check.lookExactMax, std::max(e.x, std::max(e.y, e.z)));
@@ -398,13 +390,13 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
   check.lookExactMean = float(sumExact / double(n * 3));
   check.lookLutMean = float(sumLut / double(n * 3));
 
-  if (!writePsd32(psdPath, w, h, layers, composite.data(), error)) return false;
+  if (!writePsd32(psdPath, w, h, layers, hasPhysical ? fin.data() : composite.data(), error)) return false;
   if (exrPath.empty()) return true;
-  std::vector<ExrLayer> exl = {{"", composite.data(), "normal", false}};
+  std::vector<ExrLayer> exl = {{"", hasPhysical ? fin.data() : composite.data(), "normal", false}};
   for (const PsdLayer& L : layers) {
     ExrLayer e;
     e.name = L.name;
-    e.rgb = L.rgb;
+    e.rgb = L.rgbPremult ? L.rgbPremult : L.rgb;  // EXR premultiplicado: alfa 0 => RGB 0
     e.op = std::memcmp(L.blend, "lddg", 4) == 0 ? "add" : std::memcmp(L.blend, "fsub", 4) == 0 ? "subtract" : "normal";
     e.visible = L.visible;
     e.alpha = L.alpha;

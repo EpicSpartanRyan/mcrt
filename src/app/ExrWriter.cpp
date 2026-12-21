@@ -53,6 +53,7 @@ struct Chan {
   std::string  name;
   const float* src;  // primer valor
   size_t       stride = 3;
+  const float* alpha = nullptr;  // si alfa==0, el RGB sale 0 (Krita avisa y altera lo contrario)
 };
 
 }  // namespace
@@ -68,9 +69,9 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
         error = "nombre de canal EXR demasiado largo: " + n;
         return false;
       }
-      ch.push_back({n, L.rgb + c, 3});
+      ch.push_back({n, L.rgb + c, 3, L.alpha});
     }
-    if (L.alpha) ch.push_back({(L.name.empty() ? std::string() : asciiName(L.name) + ".") + "A", L.alpha, 1});
+    if (L.alpha) ch.push_back({(L.name.empty() ? std::string() : asciiName(L.name) + ".") + "A", L.alpha, 1, nullptr});
   }
   std::sort(ch.begin(), ch.end(), [](const Chan& a, const Chan& b) { return a.name < b.name; });
 
@@ -136,7 +137,9 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
         for (uint32_t y = y0; y < y1; ++y)
           for (const Chan& c : ch)
             for (uint32_t x = 0; x < w; ++x) {
-              const uint16_t hv = uint16_t(glm::packHalf1x16(c.src[(size_t(y) * w + x) * c.stride]));
+              const size_t px = size_t(y) * w + x;
+              const float v = (c.alpha && c.alpha[px] == 0.0f) ? 0.0f : c.src[px * c.stride];
+              const uint16_t hv = uint16_t(glm::packHalf1x16(v));
               raw.push_back(uint8_t(hv));
               raw.push_back(uint8_t(hv >> 8));
             }

@@ -11,7 +11,9 @@ struct PsdLayer {
   const float* rgb = nullptr;  // w*h*3, lineal
   char         blend[5] = "norm";  // "norm" normal, "lddg" sobreexponer lineal (añadir), "fsub" restar
   bool         visible = true;
-  const float* alpha = nullptr;  // w*h opcional (nullptr = opaco); dof/profundidad: cielo transparente
+  const float* alpha = nullptr;  // w*h opcional (nullptr = opaco); profundidad: cielo transparente
+  const float* rgbPremult = nullptr;  // opcional: RGB ya multiplicado por alfa, solo para el EXR
+                                      // (Krita avisa y altera pixeles con alfa 0 y color no nulo)
 };
 
 // Las capas van de abajo arriba. 'merged' (w*h*3) es la imagen compuesta que ven los lectores sin capas.

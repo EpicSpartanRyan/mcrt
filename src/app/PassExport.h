@@ -32,12 +32,16 @@ std::string passesPsdPath(const std::string& pngPath);
 // está vacío, el EXR multicapa (imagen principal = suma de los pases, HDR antes del tonemap)
 // 'pp' = los parámetros con los que se hizo el post del PNG (fuente, exposición, bloom, tonemapper...).
 // Junto al EXR escribe también <base>_look.cube y <base>.ocio (el look del PNG para OCIO).
-// 'finalDofRgba' (opcional): si hay DOF, sale relleno con el PNG final CON desenfoque (RGBA flotante
-// tonemapeado, w*h*4) compuesto en CPU desde los pases nitidos + profundidad, para guardarlo como PNG/JPG
-// sin un segundo trace. Los pases PSD/EXR salen nitidos; el blur del PNG y la mascara dof son el mismo CoC.
+// 'finalPhysical' (opcional): imagen lineal w*h*3 del trace FISICO con lente (el mismo que dio el
+// PNG, calidad preview). Si viene, entra como capa visible arriba enmascarada por el alfa dof:
+// al abrir el PSD/EXR ya se ve el DOF sin tocar nada, y el slider es la opacidad de esa capa
+// (100% = DOF de la preview, 0% = reconstruccion nitida de los pases).
 bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
                      const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
-                     PassCheck& check, std::string& error, std::vector<float>* finalDofRgba = nullptr);
+                     PassCheck& check, std::string& error, const std::vector<float>* finalPhysical = nullptr);
+// Lineal que entra al tonemap (acumulado u OptiX, + bloom), w*h*3: para capturar el trace fisico
+// antes de re-trazar estenopeico los pases. 'pp' = parametros del post ya hecho sobre 't'.
+std::vector<float> captureCompositeLinear(const VulkanContext& ctx, RenderTarget& t, const gpu::PostParams& pp);
 // "foto.png" -> "foto_pases.exr"
 std::string passesExrPath(const std::string& pngPath);
 
