@@ -324,8 +324,23 @@ int runHeadless(const HeadlessOptions& o) {
                                  ? exportMetadataText(settings, cam, pathToUtf8(fs::absolute(u8path(o.input))), zoneKey, "")
                                  : std::string();
     std::string jpgPath, jpgErr;
-    if (saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
-                             DitherMode(int(settings.exportDither)))) {
+    // Con pases: capas nitidas, PNG final con DOF compuesto (ver App::finishExport).
+    PassCheck pc;
+    std::vector<float> finalDof;
+    bool psdOk = false;
+    std::string perr;
+    const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
+    if (o.passes)
+      psdOk = exportPassesPsd(ctx, tracer, target, makePostParams(settings, src),
+                              PassCamera{settings.focusDistance, settings.fov, passLensRadius, settings.apertureRatio, cam.right(),
+                                         glm::normalize(glm::cross(cam.right(), cam.forward())), cam.forward()},
+                              psd, exr, pc, perr, &finalDof);
+    const bool savedPng = finalDof.empty()
+                              ? saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
+                                                   DitherMode(int(settings.exportDither)))
+                              : saveFloatPngAndJpg(finalDof, target.outputSize.width, target.outputSize.height, o.output,
+                                                   err, meta, jpgPath, jpgErr, {}, DitherMode(int(settings.exportDither)));
+    if (savedPng) {
       std::printf("[headless] %s%s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n",
                   o.output.c_str(), jpgPath.empty() ? "" : (" + " + jpgPath).c_str(), o.width, o.height, done, secs,
                   gpuMs / float(done), src == PostSource::Optix ? ", OptiX" : "");
@@ -335,20 +350,14 @@ int runHeadless(const HeadlessOptions& o) {
       std::fprintf(stderr, "ERROR: %s\n", err.c_str());
     }
     if (o.passes && rc == 0) {
-      PassCheck pc;
-      const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
-      if (exportPassesPsd(ctx, tracer, target, makePostParams(settings, src),
-                      PassCamera{settings.focusDistance, settings.fov, passLensRadius, settings.apertureRatio, cam.right(),
-                                 glm::normalize(glm::cross(cam.right(), cam.forward())), cam.forward()},
-                      psd, exr, pc, err)) {
+      if (psdOk) {
         std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)%s%s\n", psd.c_str(), exr.c_str(),
                     pc.maxErr, pc.relErr, pc.optix ? "; capas OptiX (+/-)" : "", pc.bloom ? "; capa Bloom" : "");
         std::printf("[look] reconstrucción vs PNG (niveles 0..255): post en CPU máx %.2f media %.3f; LUT .cube máx %.2f "
                     "media %.3f\n",
                     pc.lookExactMax, pc.lookExactMean, pc.lookLutMax, pc.lookLutMean);
-      }
-      else
-        std::fprintf(stderr, "[pases] PSD no exportado: %s\n", err.c_str()), rc = 1;
+      } else
+        std::fprintf(stderr, "[pases] PSD no exportado: %s\n", perr.c_str()), rc = 1;
     }
     tracer.destroyTarget(target);
     optix.destroy();

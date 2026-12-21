@@ -659,9 +659,9 @@ void drawSettingsPanel(RenderSettings& s, Camera& cam, const UiStats& st, UiRequ
          "Y un EXR multicapa (half) que Krita abre ya reconstruido. Con OptiX, capas OptiX (+)/(-) con su diferencia;\n"
          "con bloom, su capa. El look del PNG va en un .cube + .ocio (Krita: Gestión de LUT, solo en pantalla).\n"
          "Para el PNG final tras editar: exporta desde Krita a EXR y arrástralo a mcrt (aplica el look y guarda _look.png).\n"
-         "Con pases, todo sale NÍTIDO (también el PNG): el desenfoque lo pone en post la capa dof, profundidad relativa\n"
-         "al cuadro (cerca blanco, lejos negro, cielo transparente), con sidecars _dof.png/_ao.png de 16 bits y _dof.txt\n"
-         "con el valor del foco para Lens Blur. La oclusión ambiental va como capa para multiplicar.");
+         "Con pases, las capas salen NÍTIDAS y el PNG final lleva el DOF de la preview compuesto desde la profundidad.\n"
+         "La capa dof (solo dentro del PSD/EXR): RGB centrado en el foco (0.5, cerca blanco, lejos negro) para Lens Blur,\n"
+         "y su alfa es la cantidad de blur para usar como máscara en Krita. La oclusión ambiental va como capa para multiplicar.");
     ImGui::Checkbox("Nombre de la toma en una esquina", &s.exportShotName);
     help("Quema el nombre de la toma activa en la esquina inferior izquierda del PNG y el JPG, para\n"
          "preseleccionar de un vistazo. Los pases PSD/EXR salen limpios, sin el nombre.");

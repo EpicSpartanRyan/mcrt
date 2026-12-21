@@ -8,65 +8,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
-#include <fstream>
-
-#include <miniz.h>
+#include <thread>
 
 namespace mcrt {
 
-namespace {
-// PNG gris+alfa de 16 bits (sidecars dof/AO): valores exactos sin conversion HDR, para pegar el
-// dof como canal alfa en Photoshop/Krita. PARA CLAUDE (2026-12-21): stb_image_write solo da 8 bits,
-// por eso este escritor minimo con miniz (ya enlazado). Filtro 0 por linea, big-endian como manda PNG.
-bool writePng16GrayAlpha(const std::string& path, uint32_t w, uint32_t h, const float* gray,
-                         const float* alpha, std::string& error) {
-  std::vector<uint8_t> raw;
-  raw.reserve(size_t(h) * (1 + size_t(w) * 4));
-  auto put16 = [&](float v) {
-    const uint16_t u = uint16_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f));
-    raw.push_back(uint8_t(u >> 8));
-    raw.push_back(uint8_t(u));
-  };
-  for (uint32_t y = 0; y < h; ++y) {
-    raw.push_back(0);
-    for (uint32_t x = 0; x < w; ++x) {
-      const size_t i = size_t(y) * w + x;
-      put16(gray[i * 3]);
-      put16(alpha ? alpha[i] : 1.0f);
-    }
-  }
-  mz_ulong len = mz_compressBound(mz_ulong(raw.size()));
-  std::vector<uint8_t> z(len);
-  if (mz_compress2(z.data(), &len, raw.data(), mz_ulong(raw.size()), 6) != MZ_OK) {
-    error = "no se pudo comprimir " + path;
-    return false;
-  }
-  z.resize(len);
-  std::vector<uint8_t> o = {137, 80, 78, 71, 13, 10, 26, 10};
-  auto chunk = [&](const char* type, const std::vector<uint8_t>& data) {
-    for (int s = 24; s >= 0; s -= 8) o.push_back(uint8_t(uint32_t(data.size()) >> s));
-    const size_t crcAt = o.size();
-    o.insert(o.end(), type, type + 4);
-    o.insert(o.end(), data.begin(), data.end());
-    const mz_ulong crc = mz_crc32(mz_crc32(0, nullptr, 0), o.data() + crcAt, mz_ulong(4 + data.size()));
-    for (int s = 24; s >= 0; s -= 8) o.push_back(uint8_t(uint32_t(crc) >> s));
-  };
-  std::vector<uint8_t> ihdr;
-  for (int s = 24; s >= 0; s -= 8) ihdr.push_back(uint8_t(w >> s));
-  for (int s = 24; s >= 0; s -= 8) ihdr.push_back(uint8_t(h >> s));
-  ihdr.insert(ihdr.end(), {16, 4, 0, 0, 0});  // 16 bits, gris+alfa
-  chunk("IHDR", ihdr);
-  chunk("IDAT", z);
-  chunk("IEND", {});
-  std::ofstream f(u8path(path), std::ios::binary);
-  if (!f.write(reinterpret_cast<const char*>(o.data()), std::streamsize(o.size()))) {
-    error = "no se pudo escribir " + path;
-    return false;
-  }
-  return true;
-}
-}  // namespace
 
 std::string passesPsdPath(const std::string& pngPath) {
   std::string base = pngPath;
@@ -83,7 +30,7 @@ std::string passesExrPath(const std::string& pngPath) {
 
 bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
                      const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
-                     PassCheck& check, std::string& error) {
+                     PassCheck& check, std::string& error, std::vector<float>* finalDofRgba) {
   const uint32_t w = t.renderSize.width, h = t.renderSize.height;
   if (t.outputSize.width != w || t.outputSize.height != h) {
     error = "la imagen final y los pases tienen tamaños distintos";
@@ -114,47 +61,84 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
 
   std::vector<PsdLayer> layers;
   std::vector<std::vector<float>> util(6, std::vector<float>(n * 3, 0.0f));
-  std::vector<float> depthAlpha;
-  float dofZMin = 0.0f, dofZMax = 0.0f, dofFocus = 20.0f;
+  std::vector<float> depthAlpha, dofAlpha, depthZ;
+  std::string dofInfo;
+  float dofFocus = 20.0f, dofFocalPx = 1.0f;
   {  // Utilidades (ocultas): albedo, color glossy, normal, profundidad, dof, oclusión ambiental
     std::vector<float> a, s, nm, d;
     readImageFloat4(ctx, t.albedo, a);
     readImageFloat4(ctx, t.specAlbedo, s);
     readImageFloat4(ctx, t.normal, nm);
     readImageFloat4(ctx, t.depth, d);
-    float dMin = 1e30f, dMax = 0.0f;
-    for (size_t i = 0; i < n; ++i)
-      if (d[i * 4] > 0.0f && d[i * 4] < 1e8f) dMin = std::min(dMin, d[i * 4]), dMax = std::max(dMax, d[i * 4]);
-    if (dMax == 0.0f) dMin = 0.0f;  // cuadro entero de cielo
-    const float dRange = dMax > dMin ? dMax - dMin : 1.0f;
-    // PARA CLAUDE (2026-12-21, correccion de Bryan el mismo dia): la capa "dof" es RELATIVA al
-    // cuadro, no calibrada a 0.5: el pixel mas cercano a la camara = blanco puro (1), el mas
-    // lejano = negro puro (0), lineal en la distancia sobre el eje de la camara, y el cielo
-    // (distancia infinita, sin hit) va TRANSPARENTE (alfa 0) en PSD, EXR y sidecar. La capa
-    // "Profundidad" usa el mismo mapeo y el mismo alfa. El foco ya no es 0.5: su valor relativo
-    // va en el sidecar <base>_dof.txt (con zMin/zMax, foco y radio de lente) para poner el
-    // Blur Focal Distance de Lens Blur / el focal point en Krita y mover el radio como slider.
-    // Todos los pases salen NITIDOS: con pases activados la exportacion traza estenopeica
-    // (lensRadius 0 en App/Headless), porque el jitter de lente en los rayos primarios emborronaba
-    // cada pase y cada guia; el blur lo pone esta mascara en post, no el render.
+    // PARA CLAUDE (2026-12-21, Bryan, dao2): el mapeo lineal relativo era inutil: zMin 8.88,
+    // zMax 9587 (horizonte), foco 12.38 -> mascara en el foco 0.9996, todo blanco. Ahora el mapeo
+    // es en PROFUNDIDAD INVERSA (dioptrias, 1/z), que es como crece el circulo de confusion, con
+    // rango robusto por percentiles (0.5/99.5 de los hits) para que el horizonte no aplaste nada:
+    //  - "dof" RGB: firmado y centrado en el foco (foco = 0.5 exacto, cerca -> blanco, lejos ->
+    //    negro), cada lado normalizado por su distancia dioptrica al percentil. Con dao2: 8.88->1,
+    //    12.38->0.5, 20->0.31, 100->0.06, infinito->0. Sirve tal cual como mapa de Lens Blur
+    //    (Photoshop: Blur Focal Distance 128; el radio es el slider de ratio).
+    //  - "dof" ALFA: cantidad de blur 0..1 (0 en el foco, 1 en el CoC maximo del cuadro, cielo=1).
+    //    Krita NO tiene Lens Blur con mapa de profundidad (su Lens Blur es uniforme), asi que el
+    //    flujo Krita es: clonar la capa reconstruida, Lens Blur al clon con el radio maximo, mascara
+    //    de transparencia al clon y pegar ahi el alfa de "dof" (seleccion desde el alfa de la capa
+    //    dof -> rellenar la mascara); el slider es la opacidad/radio del clon. Por eso el alfa dof
+    //    ya NO es "cielo transparente": es la mascara de blur lista para usar.
+    //  - "Profundidad": inversa relativa (cerca blanco, lejos negro, cielo transparente alfa 0).
+    // Sin sidecars PNG/TXT (Bryan: solo dentro del EXR/PSD); los datos del foco van en el atributo
+    // de cabecera EXR "mcrt_dof". Todos los pases NITIDOS (export estenopeica); el PNG final lleva
+    // el DOF compuesto abajo desde este mismo CoC, como la preview.
     const float focus = cam.focusDistance > 0.01f ? cam.focusDistance : 20.0f;
     const float tanHalf = std::tan(glm::radians(std::clamp(cam.fovY, 1.0f, 179.0f)) * 0.5f);
     const float focalPx = 0.5f * float(h) / std::max(tanHalf, 1e-4f);
+    dofFocus = focus;
+    dofFocalPx = focalPx;
+    std::vector<float> zs;
+    zs.reserve(n / 16 + 1);
+    for (size_t i = 0; i < n; i += 7)
+      if (d[i * 4] > 0.0f && d[i * 4] < 1e8f) zs.push_back(d[i * 4]);
+    std::sort(zs.begin(), zs.end());
+    auto pct = [&](float q) { return zs.empty() ? focus : zs[size_t(q * float(zs.size() - 1))]; };
+    const float zNear = std::min(pct(0.005f), focus);
+    const float zFar = std::max(pct(0.995f), focus);
+    const float invF = 1.0f / focus;
+    const float nearSpan = std::max(1.0f / std::max(zNear, 1e-3f) - invF, 0.25f * invF);
+    const float farSpan = std::max(invF - 1.0f / std::max(zFar, focus), 0.25f * invF);
+    auto cocPx = [&](float z) {  // diametro del circulo de confusion, misma formula que las guias
+      if (cam.lensRadius <= 0.0f) return 0.0f;
+      const float rel = z > 0.0f && z < 1e8f ? std::fabs(z - focus) / z : 1.0f;  // cielo: infinito
+      return 2.0f * cam.lensRadius * rel / focus * focalPx;
+    };
+    const float cocMax = std::max(cocPx(zNear), cocPx(1e9f));
     depthAlpha.assign(n, 0.0f);
-    dofZMin = dMin, dofZMax = dMax, dofFocus = focus;
+    dofAlpha.assign(n, 0.0f);
+    depthZ.assign(n, 0.0f);
     for (size_t i = 0; i < n; ++i) {
       const float dv = d[i * 4];
       const bool hit = dv > 0.0f && dv < 1e8f;
-      const float dn = hit ? 1.0f - (dv - dMin) / dRange : 0.0f;  // cerca = blanco, lejos = negro
-      depthAlpha[i] = hit ? 1.0f : 0.0f;                           // cielo transparente
+      depthZ[i] = hit ? dv : 0.0f;
+      const float inv = hit ? 1.0f / dv : 0.0f;
+      const float dn = hit ? std::clamp((inv - 1.0f / zFar) / std::max(1.0f / zNear - 1.0f / zFar, 1e-6f), 0.0f, 1.0f) : 0.0f;
+      const float dd = inv >= invF ? 0.5f + 0.5f * std::min((inv - invF) / nearSpan, 1.0f)
+                                   : 0.5f - 0.5f * std::min((invF - inv) / farSpan, 1.0f);
+      depthAlpha[i] = hit ? 1.0f : 0.0f;  // cielo transparente en Profundidad
+      dofAlpha[i] = cocMax > 0.0f ? std::clamp(cocPx(dv) / cocMax, 0.0f, 1.0f) : 0.0f;  // mascara de blur
       for (int c = 0; c < 3; ++c) {
         util[0][i * 3 + c] = a[i * 4 + c];
         util[1][i * 3 + c] = s[i * 4 + c];
         util[2][i * 3 + c] = 0.5f + 0.5f * nm[i * 4 + c];
         util[3][i * 3 + c] = dn;
-        util[4][i * 3 + c] = dn;  // dof = profundidad relativa (misma mascara)
+        util[4][i * 3 + c] = dd;
       }
     }
+    char info[512];
+    std::snprintf(info, sizeof(info),
+                  "mcrt dof: RGB firmado centrado en el foco (foco=0.5, cerca blanco, lejos negro, "
+                  "profundidad inversa, percentiles 0.5/99.5); alfa = cantidad de blur 0..1 para mascara "
+                  "en Krita; foco=%.4g bloques, zNear=%.4g, zFar=%.4g, radioLente=%.4g bloques, "
+                  "cocMax=%.4g px, alto=%u px; Photoshop Lens Blur: Blur Focal Distance 128, radio = slider",
+                  focus, zNear, zFar, cam.lensRadius, cocMax, h);
+    dofInfo = info;
     // PARA CLAUDE: oclusión ambiental por SSAO en CPU desde profundidad + normales guía (no hay un
     // término AO de escena que leer: el AO LabPBR ya va multiplicado en el albedo y en vanilla es 1).
     // Posiciones de vista reconstruidas con el fov; radio 0.75 bloques, 16 muestras deterministas en
@@ -225,7 +209,8 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
       L.name = names[k];
       L.rgb = util[order[k]].data();
       L.visible = false;
-      if (order[k] == 3 || order[k] == 4) L.alpha = depthAlpha.data();  // cielo transparente
+      if (order[k] == 3) L.alpha = depthAlpha.data();       // Profundidad: cielo transparente
+      if (order[k] == 4) L.alpha = dofAlpha.data();         // dof: alfa = cantidad de blur (Krita)
       layers.push_back(L);
     }
   }
@@ -304,13 +289,88 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
     check.bloom = true;
   }
 
+  // PARA CLAUDE (2026-12-21, Bryan): el PNG final SI lleva DOF como la preview, pero los pases
+  // salen nitidos. Sin segundo trace: compuesto en CPU sobre el lineal (antes del tonemap, como la
+  // lente) con piramide de promedios 2x2 y radio = CoC/2 por pixel (misma formula que las guias).
+  // Es gather por niveles, no bokeh fisico: en oclusiones primer plano/fondo puede sangrar un poco,
+  // pero el ratio y el foco son los de la preview y cuesta O(n log n) en vez de duplicar el render.
+  std::vector<float> finalDof;
+  if (cam.lensRadius > 0.0f) {
+    struct Level { uint32_t w, h; std::vector<float> rgb; };
+    std::vector<Level> pyr;
+    pyr.push_back({w, h, composite});
+    while (pyr.back().w > 1 || pyr.back().h > 1) {
+      const Level& s0 = pyr.back();
+      Level lv{std::max(1u, (s0.w + 1) / 2), std::max(1u, (s0.h + 1) / 2), {}};
+      lv.rgb.assign(size_t(lv.w) * lv.h * 3, 0.0f);
+      for (uint32_t y = 0; y < lv.h; ++y)
+        for (uint32_t x = 0; x < lv.w; ++x) {
+          float acc[3] = {0, 0, 0};
+          int cnt = 0;
+          for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+              const uint32_t qx = std::min(2 * x + dx, s0.w - 1), qy = std::min(2 * y + dy, s0.h - 1);
+              for (int c = 0; c < 3; ++c) acc[c] += s0.rgb[(size_t(qy) * s0.w + qx) * 3 + c];
+              ++cnt;
+            }
+          for (int c = 0; c < 3; ++c) lv.rgb[(size_t(y) * lv.w + x) * 3 + c] = acc[c] / float(cnt);
+        }
+      pyr.push_back(std::move(lv));
+      if (pyr.size() > 12) break;
+    }
+    auto sample = [&](int li, float fx, float fy, float* out) {
+      const Level& lv = pyr[size_t(std::clamp(li, 0, int(pyr.size()) - 1))];
+      const float sx = std::clamp(fx * float(lv.w) - 0.5f, 0.0f, float(lv.w - 1));
+      const float sy = std::clamp(fy * float(lv.h) - 0.5f, 0.0f, float(lv.h - 1));
+      const uint32_t x0 = uint32_t(sx), y0 = uint32_t(sy);
+      const uint32_t x1 = std::min(x0 + 1, lv.w - 1), y1 = std::min(y0 + 1, lv.h - 1);
+      const float ax = sx - float(x0), ay = sy - float(y0);
+      for (int c = 0; c < 3; ++c) {
+        auto at = [&](uint32_t xx, uint32_t yy) { return lv.rgb[(size_t(yy) * lv.w + xx) * 3 + c]; };
+        out[c] = (at(x0, y0) * (1 - ax) + at(x1, y0) * ax) * (1 - ay) +
+                 (at(x0, y1) * (1 - ax) + at(x1, y1) * ax) * ay;
+      }
+    };
+    finalDof.assign(n * 4, 1.0f);
+    const float ex2 = std::exp2(pp.exposure);
+    auto rows = [&](uint32_t y0, uint32_t y1) {
+      for (uint32_t y = y0; y < y1; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+          const size_t i = size_t(y) * w + x;
+          const float z = depthZ[i];
+          const float rel = z > 0.0f ? std::fabs(z - dofFocus) / z : 1.0f;
+          const float radius = cam.lensRadius * rel / dofFocus * dofFocalPx;  // CoC/2 en px
+          glm::vec3 c(composite[i * 3], composite[i * 3 + 1], composite[i * 3 + 2]);
+          if (radius > 0.5f) {
+            const float level = std::clamp(std::log2(radius), 0.0f, float(pyr.size() - 1));
+            const int l0 = int(level);
+            float a3[3], b3[3];
+            sample(l0, (float(x) + 0.5f) / float(w), (float(y) + 0.5f) / float(h), a3);
+            sample(l0 + 1, (float(x) + 0.5f) / float(w), (float(y) + 0.5f) / float(h), b3);
+            const float t = level - float(l0);
+            const float mixK = std::clamp((radius - 0.5f) / 1.5f, 0.0f, 1.0f);
+            for (int ch = 0; ch < 3; ++ch)
+              c[ch] = glm::mix(c[ch], glm::mix(a3[ch], b3[ch], t), mixK);
+          }
+          const glm::vec3 o = postLook(pp, c * ex2);
+          finalDof[i * 4] = o.x, finalDof[i * 4 + 1] = o.y, finalDof[i * 4 + 2] = o.z;
+        }
+    };
+    const unsigned workers = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::thread> pool;
+    for (unsigned tI = 0; tI < workers; ++tI)
+      pool.emplace_back(rows, h * tI / workers, h * (tI + 1) / workers);
+    for (auto& th : pool) th.join();
+    if (finalDofRgba) *finalDofRgba = finalDof;
+  }
+
   // Arriba, oculta, la imagen final del PNG pasada a lineal: al abrir se ve la reconstruida, sin tocar nada
   std::vector<uint8_t> ldr;
   readImageRgba(ctx, t.ldr, ldr);
   std::vector<float> fin(n * 3);
   for (size_t i = 0; i < n; ++i)
     for (int c = 0; c < 3; ++c) {
-      const float v = ldr[i * 4 + c] / 255.0f;
+      const float v = finalDof.empty() ? ldr[i * 4 + c] / 255.0f : finalDof[i * 4 + c];
       fin[i * 3 + c] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
     }
   PsdLayer top;
@@ -319,12 +379,15 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
   top.visible = false;
   layers.push_back(top);
 
-  // Look (LUT): la reconstrucción con el LUT debe dar el PNG. Se mide el port exacto y el LUT interpolado.
+  // Look (LUT): la reconstrucción con el LUT debe dar el PNG (con DOF, el PNG va desenfocado y esta
+  // comparación mide nitido-vs-desenfocado: no es error del look). Se mide el port exacto y el LUT interpolado.
   const std::vector<float> lut = buildLookLut(pp);
   double sumExact = 0.0, sumLut = 0.0;
   for (size_t i = 0; i < n; ++i) {
     const glm::vec3 c(composite[i * 3], composite[i * 3 + 1], composite[i * 3 + 2]);
-    const glm::vec3 png(ldr[i * 4] / 255.0f, ldr[i * 4 + 1] / 255.0f, ldr[i * 4 + 2] / 255.0f);
+    const glm::vec3 png = finalDof.empty()
+                              ? glm::vec3(ldr[i * 4] / 255.0f, ldr[i * 4 + 1] / 255.0f, ldr[i * 4 + 2] / 255.0f)
+                              : glm::vec3(finalDof[i * 4], finalDof[i * 4 + 1], finalDof[i * 4 + 2]);
     const glm::vec3 e = glm::abs(postLook(pp, c * ex) - png) * 255.0f;
     const glm::vec3 l = glm::abs(applyLookLut(lut, c) - png) * 255.0f;
     check.lookExactMax = std::max(check.lookExactMax, std::max(e.x, std::max(e.y, e.z)));
@@ -347,7 +410,7 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
     e.alpha = L.alpha;
     exl.push_back(e);
   }
-  if (!writeExrLayers(exrPath, w, h, exl, error)) {
+  if (!writeExrLayers(exrPath, w, h, exl, error, dofInfo)) {
     error = "EXR: " + error;
     return false;
   }
@@ -358,29 +421,6 @@ bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget&
   if (!writeLookCube(cube, lut, pp, error) || !writeLookOcio(base + ".ocio", cubeName, error)) {
     error = "look: " + error;
     return false;
-  }
-  // Sidecars 16 bits dof/AO + datos del foco: el PSD es 32 bits y Lens Blur de Photoshop no
-  // trabaja ahi; estos PNG llevan los valores exactos (cielo transparente en el dof).
-  {
-    std::string sideBase = psdPath;
-    const std::string suffix = "_pases.psd";
-    if (sideBase.size() > suffix.size() && sideBase.compare(sideBase.size() - suffix.size(), suffix.size(), suffix) == 0)
-      sideBase.resize(sideBase.size() - suffix.size());
-    if (!writePng16GrayAlpha(sideBase + "_dof.png", w, h, util[4].data(), depthAlpha.data(), error) ||
-        !writePng16GrayAlpha(sideBase + "_ao.png", w, h, util[5].data(), nullptr, error))
-      return false;
-    const float range = dofZMax > dofZMin ? dofZMax - dofZMin : 1.0f;
-    const float focusRel = std::clamp(1.0f - (dofFocus - dofZMin) / range, 0.0f, 1.0f);
-    std::ofstream txt(u8path(sideBase + "_dof.txt"));
-    txt << "mcrt dof: mascara de profundidad RELATIVA al cuadro (pases nitidos, blur en post)\n"
-        << "blanco = pixel mas cercano, negro = pixel mas lejano, cielo = transparente\n"
-        << "zMin (bloques): " << dofZMin << "\n"
-        << "zMax (bloques): " << dofZMax << "\n"
-        << "distancia de enfoque (bloques): " << dofFocus << "\n"
-        << "valor de la mascara en el foco (0..1): " << focusRel << "\n"
-        << "Blur Focal Distance en Photoshop (0..255): " << std::lround(focusRel * 255.0f) << "\n"
-        << "radio de lente de la preview (bloques): " << cam.lensRadius << "\n"
-        << "alto de la imagen (px): " << h << "\n";
   }
   return true;
 }

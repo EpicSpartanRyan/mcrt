@@ -3,6 +3,7 @@
 #include "renderer/PathTracer.h"
 
 #include <string>
+#include <vector>
 
 namespace mcrt {
 
@@ -31,9 +32,12 @@ std::string passesPsdPath(const std::string& pngPath);
 // está vacío, el EXR multicapa (imagen principal = suma de los pases, HDR antes del tonemap)
 // 'pp' = los parámetros con los que se hizo el post del PNG (fuente, exposición, bloom, tonemapper...).
 // Junto al EXR escribe también <base>_look.cube y <base>.ocio (el look del PNG para OCIO).
+// 'finalDofRgba' (opcional): si hay DOF, sale relleno con el PNG final CON desenfoque (RGBA flotante
+// tonemapeado, w*h*4) compuesto en CPU desde los pases nitidos + profundidad, para guardarlo como PNG/JPG
+// sin un segundo trace. Los pases PSD/EXR salen nitidos; el blur del PNG y la mascara dof son el mismo CoC.
 bool exportPassesPsd(const VulkanContext& ctx, PathTracer& tracer, RenderTarget& t, const gpu::PostParams& pp,
                      const PassCamera& cam, const std::string& psdPath, const std::string& exrPath,
-                     PassCheck& check, std::string& error);
+                     PassCheck& check, std::string& error, std::vector<float>* finalDofRgba = nullptr);
 // "foto.png" -> "foto_pases.exr"
 std::string passesExrPath(const std::string& pngPath);
 

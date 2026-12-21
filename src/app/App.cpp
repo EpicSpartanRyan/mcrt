@@ -1665,13 +1665,36 @@ void App::finishExport() {
     ctx_.endOneTime(cmd);
     postGpuWallMs = (glfwGetTime() - postStart) * 1000.0;
     std::string err, jpgPath, jpgErr;
+    // PARA CLAUDE (2026-12-21, Bryan): con pases, las capas salen nitidas pero el PNG final SI lleva
+    // el DOF de la preview: los pases se exportan primero y devuelven el PNG desenfocado compuesto
+    // en CPU (sin segundo trace); sin pases, el PNG sale de la GPU como siempre.
+    PassCheck pc;
+    std::string perr;
+    bool psdOk = false, passesTried = false;
+    std::vector<float> finalDof;
+    if (t.passes.buffer) {
+      passesTried = true;
+      const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
+      const double psdStart = glfwGetTime();
+      psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src),
+                              PassCamera{settings_.focusDistance, settings_.fov, settings_.lensRadius(), settings_.apertureRatio, camera_.right(),
+                                         glm::normalize(glm::cross(camera_.right(), camera_.forward())),
+                                         camera_.forward()},
+                              psd, exr, pc, perr, &finalDof);
+      psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
+      if (psdOk) export_.psdPath = psd;
+    }
     // Nombre quemado solo en PNG/JPG (preselección); los pases PSD/EXR de abajo salen limpios.
     const std::string shotLabel =
         settings_.exportShotName && activeShot_ >= 0 && activeShot_ < int(shots_.size())
             ? shots_[size_t(activeShot_)].name
             : std::string();
-    const bool saved = saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel,
-                                DitherMode(int(settings_.exportDither)), &saveTimings);
+    const bool saved = finalDof.empty()
+                           ? saveImagePngAndJpg(ctx_, t.ldr, export_.path, err, exportMetadata(), jpgPath, jpgErr, true, shotLabel,
+                                                DitherMode(int(settings_.exportDither)), &saveTimings)
+                           : saveFloatPngAndJpg(finalDof, t.outputSize.width, t.outputSize.height, export_.path, err,
+                                                exportMetadata(), jpgPath, jpgErr, shotLabel,
+                                                DitherMode(int(settings_.exportDither)), &saveTimings);
     stats_.message = saved ? std::string(jpgPath.empty() ? "PNG exportado" : "PNG y JPG exportados") + " (" +
                                  std::to_string(t.accumulated) + " spp" +
                                  (src == PostSource::Optix ? ", OptiX" : "") + "): " + export_.path +
@@ -1679,19 +1702,9 @@ void App::finishExport() {
                                  export_.restirNote + optixNote
                            : "ERROR: " + err;
     if (stats_.message.rfind("ERROR", 0) != 0) {
-      if (t.passes.buffer) {
-        PassCheck pc;
+      if (passesTried) {
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
-        std::string perr;
-        const double psdStart = glfwGetTime();
-        const bool psdOk = exportPassesPsd(ctx_, tracer_, t, makePostParams(settings_, src),
-                                PassCamera{settings_.focusDistance, settings_.fov, settings_.lensRadius(), settings_.apertureRatio, camera_.right(),
-                                           glm::normalize(glm::cross(camera_.right(), camera_.forward())),
-                                           camera_.forward()},
-                                psd, exr, pc, perr);
-        psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
         if (psdOk) {
-          export_.psdPath = psd;
           stats_.message += ". PSD y EXR con pases" + std::string(pc.optix ? " (+ capas de OptiX)" : " (sin denoiser)") + ": " + psd +
                             ", " + exr + "; look para Krita/OCIO: " + exr.substr(0, exr.size() - 4) + ".ocio";
           std::printf("[export] pases: suma vs imagen, error relativo %.3g; look .cube vs PNG: máx %.1f, media %.2f "

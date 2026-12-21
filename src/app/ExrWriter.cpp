@@ -58,7 +58,7 @@ struct Chan {
 }  // namespace
 
 bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::vector<ExrLayer>& layers,
-                    std::string& error) {
+                    std::string& error, const std::string& dofInfo) {
   // Canales en orden alfabético (lo exige el formato)
   std::vector<Chan> ch;
   for (const ExrLayer& L : layers) {
@@ -103,6 +103,7 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
   attr(o, "dataWindow", "box2i", v);
   attr(o, "displayWindow", "box2i", v);
   attr(o, "lineOrder", "lineOrder", {0});
+  if (!dofInfo.empty()) attr(o, "mcrt_dof", "string", std::vector<uint8_t>(dofInfo.begin(), dofInfo.end()));
   v.clear();
   putF32(v, 1.0f);
   attr(o, "pixelAspectRatio", "float", v);
