@@ -28,6 +28,13 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -56,6 +63,54 @@ std::string timestampName(const char* prefix) {
   std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", std::localtime(&t));
   return std::string(prefix) + buf + ".png";
 }
+
+
+namespace {
+// PARA CLAUDE: nivel de blanco SDR de Windows (slider "SDR content brightness").
+// DWM escala el contenido SDR por W/80 en luz lineal al componer sobre una pantalla
+// HDR; la preview Vulkan (independent flip/MPO) se salta esa composicion, asi que el
+// slider movia el visor del PNG y no la preview. A slider 33, W=80 nits, factor 1, y
+// preview y PNG se veian identicos: esa es la prueba. Devolvemos W/80 para aplicarlo
+// en post.comp solo en la preview (la exportacion va con escala 1, como el PNG).
+// DISPLAYCONFIG_SDR_WHITE_LEVEL: SDRWhiteLevel viene en milesimas de 80 nits
+// (1000 = 80 nits, 2000 = 160). Se consulta como mucho 2 veces por segundo y se
+// loguea al cambiar, para verificar contra el slider.
+float sdrWhiteScale() {
+#ifndef _WIN32
+  return 1.0f;
+#else
+  static float cached = 1.0f;
+  static std::chrono::steady_clock::time_point last{};
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last < std::chrono::milliseconds(500)) return cached;
+  last = now;
+  UINT32 pathCount = 0, modeCount = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS)
+    return cached;
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(),
+                         nullptr) != ERROR_SUCCESS)
+    return cached;
+  for (UINT32 i = 0; i < pathCount; ++i) {
+    DISPLAYCONFIG_SDR_WHITE_LEVEL wl{};
+    wl.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+    wl.header.size = sizeof(wl);
+    wl.header.adapterId = paths[i].targetInfo.adapterId;
+    wl.header.id = paths[i].targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&wl.header) == ERROR_SUCCESS && wl.SDRWhiteLevel > 0) {
+      const float scale = float(wl.SDRWhiteLevel) / 1000.0f;  // W/80 en luz lineal
+      if (scale != cached)
+        std::printf("[preview] nivel de blanco SDR: %.0f nits, escala de preview x%.3f\n",
+                    scale * 80.0f, scale);
+      cached = scale;
+      return cached;
+    }
+  }
+  return cached;
+#endif
+}
+}  // namespace
 
 namespace {
 void checkVk(VkResult r) {
@@ -1974,7 +2029,8 @@ void App::renderFrame() {
   // del frame nuevo con las del anterior.
   bool runPost = viewFrameDone || imageCurrent;
   if (!runPost) {  // a mitad de frame lastSrc_ no cambia en esta vuelta
-    const gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
+    gpu::PostParams pp0 = makePostParams(settings_, lastSrc_);
+    pp0.sdrWhiteScale = sdrWhiteScale();  // preview = PNG a cualquier posicion del slider SDR
     const gpu::BloomParams bp0 = makeBloomParams(settings_);
     const bool postChanged = std::memcmp(&pp0, &lastPost_, sizeof(pp0)) != 0 || std::memcmp(&bp0, &lastBloom_, sizeof(bp0)) != 0;
     const bool midResetFrame = slices_.active && !slices_.exportJob && lastSrc_ == PostSource::Accumulated && view_.accumulated == 0;
@@ -2004,7 +2060,8 @@ void App::renderFrame() {
     lastSrc_ = src;
   }
   if (runPost) {
-    const gpu::PostParams pp = makePostParams(settings_, lastSrc_);
+    gpu::PostParams pp = makePostParams(settings_, lastSrc_);
+    pp.sdrWhiteScale = sdrWhiteScale();
     const gpu::BloomParams bp = makeBloomParams(settings_);
     tracer_.recordPost(cmdPresent_, view_, pp, lastSrc_, bp);
     lastPost_ = pp;

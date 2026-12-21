@@ -171,7 +171,8 @@ struct PostParams {   // push constants del pase de post
   uint  outHeight;
   float bloomIntensity; // 0 = sin bloom (la cadena no se graba)
   float warmth;         // tono cálido de atardecer (0 = neutro, 1 = como la luz de las 17:30)
-  float postPad0, postPad1;
+  float sdrWhiteScale;  // solo preview: nivel de blanco SDR de Windows / 80 nits (1 = neutro, exportacion)
+  float postPad1;
 };
 
 #define BLOOM_LEVELS 7     // niveles de la cadena dual-Kawase: 1/2 ... 1/128 de la salida

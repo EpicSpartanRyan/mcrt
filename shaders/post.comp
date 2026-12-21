@@ -153,5 +153,14 @@ void main() {
   // Gamma final de pantalla (2.2 = neutro respecto a la conversión anterior)
   vec3 lin = pow(g, vec3(2.2));
   vec3 outc = pow(lin, vec3(1.0 / max(pp.gamma, 0.1)));
+  // PARA CLAUDE: compensacion del nivel de blanco SDR (solo preview, sdrWhiteScale=1 al
+  // exportar). En una pantalla HDR, DWM escala el contenido SDR (el visor del PNG) por
+  // W/80 en luz lineal, pero la preview Vulkan en independent flip/MPO se salta esa
+  // composicion y no recibe la escala: por eso el slider "SDR content brightness" movia
+  // el PNG y no la preview ni un pixel, y a slider 33 (W=80 nits, factor 1) se veian
+  // identicos. Aplicar el mismo factor aqui, en lineal: outc ya es lin^(1/gamma), asi
+  // que escalar lin por k equivale a multiplicar outc por k^(1/gamma).
+  if (pp.sdrWhiteScale > 0.0 && pp.sdrWhiteScale != 1.0)
+    outc *= pow(pp.sdrWhiteScale, 1.0 / max(pp.gamma, 0.1));
   imageStore(ldrOutput, p, vec4(outc, 1.0));
 }
