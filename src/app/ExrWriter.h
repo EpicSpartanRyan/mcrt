@@ -12,6 +12,7 @@ struct ExrLayer {
   const float* rgb = nullptr;  // w*h*3, lineal
   std::string  op = "normal";  // Krita: modo de fusión ("normal", "add", "subtract")
   bool         visible = true; // Krita: visible al abrir
+  const float* alpha = nullptr;  // w*h opcional -> canal .A (dof/profundidad: cielo transparente)
 };
 
 // Las capas van de abajo arriba; su modo y visibilidad van en el atributo "krita_layers_info" (lo lee Krita;

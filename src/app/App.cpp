@@ -1819,6 +1819,11 @@ void App::queueTraceChunk(const FrameInputs& fi, bool dlssActive, bool optixActi
     fe.samplesPerFrame = int(batch);
     gpu::FrameUniforms fue = makeFrameUniforms(fe);
     fue.prevViewProj = fue.viewProj;
+    // PARA CLAUDE (2026-12-21, Bryan): con pases PSD/EXR la exportacion traza ESTENOPEICA.
+    // El jitter de lente en los rayos primarios emborronaba TODAS las capas (luz y guias);
+    // los pases deben salir nitidos y el blur lo pone la mascara dof en post (Krita/Photoshop).
+    // Sin pases, el PNG conserva el DOF de la preview como siempre.
+    if (export_.target.passes.buffer) fue.camPos.w = 0.0f;
     tracer_.recordTimestamp(cmd, q + 2);
     tracer_.recordTraceBegin(cmd, export_.target, fue);
     tracer_.recordTimestamp(cmd, q + 3);

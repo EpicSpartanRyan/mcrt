@@ -257,6 +257,8 @@ int runHeadless(const HeadlessOptions& o) {
     VkExtent2D size{uint32_t(o.width), uint32_t(o.height)};
     tracer.createTarget(target, size, size);
     if (o.passes && !tracer.enablePasses(target, true, err)) std::fprintf(stderr, "[pases] %s\n", err.c_str());
+    const float passLensRadius = settings.lensRadius();
+    if (o.passes) settings.dof = false;  // pases nitidos: el blur lo pone la mascara dof en post
     if (settings.curvedWorld) {
       std::printf("[headless] mundo esférico: preparando sus pipelines...\n");
       tracer.waitCurvePipelines();
@@ -336,7 +338,7 @@ int runHeadless(const HeadlessOptions& o) {
       PassCheck pc;
       const std::string psd = passesPsdPath(o.output), exr = passesExrPath(o.output);
       if (exportPassesPsd(ctx, tracer, target, makePostParams(settings, src),
-                      PassCamera{settings.focusDistance, settings.fov, settings.lensRadius(), settings.apertureRatio, cam.right(),
+                      PassCamera{settings.focusDistance, settings.fov, passLensRadius, settings.apertureRatio, cam.right(),
                                  glm::normalize(glm::cross(cam.right(), cam.forward())), cam.forward()},
                       psd, exr, pc, err)) {
         std::printf("[pases] %s, %s; suma vs imagen: error máx %.6g (relativo %.3g)%s%s\n", psd.c_str(), exr.c_str(),

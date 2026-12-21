@@ -11,6 +11,7 @@ struct PsdLayer {
   const float* rgb = nullptr;  // w*h*3, lineal
   char         blend[5] = "norm";  // "norm" normal, "lddg" sobreexponer lineal (añadir), "fsub" restar
   bool         visible = true;
+  const float* alpha = nullptr;  // w*h opcional (nullptr = opaco); dof/profundidad: cielo transparente
 };
 
 // Las capas van de abajo arriba. 'merged' (w*h*3) es la imagen compuesta que ven los lectores sin capas.
