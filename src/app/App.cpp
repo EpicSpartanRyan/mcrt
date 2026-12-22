@@ -1646,9 +1646,17 @@ void App::finishExport() {
   double postGpuWallMs = 0, psdExrWallMs = 0;
   SaveTimings saveTimings;
   bool optixUsed = false;
+  bool pngSaved = false;
+  // PARA CLAUDE (2026-12-21, crash de Bryan): la consola moria tras crear el target 4K, sin
+  // decir en que etapa. Cada etapa se anuncia con fflush para que el ultimo log sea el culpable.
+  auto stage = [](const char* what) {
+    std::printf("[export] %s\n", what);
+    std::fflush(stdout);
+  };
   try {
     VkThrowScope throwOnFailure;
     if (settings_.optixDenoiser && optix_.available()) {
+      stage("OptiX a tamaño de exportación...");
       // Sin memoria para OptiX a este tamaño se guarda sin denoiser, y se dice
       if (optix_.ensureSize(t.renderSize)) {
         Camera cam = camera_;
@@ -1671,6 +1679,7 @@ void App::finishExport() {
       if (src != PostSource::Optix) optixNote = ". AVISO: PNG sin OptiX: " + optix_.status();
       optixValid_ = false;  // los buffers de OptiX se reutilizarán para el viewport
     }
+    stage("post...");
     const double postStart = glfwGetTime();
     VkCommandBuffer cmd = ctx_.beginOneTime();
     tracer_.recordPost(cmd, t, makePostParams(settings_, src), src, makeBloomParams(settings_));
@@ -1698,7 +1707,9 @@ void App::finishExport() {
       // Fase 0: trace fisico con lente. PNG/JPG identicos a la preview (mismo camino que sin
       // pases) y lineal capturado para la capa "DOF final". Luego fase 1 estenopeica.
       export_.finalLinear = captureCompositeLinear(ctx_, t, makePostParams(settings_, src));
+      stage("guardando PNG/JPG (fase 0)...");
       const bool saved = savePng();
+      pngSaved = saved;
       export_.pngMessage = pngMessage(saved);
       std::printf("%s\n[export] fase 1/2: pases nitidos estenopeicos (%u spp)\n", export_.pngMessage.c_str(),
                   export_.total);
@@ -1712,10 +1723,20 @@ void App::finishExport() {
         return;  // export_ sigue activo; finishExport se vuelve a llamar al completar la fase 1
       }
     } else {
+      // PARA CLAUDE (2026-12-21, crash de Bryan): el PNG se guarda ANTES que los pases. Antes
+      // iba despues y un fallo en PSD/EXR a 4K (RAM) cerraba la app sin guardar el render.
+      if (!export_.twoPhase) {
+        stage("guardando PNG/JPG...");
+        pngSaved = savePng();
+        export_.pngMessage = pngMessage(pngSaved);
+        std::printf("%s\n", export_.pngMessage.c_str());
+        std::fflush(stdout);
+      } else pngSaved = true;
       PassCheck pc;
       std::string perr;
       bool psdOk = false, passesTried = false;
       if (t.passes.buffer) {
+        stage("exportando pases PSD/EXR...");
         passesTried = true;
         const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
         const double psdStart = glfwGetTime();
@@ -1729,7 +1750,7 @@ void App::finishExport() {
         psdExrWallMs = (glfwGetTime() - psdStart) * 1000.0;
         if (psdOk) export_.psdPath = psd;
       }
-      stats_.message = export_.twoPhase ? export_.pngMessage : pngMessage(savePng());
+      stats_.message = export_.pngMessage;
       if (stats_.message.rfind("ERROR", 0) != 0) {
         if (passesTried) {
           const std::string psd = passesPsdPath(export_.path), exr = passesExrPath(export_.path);
@@ -1751,7 +1772,14 @@ void App::finishExport() {
     }
   } catch (const VkError& e) {
     stats_.message = std::string("ERROR: Sin memoria de GPU al terminar la exportación (") + e.what() +
-                     "); no se guardó el PNG. Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.";
+                     (pngSaved ? "); el PNG sí quedó guardado: " + export_.path
+                               : "); no se guardó el PNG. Baja la resolución, desactiva OptiX o cierra otras apps que usen la GPU.");
+  } catch (const std::exception& e) {
+    // PARA CLAUDE (2026-12-21): bad_alloc en pases PSD/EXR a 4K cerraba la app sin mensaje.
+    stats_.message = std::string("ERROR: fallo al terminar la exportación (") + e.what() +
+                     (pngSaved ? "); el PNG sí quedó guardado: " + export_.path
+                               : "); no se guardó el PNG.");
+    std::fprintf(stderr, "[export] excepcion: %s\n", e.what());
   }
   std::printf("%s\n", stats_.message.c_str());
   {  // Nerd statistics del render exportado (antes de liberar el target: desglose en el pico)
@@ -1779,6 +1807,11 @@ void App::finishExport() {
   }
   tracer_.destroyTarget(t);
   export_.active = false;
+  // PARA CLAUDE (2026-12-21, pedido de Bryan): pluck al terminar cada render guardado.
+  // Si es la ultima toma del lote se omite: ahi suena el nivel-up de fin de lote en
+  // continueShotExportBatch. Sin PNG guardado no suena nada.
+  if (pngSaved && uiSounds_ && !(shotBatch_.active && shotBatch_.next >= shotBatch_.queue.size()))
+    playUiSound(UiSound::RenderDone);
   std::printf("[export] VRAM del proceso: antes %llu MiB, pico %llu MiB, después %llu MiB (estimado +%llu MiB)\n",
               (unsigned long long)toMiB(export_.vramBefore), (unsigned long long)toMiB(vramPeak),
               (unsigned long long)toMiB(ctx_.deviceMemoryUsage()), (unsigned long long)toMiB(export_.vramEstimate));

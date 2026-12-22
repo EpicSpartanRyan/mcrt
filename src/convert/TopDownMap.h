@@ -59,6 +59,17 @@ struct SchematicMap {
 // Recorta un .schem Sponge v3 a las columnas de 'r' (coordenadas locales, toda la altura), con sus
 // entidades de bloque y entidades. Los biomas se recortan igual que los bloques.
 bool cropSchem(const std::string& in, const BlockRect& r, const std::string& out, std::string& error);
+// PARA CLAUDE (schematics gigantes, 2026-12-21): mcschemora rechaza archivos de mas de
+// 16 777 216 celdas (y su lector NBT, arrays de mas de 100M). Un .schem Sponge v3 ya es el
+// formato normalizado, asi que no pasa por "convert"; y todo lo que se le entrega a mcschemora
+// (render del mapa y conversion a GLB) va en baldosas por debajo de este limite, como los mundos.
+constexpr int64_t kMcschemoraMaxCells = 16'000'000;
+// Dimensiones si 'path' ya es Sponge v3 legible aqui; false en cualquier otro formato.
+bool schematicDims(const std::string& path, int& w, int& h, int& l);
+// PARA CLAUDE (baldosas vacias, 2026-12-21): una baldosa de un schematic gigante puede ser
+// todo aire (clipboard.schem: 1 de 9; clipboard (1).schem: 4 de 8) y mcschemora la rechaza
+// con "no visible geometry", abortando la carga entera. Se detecta antes de convertir.
+bool schematicHasBlocks(const std::string& path);  // algun bloque no-aire; false si no se lee
 
 struct McschemoraTool {
   std::string exe;

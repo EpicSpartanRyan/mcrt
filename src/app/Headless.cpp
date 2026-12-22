@@ -350,14 +350,15 @@ int runHeadless(const HeadlessOptions& o) {
       optixPost();
       secs = std::chrono::duration<float>(clock::now() - tr).count();
     }
+    // PARA CLAUDE (2026-12-21, crash de Bryan): PNG antes que los pases, como en App.
+    if (!twoPhase)
+      savedPng = saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
+                                    DitherMode(int(settings.exportDither)));
     if (o.passes)
       psdOk = exportPassesPsd(ctx, tracer, target, makePostParams(settings, src),
                               PassCamera{settings.focusDistance, settings.fov, passLensRadius, settings.apertureRatio, cam.right(),
                                          glm::normalize(glm::cross(cam.right(), cam.forward())), cam.forward()},
                               psd, exr, pc, perr, twoPhase ? &finalLinear : nullptr);
-    if (!twoPhase)
-      savedPng = saveImagePngAndJpg(ctx, target.ldr, o.output, err, meta, jpgPath, jpgErr, true, {},
-                                    DitherMode(int(settings.exportDither)));
     if (savedPng) {
       std::printf("[headless] %s%s: %dx%d, %u spp en %.1f s (%.1f ms GPU/muestra a esta resolución)%s\n",
                   o.output.c_str(), jpgPath.empty() ? "" : (" + " + jpgPath).c_str(), o.width, o.height, done, secs,

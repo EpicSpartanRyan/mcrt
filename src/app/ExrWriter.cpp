@@ -60,6 +60,8 @@ struct Chan {
 
 bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::vector<ExrLayer>& layers,
                     std::string& error, const std::string& dofInfo) {
+  for (const ExrLayer& L : layers)
+    if (!L.rgb) { error = "capa EXR sin datos: " + L.name; return false; }
   // Canales en orden alfabético (lo exige el formato)
   std::vector<Chan> ch;
   for (const ExrLayer& L : layers) {
@@ -125,8 +127,11 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
   std::vector<std::vector<uint8_t>> packed(blocks);
   std::atomic<uint32_t> next{0};
   std::atomic<bool> failed{false};
+  // PARA CLAUDE (2026-12-21, crash de Bryan a 3840x2160): hilos acotados a 8 como en el PSD;
+  // cada bloque reserva raw+tmp+z y con todos los nucleos el transitorio sumaba cientos de MB
+  // sobre los pases en RAM.
   const unsigned workers =
-      std::max(1u, std::min<unsigned>(blocks, std::thread::hardware_concurrency()));
+      std::max(1u, std::min<unsigned>({blocks, std::thread::hardware_concurrency(), 8u}));
   std::vector<std::thread> pool;
   for (unsigned t = 0; t < workers; ++t)
     pool.emplace_back([&] {
@@ -167,17 +172,23 @@ bool writeExrLayers(const std::string& path, uint32_t w, uint32_t h, const std::
     error = "no se pudo comprimir el EXR";
     return false;
   }
+  // PARA CLAUDE (2026-12-21): streaming como el PSD, sin copiar todos los bloques a otro vector.
   std::vector<uint64_t> offsets(blocks);
+  uint64_t at = o.size();
   for (uint32_t b = 0; b < blocks; ++b) {
-    offsets[b] = o.size();
-    o.insert(o.end(), packed[b].begin(), packed[b].end());
+    offsets[b] = at;
+    at += packed[b].size();
   }
   std::vector<uint8_t> table;
   for (uint64_t off : offsets) putU64(table, off);
   std::memcpy(o.data() + tableAt, table.data(), table.size());
 
   std::ofstream f(u8path(path), std::ios::binary);
-  if (!f.write(reinterpret_cast<const char*>(o.data()), std::streamsize(o.size()))) {
+  bool ok = bool(f.write(reinterpret_cast<const char*>(o.data()), std::streamsize(o.size())));
+  for (const auto& blk : packed)
+    ok = ok && bool(f.write(reinterpret_cast<const char*>(blk.data()), std::streamsize(blk.size())));
+  f.flush();
+  if (!ok || !f) {
     error = "no se pudo escribir " + path;
     return false;
   }

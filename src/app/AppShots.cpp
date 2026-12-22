@@ -244,6 +244,10 @@ void App::continueShotExportBatch() {
   }
   stats_.message = msg;
   std::printf("[tomas] %s\n", msg.c_str());
+  // PARA CLAUDE (2026-12-21, pedido de Bryan): nivel-up al terminar todas las renders
+  // del lote, en vez del pluck individual de la ultima toma (omitido en finishExport).
+  // Cancelado o sin ninguna toma exportada: silencio.
+  if (!cancelled && ok > 0 && uiSounds_) playUiSound(UiSound::AllRendersDone);
   b = ShotExportBatch{};
 }
 

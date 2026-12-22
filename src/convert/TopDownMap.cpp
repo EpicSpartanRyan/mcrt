@@ -341,14 +341,52 @@ bool cropSchem(const std::string& in, const BlockRect& r, const std::string& out
   return saveSponge(s, out, error);
 }
 
+bool schematicDims(const std::string& path, int& w, int& h, int& l) {
+  Sponge s;
+  std::string error;
+  if (!loadSponge(path, s, error)) return false;
+  w = s.W;
+  h = s.H;
+  l = s.L;
+  return w > 0 && h > 0 && l > 0;
+}
+
+bool schematicHasBlocks(const std::string& path) {
+  Sponge s;
+  std::vector<uint32_t> cells;
+  std::string error;
+  if (!loadSponge(path, s, error) || !spongeCells(s, s.blocks, cells, error)) return false;
+  std::vector<bool> air;
+  for (auto& [name, v] : child(s.blocks, "Palette")->compound) {
+    if (v.i < 0 || v.i > 1'000'000) continue;
+    if (size_t(v.i) >= air.size()) air.resize(size_t(v.i) + 1, false);
+    const std::string base = name.substr(0, name.find('['));
+    air[size_t(v.i)] = base == "minecraft:air" || base == "minecraft:cave_air" || base == "minecraft:void_air";
+  }
+  for (uint32_t cell : cells)
+    if (cell >= air.size() || !air[cell]) return true;
+  return false;
+}
+
 bool normalizeSchematic(const McschemoraTool& tool, const std::string& path, SchematicMap& info, const LogFn& log,
                         std::string& error) {
   auto say = [&](const std::string& s) { if (log) log(s); };
   info = SchematicMap{};
   // 1. Cualquier formato -> Sponge v3 (una sola región): se puede leer y recortar aquí.
-  info.normalized = Converter::cachePath(path, "norm1", ".schem");
+  // PARA CLAUDE: si ya es Sponge v3 se usa tal cual, sin "convert": ese paso rechazaba los
+  // schematics gigantes (array NBT > 100M) que aqui se leen y recortan sin problema.
+  {
+    Sponge probe;
+    std::string probeErr;
+    if (loadSponge(path, probe, probeErr)) {
+      info.normalized = path;
+      say("Schematic Sponge v3 " + std::to_string(probe.W) + "x" + std::to_string(probe.H) + "x" +
+          std::to_string(probe.L) + ": se lee directamente, sin convertir");
+    }
+  }
+  if (info.normalized.empty()) info.normalized = Converter::cachePath(path, "norm1", ".schem");
   const std::string lossyMark = info.normalized + ".lossy";
-  if (!fs::exists(u8path(info.normalized))) {
+  if (info.normalized != path && !fs::exists(u8path(info.normalized))) {
     say("Leyendo el schematic con mcschemora...");
     std::string e;
     if (!runTool(tool, {"convert", path, info.normalized, "--force", "--flatten"}, info.normalized, log, e)) {
@@ -406,26 +444,11 @@ bool buildSchematicMap(const McschemoraTool& tool, const std::string& path, MapI
   auto say = [&](const std::string& s) { if (log) log(s); };
   if (!normalizeSchematic(tool, path, info, log, error)) return false;
 
-  // 3. Render desde arriba (con las esquinas fijadas) y copia al mapa
+  // 3. Render desde arriba (con las esquinas fijadas) y copia al mapa.
+  // PARA CLAUDE: si el volumen pasa el limite de mcschemora, el mapa se pinta por baldosas
+  // recortadas (cada una bajo el limite) y se compone con blitTopDown por rectangulo ocupado.
   const int side = std::max(info.occupied.width(), info.occupied.length());
   const double scale = schematicMapScale(side);
-  const int size = topDownRenderSize(side, std::max(1.0, scale));
-  const std::string png = Converter::cachePath(path, "top2:" + std::to_string(size), ".png");
-  if (!fs::exists(u8path(png))) {
-    say("Pintando el mapa con mcschemora...");
-    const std::string framed = Converter::cachePath(path, "framed1", ".schem");
-    if (!writeFramedCopy(info.normalized, info.occupied, framed, error)) return false;
-    bool ok = runTool(tool,
-                      {"render", framed, png, "--size", std::to_string(size), "--elevation", "90", "--azimuth", "0",
-                       "--transparent", "--force"},
-                      png, log, error);
-    std::error_code ec;
-    fs::remove(u8path(framed), ec);
-    if (!ok) return false;
-  }
-  std::vector<uint8_t> rgba;
-  int pngSize = 0;
-  if (!loadPng(png, rgba, pngSize, error)) return false;
   map = MapImage{};
   map.pxPerBlock = scale;
   map.originX = info.occupied.x0;
@@ -433,7 +456,50 @@ bool buildSchematicMap(const McschemoraTool& tool, const std::string& path, MapI
   map.width = std::max(1, int(std::ceil(info.occupied.width() * scale)));
   map.height = std::max(1, int(std::ceil(info.occupied.length() * scale)));
   map.rgba.assign(size_t(map.width) * size_t(map.height) * 4, 0);
-  blitTopDown(rgba.data(), pngSize, info.occupied, map);
+
+  auto paint = [&](const std::string& src, const BlockRect& occLocal, const BlockRect& occGlobal,
+                   const std::string& key) {
+    const int occSide = std::max(occLocal.width(), occLocal.length());
+    const int size = topDownRenderSize(occSide, std::max(1.0, scale));
+    const std::string png = Converter::cachePath(path, key + ":" + std::to_string(size), ".png");
+    if (!fs::exists(u8path(png))) {
+      const std::string framed = Converter::cachePath(path, key + "framed", ".schem");
+      if (!writeFramedCopy(src, occLocal, framed, error)) return false;
+      bool ok = runTool(tool,
+                        {"render", framed, png, "--size", std::to_string(size), "--elevation", "90", "--azimuth", "0",
+                         "--transparent", "--force"},
+                        png, log, error);
+      std::error_code ec;
+      fs::remove(u8path(framed), ec);
+      if (!ok) return false;
+    }
+    std::vector<uint8_t> rgba;
+    int pngSize = 0;
+    if (!loadPng(png, rgba, pngSize, error)) return false;
+    blitTopDown(rgba.data(), pngSize, occGlobal, map);
+    return true;
+  };
+
+  const int64_t volume = int64_t(info.width) * info.height * info.length;
+  if (volume <= kMcschemoraMaxCells) {
+    say("Pintando el mapa con mcschemora...");
+    return paint(info.normalized, info.occupied, info.occupied, "top2");
+  }
+  const int tile = worldTileSide(info.height);
+  say("Schematic gigante (" + std::to_string(volume) + " celdas): mapa en baldosas de " + std::to_string(tile) +
+      "x" + std::to_string(tile));
+  for (int tz = 0; tz < info.length; tz += tile)
+    for (int tx = 0; tx < info.width; tx += tile) {
+      const BlockRect rect{tx, tz, std::min(info.width - 1, tx + tile - 1), std::min(info.length - 1, tz + tile - 1)};
+      const BlockRect occ = intersect(rect, info.occupied);
+      if (occ.empty()) continue;
+      const std::string crop = Converter::cachePath(
+          path, "mapcrop:" + std::to_string(tx) + "," + std::to_string(tz) + "," + std::to_string(tile), ".schem");
+      if (!fs::exists(u8path(crop)) && !cropSchem(info.normalized, rect, crop, error)) return false;
+      if (!schematicHasBlocks(crop)) continue;  // baldosa todo aire: nada que pintar
+      const BlockRect occLocal{occ.x0 - tx, occ.z0 - tz, occ.x1 - tx, occ.z1 - tz};
+      if (!paint(crop, occLocal, occ, "top2t:" + std::to_string(tx) + "," + std::to_string(tz))) return false;
+    }
   return true;
 }
 
